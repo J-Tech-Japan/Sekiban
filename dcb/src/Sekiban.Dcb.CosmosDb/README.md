@@ -128,6 +128,6 @@ Runtime compatibility for legacy Cosmos schemas has been removed. Migrate existi
 
 ## Requirements
 
-- .NET 9.0 or later
+- .NET 10.0 or later
 - Azure Cosmos DB account (or local emulator for development)
 - Microsoft.Azure.Cosmos 3.46.0 or later

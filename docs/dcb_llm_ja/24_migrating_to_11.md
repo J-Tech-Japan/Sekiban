@@ -7,7 +7,7 @@
 > - [ResultBox](14_result_box.md)
 > - [DCB 11 への移行](24_migrating_to_11.md) (現在位置)
 
-このページは、DCB 10.x（10.25.0）から DCB 11 系（最初の版は `11.0.1-preview01`）へ移行するためのガイドです。
+このページは、DCB 10.x（10.25.x）から DCB 11 系（最初の正式版は `11.0.1`）へ移行するためのガイドです。
 
 11 系では、`ResultBox` を使うのは WithResult の表面だけになりました。`ResultBoxes` に依存するパッケージは
 `Sekiban.Dcb.WithResult`、`Sekiban.Dcb.WithResult.Model`、`Sekiban.Dcb.Orleans.WithResult`、

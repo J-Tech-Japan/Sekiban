@@ -7,7 +7,7 @@
 > - [ResultBox](14_result_box.md)
 > - [Migrating to DCB 11](24_migrating_to_11.md) (You are here)
 
-This page covers the move from DCB 10.x (10.25.0) to the DCB 11 line, starting with `11.0.1-preview01`.
+This page covers the move from DCB 10.x (10.25.x) to the DCB 11 line, starting with `11.0.1`.
 
 In 11, `ResultBox` belongs to the WithResult surface only. Four packages depend on `ResultBoxes`:
 `Sekiban.Dcb.WithResult`, `Sekiban.Dcb.WithResult.Model`, `Sekiban.Dcb.Orleans.WithResult` and
