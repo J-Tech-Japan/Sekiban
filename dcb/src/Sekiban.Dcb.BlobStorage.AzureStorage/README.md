@@ -25,7 +25,7 @@ This package provides Azure Blob Storage-based snapshot offloading for Sekiban D
 ## Installation
 
 ```bash
-dotnet add package Sekiban.Dcb.BlobStorage.AzureStorage --version 1.0.2-preview03
+dotnet add package Sekiban.Dcb.BlobStorage.AzureStorage
 ```
 
 ## Usage
@@ -109,14 +109,14 @@ Downloaded snapshots are retained in `localCacheDirectory` (default `<temp>/seki
 
 ## Requirements
 
-- .NET 9.0 or later
+- .NET 10.0 or later
 - Azure Storage Account (or Azurite for local development)
-- Sekiban.Dcb package
+- Sekiban.Dcb.Core package
 
 ## Dependencies
 
-- Azure.Storage.Blobs (12.22.2)
-- Sekiban.Dcb (1.0.2-preview03)
+- Azure.Storage.Blobs
+- Sekiban.Dcb.Core (the same version as this package)
 
 ## License
 

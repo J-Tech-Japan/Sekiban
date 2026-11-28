@@ -251,8 +251,10 @@ credential validity, or actual public publication.
 
 `derive-stale-currency-version.sh` picks the stale version that the packaged-consumer currency
 fixture writes; the stale consumer must still restore and build before currency validation rejects
-it. For a stable template version it is the published `10.23.0`: raise it when templates begin
-using a newer 10.x library API. For a preview `x.y.z-previewNN` it is `x.y.z-preview(NN-1).stale`,
+it. For a 10.x stable template version it is the published `10.23.0`: raise it when templates begin
+using a newer 10.x library API. For a stable `x.y.z` with x of 11 or more it is `x.y.z-stale`, which is
+never published and sorts below `x.y.z` and above every `x.y.z-previewNN`, so restore falls forward to
+the template version (a published 10.x release cannot restore-and-build the 11 templates). For a preview `x.y.z-previewNN` it is `x.y.z-preview(NN-1).stale`,
 which is never published and sorts just below the template version, so restore falls forward to
 the template version itself from the local candidate feed and, once that version is public, from
 nuget.org.

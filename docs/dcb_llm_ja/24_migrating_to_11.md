@@ -7,7 +7,7 @@
 > - [ResultBox](14_result_box.md)
 > - [DCB 11 への移行](24_migrating_to_11.md) (現在位置)
 
-このページは、DCB 10.x（10.25.0）から DCB 11 系（最初の版は `11.0.1-preview01`）へ移行するためのガイドです。
+このページは、DCB 10.x（10.25.x）から DCB 11 系（最初の正式版は `11.0.1`）へ移行するためのガイドです。
 
 11 系では、`ResultBox` を使うのは WithResult の表面だけになりました。`ResultBoxes` に依存するパッケージは
 `Sekiban.Dcb.WithResult`、`Sekiban.Dcb.WithResult.Model`、`Sekiban.Dcb.Orleans.WithResult`、
@@ -41,9 +41,11 @@ Orleans.Core、MaterializedView、WithoutResult 系のパッケージは例外�
 ## 再ビルドと依存関係
 
 - **対象フレームワーク。** 11 系のパッケージは `net10.0` と `net11.0` を対象とします。`net10.0` の依存バージョンは
-  10.25.0 と同じです。`net11.0` では `Microsoft.Extensions.*`、`Microsoft.Data.Sqlite`、Entity Framework Core、
-  `Npgsql`、`Npgsql.EntityFrameworkCore.PostgreSQL` が `11.0.0`（すべて正式版）です。`Microsoft.Orleans.*` は
-  どちらも 10.4.2 です。
+  `ResultBoxes`（後述）を除いて 10.25.0 と同じです。`net11.0` では `Microsoft.Extensions.*`、`Microsoft.Data.Sqlite`、
+  Entity Framework Core、`Npgsql`、`Npgsql.EntityFrameworkCore.PostgreSQL` が `11.0.0`（すべて正式版）です。
+  `net11.0` のプロジェクトで `Microsoft.Data.Sqlite`、Entity Framework Core、`Npgsql`、
+  `Npgsql.EntityFrameworkCore.PostgreSQL` を 10.x のまま直接参照している場合は 11.0.0 以降に上げてください。
+  そのままだと NuGet がパッケージのダウングレード（NU1605）を報告します。`Microsoft.Orleans.*` はどちらも 10.4.2 です。
 - **すべて再ビルドしてください。** 10.x に対してコンパイルしたアセンブリは 11 とバイナリ互換ではありません。
   `Sekiban.Dcb.*` を参照するプロジェクトはすべて再ビルドが必要です。たとえば `EventOrNone.None`・
   `EventOrNone.Event(...)`・`EventOrNone.EventWithTags(...)` は `EventOrNone` 本体から `Sekiban.Dcb.WithResult.Model`
@@ -53,10 +55,14 @@ Orleans.Core、MaterializedView、WithoutResult 系のパッケージは例外�
   プロジェクトなど）が `ResultBox` の型を使っているなら、パッケージを直接参照してください。
 
   ```xml
-  <PackageReference Include="ResultBoxes" Version="0.4.0" />
+  <PackageReference Include="ResultBoxes" Version="0.4.1" />
   ```
 
   DCB の WithoutResult と Decider のテンプレートは `ResultBox` を使っておらず、`ResultBoxes` も参照していません。
+- **`ResultBoxes` 0.4.1。** WithResult のパッケージは `ResultBoxes` 0.4.1 に依存します（10.25.x は 0.4.0 でした。
+  0.4.1 は net11.0 向けのビルドを追加したもので、API は同じです）。10.x の Orleans テンプレートで作ったプロジェクトのように
+  `ResultBoxes` 0.4.0 を直接参照している場合は、0.4.1 に上げてください。そのままだと NuGet がパッケージのダウングレード
+  （NU1605）を報告します。
 
 ## WithResult を使っている場合
 
