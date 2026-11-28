@@ -26,6 +26,7 @@ using Sekiban.Dcb.Testing;
 using System.Text;
 using System.Text.Json;
 using Xunit;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 /// <summary>
@@ -75,7 +76,7 @@ public class SimpleOrleansCommandQueryTests : IAsyncLifetime
     {
         await EnsureInitializedAsync();
         var grain = _client.GetGrain<IMultiProjectionGrain>("serialization-test");
-        var stateResult = await grain.GetSnapshotJsonAsync();
+        var stateResult = await grain.GetSnapshotJsonAsync().AsResultBoxAsync();
         Assert.NotNull(stateResult);
         Assert.True(stateResult.IsSuccess);
         Assert.False(string.IsNullOrEmpty(stateResult.GetValue()));
@@ -159,7 +160,7 @@ public class SimpleOrleansCommandQueryTests : IAsyncLifetime
 
         // Check events in the event store directly
         var testTag = new TestAggregateTag(aggregateId);
-        var eventsResult = await _eventStore.ReadEventsByTagAsync(testTag);
+        var eventsResult = await _eventStore.ReadEventsByTagAsync(testTag).AsResultBoxAsync();
         Assert.True(eventsResult.IsSuccess, "Failed to read events from store");
         var events = eventsResult.GetValue().ToList();
 
@@ -200,7 +201,7 @@ public class SimpleOrleansCommandQueryTests : IAsyncLifetime
 
         var subscriptionHandle = await stream.SubscribeAsync(async (serializableEvt, token) =>
         {
-            var evtResult = serializableEvt.ToEvent(_domainTypes.EventTypes);
+            var evtResult = ResultBox.WrapTry(() => serializableEvt.ToEvent(_domainTypes.EventTypes));
             if (evtResult.IsSuccess)
             {
                 var evt = evtResult.GetValue();
@@ -457,7 +458,7 @@ public class SimpleOrleansCommandQueryTests : IAsyncLifetime
 
         var handle1 = await stream.SubscribeAsync(async (serializableEvt, token) =>
         {
-            var evtResult = serializableEvt.ToEvent(_domainTypes.EventTypes);
+            var evtResult = ResultBox.WrapTry(() => serializableEvt.ToEvent(_domainTypes.EventTypes));
             if (evtResult.IsSuccess)
             {
                 var evt = evtResult.GetValue();
@@ -471,7 +472,7 @@ public class SimpleOrleansCommandQueryTests : IAsyncLifetime
 
         var handle2 = await stream.SubscribeAsync(async (serializableEvt, token) =>
         {
-            var evtResult = serializableEvt.ToEvent(_domainTypes.EventTypes);
+            var evtResult = ResultBox.WrapTry(() => serializableEvt.ToEvent(_domainTypes.EventTypes));
             if (evtResult.IsSuccess)
             {
                 var evt = evtResult.GetValue();

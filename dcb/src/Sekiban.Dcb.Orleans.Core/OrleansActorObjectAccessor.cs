@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using ResultBoxes;
 using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Capabilities;
 using Sekiban.Dcb.Orleans.Grains;
@@ -8,6 +7,7 @@ using Sekiban.Dcb.Orleans.ServiceId;
 using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
+using Sekiban.Dcb.Common;
 namespace Sekiban.Dcb.Orleans;
 
 /// <summary>
@@ -65,11 +65,11 @@ public class OrleansActorObjectAccessor : IActorObjectAccessor, IExecutorRuntime
         _serviceIdProvider = serviceIdProvider ?? new DefaultServiceIdProvider();
     }
 
-    public Task<ResultBox<T>> GetActorAsync<T>(string actorId) where T : class
+    public Task<T> GetActorAsync<T>(string actorId) where T : class
     {
         if (string.IsNullOrEmpty(actorId))
         {
-            return Task.FromResult(ResultBox.Error<T>(new ArgumentException("Actor ID cannot be empty")));
+            return Task.FromException<T>(new ArgumentException("Actor ID cannot be empty"));
         }
 
         try
@@ -81,21 +81,20 @@ public class OrleansActorObjectAccessor : IActorObjectAccessor, IExecutorRuntime
                 var grainId = ServiceIdGrainKey.Build(_serviceIdProvider.GetCurrentServiceId(), actorId);
                 var grain = _clusterClient.GetGrain<ITagConsistentGrain>(grainId);
                 var wrapper = new TagConsistentGrainWrapper(grain);
-                return Task.FromResult(ResultBox.FromValue((T)(object)wrapper));
+                return Task.FromResult((T)(object)wrapper);
             }
             if (actorType == typeof(ITagStateActorCommon))
             {
                 var grainId = ServiceIdGrainKey.Build(_serviceIdProvider.GetCurrentServiceId(), actorId);
                 var grain = _clusterClient.GetGrain<ITagStateGrain>(grainId);
                 var wrapper = new TagStateGrainWrapper(grain);
-                return Task.FromResult(ResultBox.FromValue((T)(object)wrapper));
+                return Task.FromResult((T)(object)wrapper);
             }
-            return Task.FromResult(
-                ResultBox.Error<T>(new NotSupportedException($"Actor type {actorType.Name} is not supported")));
+            return Task.FromException<T>(new NotSupportedException($"Actor type {actorType.Name} is not supported"));
         }
         catch (Exception ex)
         {
-            return Task.FromResult(ResultBox.Error<T>(ex));
+            return Task.FromException<T>(ex);
         }
     }
 
@@ -108,8 +107,9 @@ public class OrleansActorObjectAccessor : IActorObjectAccessor, IExecutorRuntime
             return false;
         }
 
-        var result = await _eventStore.TagExistsAsync(tag);
-        return result.IsSuccess && result.GetValue();
+        // A failed existence check answers "does not exist", as it always did.
+        var (exists, failure) = await TaskFailureCapture.CaptureAsync(_eventStore.TagExistsAsync(tag));
+        return failure is null && exists;
     }
 
     private ITag? ParseTagFromActorId(string actorId)
@@ -134,9 +134,10 @@ public class OrleansActorObjectAccessor : IActorObjectAccessor, IExecutorRuntime
     }
 
     /// <summary>
-    ///     Wrapper for TagConsistentGrain to implement ITagConsistentActorCommon
+    ///     Wrapper for TagConsistentGrain to implement ITagConsistentActorCommon. A failure the grain reports arrives as
+    ///     the exception it threw.
     /// </summary>
-    private class TagConsistentGrainWrapper : ITagConsistentActorCommon
+    private class TagConsistentGrainWrapper : ITagConsistentActorCommon, IGrainBackedTagConsistentActor
     {
         private readonly ITagConsistentGrain _grain;
 
@@ -144,9 +145,11 @@ public class OrleansActorObjectAccessor : IActorObjectAccessor, IExecutorRuntime
 
         public Task<string> GetTagActorIdAsync() => _grain.GetTagActorIdAsync();
 
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => _grain.GetLatestSortableUniqueIdAsync();
+        public Task<string> GetLatestSortableUniqueIdAsync() => _grain.GetLatestSortableUniqueIdAsync();
 
-        public Task<ResultBox<TagWriteReservation>> MakeReservationAsync(string? lastSortableUniqueId) =>
+        public Task<string?> TryGetLatestSortableUniqueIdAsync() => _grain.TryGetLatestSortableUniqueIdAsync();
+
+        public Task<TagWriteReservation> MakeReservationAsync(string? lastSortableUniqueId) =>
             _grain.MakeReservationAsync(lastSortableUniqueId);
 
         public Task<bool> ConfirmReservationAsync(TagWriteReservation reservation) =>

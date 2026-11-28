@@ -1,3 +1,4 @@
+using DcbOrleans.ApiService;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
@@ -451,7 +452,8 @@ var app = builder.Build();
 // Database tables will be created automatically by the DatabaseInitializerService
 // configured in AddSekibanDcbPostgresWithAspire, so no need to run migrations
 
-var apiRoute = app.MapGroup("/api");
+var apiRoute = app.MapGroup("/api")
+    .AddEndpointFilter<QueryParameterValidationFilter>();
 
 // Configure the HTTP request pipeline.
 app.UseExceptionHandler();
@@ -522,9 +524,9 @@ apiRoute
             var tag = new StudentTag(studentId);
             var tagStateId = new TagStateId(tag, nameof(StudentProjector));
             var result = await executor.GetTagStateAsync(tagStateId);
-            if (result.IsSuccess)
+            // A tag that was never written comes back as EmptyTagStatePayload: treat it as not found.
+            if (result.IsSuccess && result.GetValue() is { Payload: not EmptyTagStatePayload } state)
             {
-                var state = result.GetValue();
                 return Results.Ok(
                     new
                     {
@@ -595,14 +597,14 @@ apiRoute
             var tag = new ClassRoomTag(classRoomId);
             var tagStateId = new TagStateId(tag, nameof(ClassRoomProjector));
             var result = await executor.GetTagStateAsync(tagStateId);
-            if (result.IsSuccess)
+            // A tag that was never written comes back as EmptyTagStatePayload: treat it as not found.
+            if (result.IsSuccess && result.GetValue() is { Payload: not EmptyTagStatePayload } state)
             {
-                var state = result.GetValue();
                 return Results.Ok(
                     new
                     {
                         classRoomId,
-                        payload = state.Payload,
+                        payload = state.Payload as dynamic,
                         version = state.Version
                     });
             }
@@ -666,25 +668,20 @@ apiRoute
         {
             try
             {
-                var result = await eventStore.ReadAllSerializableEventsAsync();
-                if (result.IsSuccess)
-                {
-                    var events = result.GetValue().ToList();
-                    Console.WriteLine($"[Debug] ReadAllSerializableEventsAsync returned {events.Count} events");
-                    return Results.Ok(
-                        new
+                var events = (await eventStore.ReadAllSerializableEventsAsync()).ToList();
+                Console.WriteLine($"[Debug] ReadAllSerializableEventsAsync returned {events.Count} events");
+                return Results.Ok(
+                    new
+                    {
+                        totalEvents = events.Count,
+                        events = events.Select(e => new
                         {
-                            totalEvents = events.Count,
-                            events = events.Select(e => new
-                            {
-                                id = e.Id,
-                                type = e.EventPayloadName,
-                                sortableId = e.SortableUniqueIdValue,
-                                tags = e.Tags
-                            })
-                        });
-                }
-                return Results.BadRequest(new { error = result.GetException()?.Message });
+                            id = e.Id,
+                            type = e.EventPayloadName,
+                            sortableId = e.SortableUniqueIdValue,
+                            tags = e.Tags
+                        })
+                    });
             }
             catch (Exception ex)
             {
@@ -1031,16 +1028,20 @@ apiRoute
                 var start = DateTime.UtcNow;
                 Console.WriteLine($"[PersistEndpoint] Request name={name} start={start:O}");
                 var grain = client.GetGrain<IMultiProjectionGrain>(name);
-                var rb = await grain.PersistStateAsync();
-                var end = DateTime.UtcNow;
-                if (rb.IsSuccess)
+                try
                 {
+                    var saved = await grain.PersistStateAsync();
+                    var end = DateTime.UtcNow;
                     Console.WriteLine($"[PersistEndpoint] Success name={name} elapsed={(end - start).TotalMilliseconds:F1}ms");
-                    return Results.Ok(new { success = rb.GetValue(), elapsedMs = (end - start).TotalMilliseconds });
+                    return Results.Ok(new { success = saved, elapsedMs = (end - start).TotalMilliseconds });
                 }
-                var err = rb.GetException()?.Message;
-                Console.WriteLine($"[PersistEndpoint] Failure name={name} elapsed={(end - start).TotalMilliseconds:F1}ms error={err}");
-                return Results.BadRequest(new { error = err, elapsedMs = (end - start).TotalMilliseconds });
+                catch (Exception persistFailure)
+                {
+                    var end = DateTime.UtcNow;
+                    var err = persistFailure.Message;
+                    Console.WriteLine($"[PersistEndpoint] Failure name={name} elapsed={(end - start).TotalMilliseconds:F1}ms error={err}");
+                    return Results.BadRequest(new { error = err, elapsedMs = (end - start).TotalMilliseconds });
+                }
             }
             catch (Exception ex)
             {
@@ -1049,7 +1050,8 @@ apiRoute
             }
         })
     .WithOpenApi()
-    .WithName("PersistProjectionState");
+    .WithName("PersistProjectionState")
+    .AddEndpointFilter<KnownProjectorFilter>();
 
 apiRoute
     .MapPost(
@@ -1068,7 +1070,8 @@ apiRoute
             }
         })
     .WithOpenApi()
-    .WithName("DeactivateProjection");
+    .WithName("DeactivateProjection")
+    .AddEndpointFilter<KnownProjectorFilter>();
 
 apiRoute
     .MapPost(
@@ -1087,7 +1090,8 @@ apiRoute
             }
         })
     .WithOpenApi()
-    .WithName("RefreshProjection");
+    .WithName("RefreshProjection")
+    .AddEndpointFilter<KnownProjectorFilter>();
 
 apiRoute
     .MapGet(
@@ -1097,9 +1101,16 @@ apiRoute
             try
             {
                 var grain = client.GetGrain<IMultiProjectionGrain>(name);
-                var rb = await grain.GetSnapshotJsonAsync(canGetUnsafeState: unsafeState ?? true);
-                if (!rb.IsSuccess) return Results.BadRequest(new { error = rb.GetException()?.Message });
-                return Results.Text(rb.GetValue(), "application/json");
+                string snapshotJson;
+                try
+                {
+                    snapshotJson = await grain.GetSnapshotJsonAsync(canGetUnsafeState: unsafeState ?? true);
+                }
+                catch (Exception snapshotFailure)
+                {
+                    return Results.BadRequest(new { error = snapshotFailure.Message });
+                }
+                return Results.Text(snapshotJson, "application/json");
             }
             catch (Exception ex)
             {
@@ -1107,7 +1118,8 @@ apiRoute
             }
         })
     .WithOpenApi()
-    .WithName("GetProjectionSnapshot");
+    .WithName("GetProjectionSnapshot")
+    .AddEndpointFilter<KnownProjectorFilter>();
 
 apiRoute
     .MapPost(
@@ -1126,7 +1138,8 @@ apiRoute
             }
         })
     .WithOpenApi()
-    .WithName("OverwriteProjectionPersistedVersion");
+    .WithName("OverwriteProjectionPersistedVersion")
+    .AddEndpointFilter<KnownProjectorFilter>();
 
 
 apiRoute

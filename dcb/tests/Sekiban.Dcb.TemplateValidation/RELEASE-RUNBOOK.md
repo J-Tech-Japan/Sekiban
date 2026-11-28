@@ -65,10 +65,38 @@ Preview GitHub Releases are prereleases and never Latest. Drift and
 latest-stable selection ignore previews. Template previews are not tagged for
 now, even though the authority reader and release validation accept their form.
 
-For reproducibility after SEK-G144, dispatch `dcb_release_reproducibility.yml`
-on the `dcb/v11` ref to rebuild a preview, or add SDK 11 to that workflow first.
-The workflow dispatched from main currently installs SDKs 8, 9 and 10 only.
-Its pull-request path continues selecting the highest stable tag.
+For reproducibility, preview rebuilds are dispatched with
+`dcb_release_reproducibility.yml` on the `dcb/v11` ref; the workflow installs
+SDK 11. The pull-request path keeps selecting the highest stable tag.
+
+### API baseline and ResultBoxes ratchet (11 line)
+
+Every packable library under `dcb/src` is packed with .NET package validation
+against its published `10.25.0` package (`dcb/src/Directory.Build.targets`), on
+net10.0 and net11.0. Any API difference (CP0001, CP0002, CP0006, ...) fails the
+pack, so the build, the release pack and the packaged-consumer packs all stop on
+an unrecorded break. The baseline is restored from nuget.org into the NuGet
+global packages folder when it is not there yet; it is not added to the packed
+project's restore, so the `.nupkg` contents and SBOM do not change.
+
+A slice that breaks the API on purpose records the break in the same PR:
+
+1. Regenerate the project's suppression file:
+   `dotnet pack dcb/src/<Project>/<Project>.csproj -c Release -p:ApiCompatGenerateSuppressionFile=true`.
+   This writes `dcb/src/<Project>/CompatibilitySuppressions.xml` (one entry per
+   member and target framework); the file is not packed.
+2. Review its diff: every entry must be an intended 11.0 break named in the
+   slice; anything else is a bug to fix, not to suppress.
+3. Commit the file with the change. When a later slice changes the same
+   project again, regenerate the file rather than editing it by hand.
+
+`TemplateValidation packages` also enforces the ResultBoxes ratchet:
+`PackageArtifactValidator.ResultBoxesAllowedPackageIds` lists exactly the
+packages whose dependency groups reach `ResultBoxes`, directly or through other
+DCB packages. A package outside the list that reaches it fails, and a listed
+package that no longer reaches it fails, so the slice that removes the
+dependency removes the name in the same PR. Names are only ever removed; the
+final list is the four WithResult packages.
 
 ## Template adjustment and release
 
@@ -83,6 +111,10 @@ Its pull-request path continues selecting the highest stable tag.
    **`public_libraries=true`**. Require the whole run and every other job green.
    The `Published-library template consumer` must succeed after actually running
    against nuget.org; a skipped job is rejected. PR runs cannot be record evidence.
+   Also run the manual full-feature verification of all five templates on that
+   commit (`templates/Sekiban.Dcb.Templates/verification/README.md`); every API,
+   CLI and offload script, and the persist check of the non-AWS templates, must
+   report 0 failures (the AWS templates keep no data across a restart by design).
 3. Add `intents/sekiban/releases/dcbTemplates-v{V}-release-record.json`:
    schema 3 with the same top-level prepared members, template candidate's
    `merged_sha` and `candidate_pr`, exactly `templatePublicConsumer` with its
@@ -217,7 +249,15 @@ checks run only on main; tag workflows run on their respective tag series.
 Offline verification never proves environment configuration, private-host
 credential validity, or actual public publication.
 
-Raise the stale currency-fixture version when templates begin using a newer library API so that the stale consumer still restores and builds before currency validation rejects it.
+`derive-stale-currency-version.sh` picks the stale version that the packaged-consumer currency
+fixture writes; the stale consumer must still restore and build before currency validation rejects
+it. For a 10.x stable template version it is the published `10.23.0`: raise it when templates begin
+using a newer 10.x library API. For a stable `x.y.z` with x of 11 or more it is `x.y.z-stale`, which is
+never published and sorts below `x.y.z` and above every `x.y.z-previewNN`, so restore falls forward to
+the template version (a published 10.x release cannot restore-and-build the 11 templates). For a preview `x.y.z-previewNN` it is `x.y.z-preview(NN-1).stale`,
+which is never published and sorts just below the template version, so restore falls forward to
+the template version itself from the local candidate feed and, once that version is public, from
+nuget.org.
 
 For library release records through 10.24.x, the required test checks remain
 `dcbTestsNet9` and `dcbTestsNet10`. Records for 10.25.0 and later require

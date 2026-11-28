@@ -7,6 +7,8 @@ using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using Xunit;
+using Sekiban.Dcb.TestSupport;
+using ResultBoxes;
 namespace Sekiban.Dcb.Postgres.Tests;
 
 public class PostgresWithActorsTests : PostgresTestBase
@@ -49,7 +51,7 @@ public class PostgresWithActorsTests : PostgresTestBase
 
         Assert.True(string.CompareOrdinal(afterRestart.GetValue().SortableUniqueId, first.GetValue().SortableUniqueId) > 0);
         var catchUp = (await Fixture.EventStore.ReadAllSerializableEventsAsync(
-            new SortableUniqueId(first.GetValue().SortableUniqueId!))).GetValue().ToArray();
+            new SortableUniqueId(first.GetValue().SortableUniqueId!)).AsResultBoxAsync()).GetValue().ToArray();
         Assert.Contains(catchUp, item => item.SortableUniqueIdValue == afterRestart.GetValue().SortableUniqueId);
     }
 
@@ -97,7 +99,7 @@ public class PostgresWithActorsTests : PostgresTestBase
 
         // Verify events are persisted in PostgreSQL
         var studentTag = new StudentTag(studentId);
-        var eventsResult = await Fixture.EventStore.ReadEventsByTagAsync(studentTag);
+        var eventsResult = await Fixture.EventStore.ReadEventsByTagAsync(studentTag).AsResultBoxAsync();
 
         Assert.True(eventsResult.IsSuccess);
         var events = eventsResult.GetValue().ToList();
@@ -160,7 +162,7 @@ public class PostgresWithActorsTests : PostgresTestBase
 
         // Verify in database - the number of events should match the success count
         var classRoomTag = new ClassRoomTag(classRoomId);
-        var eventsResult = await Fixture.EventStore.ReadEventsByTagAsync(classRoomTag);
+        var eventsResult = await Fixture.EventStore.ReadEventsByTagAsync(classRoomTag).AsResultBoxAsync();
 
         Assert.True(eventsResult.IsSuccess);
         var events = eventsResult.GetValue().ToList();
@@ -225,7 +227,7 @@ public class PostgresWithActorsTests : PostgresTestBase
 
         // Verify in database
         var classRoomTag = new ClassRoomTag(classRoomId);
-        var eventsResult = await Fixture.EventStore.ReadEventsByTagAsync(classRoomTag);
+        var eventsResult = await Fixture.EventStore.ReadEventsByTagAsync(classRoomTag).AsResultBoxAsync();
 
         Assert.True(eventsResult.IsSuccess);
         var events = eventsResult.GetValue().ToList();
@@ -251,22 +253,22 @@ public class PostgresWithActorsTests : PostgresTestBase
 
         // Act - Get actor directly
         var tagConsistentActorId = studentTag.GetTag();
-        var actorResult = await Fixture.ActorAccessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentActorId);
+        var actorResult = await ResultBox.WrapTry(() => Fixture.ActorAccessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentActorId));
 
         // Assert - Actor should exist and have correct state
         Assert.True(actorResult.IsSuccess);
         var actor = actorResult.GetValue();
 
-        var latestIdResult = await actor.GetLatestSortableUniqueIdAsync();
+        var latestIdResult = await ResultBox.WrapTry(() => actor.GetLatestSortableUniqueIdAsync());
         Assert.True(latestIdResult.IsSuccess);
         Assert.NotEmpty(latestIdResult.GetValue());
 
         // Verify the same data is in database
-        var tagExistsResult = await Fixture.EventStore.TagExistsAsync(studentTag);
+        var tagExistsResult = await Fixture.EventStore.TagExistsAsync(studentTag).AsResultBoxAsync();
         Assert.True(tagExistsResult.IsSuccess);
         Assert.True(tagExistsResult.GetValue());
 
-        var latestTagResult = await Fixture.EventStore.GetLatestTagAsync(studentTag);
+        var latestTagResult = await Fixture.EventStore.GetLatestTagAsync(studentTag).AsResultBoxAsync();
         Assert.True(latestTagResult.IsSuccess);
         Assert.Equal(latestIdResult.GetValue(), latestTagResult.GetValue().LastSortedUniqueId);
     }
@@ -288,10 +290,10 @@ public class PostgresWithActorsTests : PostgresTestBase
         await commandExecutor.ExecuteAsync(new CreateStudent(studentId, "Persistent Student"));
 
         // Get initial actor state
-        var actor1Result = await Fixture.ActorAccessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentActorId);
+        var actor1Result = await ResultBox.WrapTry(() => Fixture.ActorAccessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentActorId));
         Assert.True(actor1Result.IsSuccess);
         var actor1 = actor1Result.GetValue();
-        var latestId1Result = await actor1.GetLatestSortableUniqueIdAsync();
+        var latestId1Result = await ResultBox.WrapTry(() => actor1.GetLatestSortableUniqueIdAsync());
         Assert.True(latestId1Result.IsSuccess);
         var latestId1 = latestId1Result.GetValue();
 
@@ -300,12 +302,12 @@ public class PostgresWithActorsTests : PostgresTestBase
         Assert.True(removed);
 
         // Get actor again (should recreate from database)
-        var actor2Result = await Fixture.ActorAccessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentActorId);
+        var actor2Result = await ResultBox.WrapTry(() => Fixture.ActorAccessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentActorId));
         Assert.True(actor2Result.IsSuccess);
         var actor2 = actor2Result.GetValue();
 
         // Assert - New actor should have same state from database
-        var latestId2Result = await actor2.GetLatestSortableUniqueIdAsync();
+        var latestId2Result = await ResultBox.WrapTry(() => actor2.GetLatestSortableUniqueIdAsync());
         Assert.True(latestId2Result.IsSuccess);
         Assert.Equal(latestId1, latestId2Result.GetValue());
 

@@ -25,6 +25,7 @@ using Sekiban.Dcb.Testing;
 using Testcontainers.PostgreSql;
 using Xunit;
 using static Sekiban.Dcb.Orleans.Tests.G20Shared;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 /// <summary>
@@ -119,7 +120,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
         new(_dbFactory, new DefaultServiceIdProvider(), Blob);
 
     private async Task<CheckpointSlot> ReadRowAsync() =>
-        (await AssertionStore().ReadCheckpointSlotAsync(Projector, Version)).GetValue();
+        (await AssertionStore().ReadCheckpointSlotAsync(Projector, Version).AsResultBoxAsync()).GetValue();
 
     private async Task WriteEventAsync(string id, string value, int secondsAgo)
     {
@@ -260,31 +261,31 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
         }
         public string? ExpectedTagPositionServiceId => inner.ExpectedTagPositionServiceId;
         public WriteConditionCapabilityDescriptor DescribeWriteConditions() => inner.DescribeWriteConditions();
-        public Task<ResultBox<bool>> EnsureExpectedTagPositionEnforcementEnabledAsync(CancellationToken ct = default) =>
+        public Task<bool> EnsureExpectedTagPositionEnforcementEnabledAsync(CancellationToken ct = default) =>
             inner.EnsureExpectedTagPositionEnforcementEnabledAsync(ct);
-        public async Task<ResultBox<ExpectedTagPositionWriteResult>> WriteSerializableEventsWithExpectedTagPositionsAsync(
+        public async Task<ExpectedTagPositionWriteResult> WriteSerializableEventsWithExpectedTagPositionsAsync(
             IReadOnlyList<SerializableEvent> events, ExpectedTagPositionSpecification specification, CancellationToken ct = default)
         {
             Interlocked.Increment(ref _fenced);
             await ArriveAsync();
             return await inner.WriteSerializableEventsWithExpectedTagPositionsAsync(events, specification, ct);
         }
-        public async Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>> WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events)
+        public async Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events)
         {
             Interlocked.Increment(ref _legacy);
             await ArriveAsync();
             return await inner.WriteSerializableEventsAsync(events);
         }
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => inner.ReadTagsAsync(tag);
-        public Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag) => inner.GetLatestTagAsync(tag);
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => inner.TagExistsAsync(tag);
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) => inner.GetEventCountAsync(since);
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? group = null) => inner.GetAllTagsAsync(group);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) => inner.ReadAllSerializableEventsAsync(since);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? count) => inner.ReadAllSerializableEventsAsync(since, count);
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid id) => inner.ReadSerializableEventAsync(id);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => inner.ReadSerializableEventsByTagAsync(tag, since);
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => inner.GetLatestSortableUniqueIdAsync();
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => inner.ReadTagsAsync(tag);
+        public Task<TagState> GetLatestTagAsync(ITag tag) => inner.GetLatestTagAsync(tag);
+        public Task<bool> TagExistsAsync(ITag tag) => inner.TagExistsAsync(tag);
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) => inner.GetEventCountAsync(since);
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? group = null) => inner.GetAllTagsAsync(group);
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) => inner.ReadAllSerializableEventsAsync(since);
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? count) => inner.ReadAllSerializableEventsAsync(since, count);
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid id) => inner.ReadSerializableEventAsync(id);
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => inner.ReadSerializableEventsByTagAsync(tag, since);
+        public Task<string> GetLatestSortableUniqueIdAsync() => inner.GetLatestSortableUniqueIdAsync();
     }
 
     [Fact]
@@ -303,7 +304,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
         // the one OrleansActorObjectAccessor uses for command reservations; no timing window or sleep is involved.
         var reservationA = _clusterA.Client.GetGrain<ITagConsistentGrain>(
             ServiceIdGrainKey.Build(serviceId, tag.GetTag()));
-        Assert.Equal(string.Empty, (await reservationA.GetLatestSortableUniqueIdAsync()).GetValue());
+        Assert.Equal(string.Empty, await reservationA.GetLatestSortableUniqueIdAsync());
 
         var b = await execB.ExecuteAsync(new G22UpsertCommand(id, "B"));
         Assert.True(b.IsSuccess, b.IsSuccess ? string.Empty : b.GetException().ToString());
@@ -317,7 +318,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
         var a = await execA.ExecuteAsync(new G22UpsertCommand(id, "A"));
         Assert.True(a.IsSuccess, a.IsSuccess ? string.Empty : a.GetException().ToString());
 
-        var durable = (await eventStore.ReadSerializableEventsByTagAsync(tag)).GetValue().ToList();
+        var durable = (await eventStore.ReadSerializableEventsByTagAsync(tag).AsResultBoxAsync()).GetValue().ToList();
         Assert.Equal(2, durable.Count);
 
         // Deterministic convergence: clear both cluster-local tag-state caches, then each folds the same two Postgres
@@ -355,9 +356,9 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             //     the snapshot to a content-addressed blob. Shared row => Active(gen0), winner "later", IsOffloaded.
             await WriteEventAsync("team-1", "later", 30);
             await grainA.RefreshAsync();
-            Assert.True((await grainA.PersistStateAsync()).IsSuccess);
+            Assert.True((await grainA.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
             await grainB.RefreshAsync();
-            _ = await grainB.PersistStateAsync();
+            _ = await grainB.PersistStateAsync().AsResultBoxAsync();
             var gen0 = await ReadRowAsync();
             Assert.True(gen0.IsActive);
             Assert.Equal(0, gen0.Generation);
@@ -368,7 +369,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             // Arm before the B-only event: the first upsert, background or explicit, must park on gen0.
             gateB.UpsertGate = bUpsert;
             await grainB.AddEventsAsync(new[] { ToSerializable(CreateEvent(new CreatedWithId("team-2", "B-stale"), DateTime.UtcNow.AddSeconds(-20))) });
-            var bPersist = grainB.PersistStateAsync();
+            var bPersist = grainB.PersistStateAsync().AsResultBoxAsync();
             await bUpsert.Arrived.Task.WaitAsync(TimeSpan.FromMinutes(2));
 
             // (4) Arm A's rebuilt-commit gate; deliver the retrograde "earlier" to A and drive its rebuild FIRE-AND-FORGET. A
@@ -376,7 +377,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             gateA.CommitRebuiltGate = aCommit;
             await WriteEventAsync("team-1", "earlier", 31);
             await grainA.AddEventsAsync(new[] { ToSerializable(CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31))) });
-            var aDrive = grainA.GetStateAsync(canGetUnsafeState: true, waitForCatchUp: false);
+            var aDrive = grainA.GetStateAsync(canGetUnsafeState: true, waitForCatchUp: false).AsResultBoxAsync();
             await aCommit.Arrived.Task.WaitAsync(TimeSpan.FromMinutes(2));
             var tomb = await PollUntilTombstoneAsync();
             Assert.True(tomb.IsTombstoned);
@@ -398,7 +399,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             var retainedBlob = Blob.TryGet(gen0Key)!.ToArray();
             for (var attempt = 0; attempt < 3; attempt++)
             {
-                _ = await grainB.PersistStateAsync();
+                _ = await grainB.PersistStateAsync().AsResultBoxAsync();
                 var blocked = await ReadRowAsync();
                 Assert.True(blocked.IsTombstoned);
                 Assert.Equal(tomb.Generation, blocked.Generation);
@@ -415,7 +416,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             await grainB.AddEventsAsync(new[] { ToSerializable(CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31))) });
             gateB.CommitRebuiltGate = bCommit;
             var execB = new OrleansDcbExecutor(_clusterB.Client, eventStore, G20Shared.BuildDomain());
-            var bState = grainB.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var bState = grainB.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             var bScalar = execB.QueryAsync(new WinnerQuery("team-1"));
             var bList = execB.QueryAsync(new WinnerListQuery());
             await bCommit.Arrived.Task.WaitAsync(TimeSpan.FromMinutes(2));   // deterministic barrier-entry: B's rebuild reached its rebuilt-commit boundary (parked)

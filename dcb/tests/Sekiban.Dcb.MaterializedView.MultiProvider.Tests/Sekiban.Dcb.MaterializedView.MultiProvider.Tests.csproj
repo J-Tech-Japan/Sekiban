@@ -11,6 +11,7 @@
 
     <ItemGroup>
         <PackageReference Include="Dapper" Version="2.1.66" />
+        <PackageReference Include="ResultBoxes" Version="0.4.1" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
         <PackageReference Include="Microsoft.Orleans.TestingHost" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Testcontainers.PostgreSql" Version="4.10.0" />
@@ -42,6 +43,11 @@
         <ProjectReference Include="..\..\src\Sekiban.Dcb.WithoutResult\Sekiban.Dcb.WithoutResult.csproj" />
         <ProjectReference Include="..\..\internalUsages\Dcb.Domain.WithoutResult\Dcb.Domain.WithoutResult.csproj" />
         <ProjectReference Include="..\..\src\Sekiban.Dcb.Core.Testing\Sekiban.Dcb.Core.Testing.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- Test-only bridge from the exception-based storage contracts back to ResultBox assertions. -->
+        <Compile Include="../Sekiban.Dcb.TestSupport/StorageResultBoxExtensions.cs" Link="StorageResultBoxExtensions.cs" />
     </ItemGroup>
 
 </Project>

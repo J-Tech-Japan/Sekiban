@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <LangVersion>preview</LangVersion>
+        <LangVersion>15</LangVersion>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <AssemblyName>Sekiban.Dcb.WithoutResult</AssemblyName>
@@ -35,7 +35,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="ResultBoxes" Version="0.4.0" PrivateAssets="All" />
         <PackageReference Include="Microsoft.Sbom.Targets" Version="4.1.5">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -43,7 +42,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <!-- GuardedUnwrap is internal on purpose: it is boundary plumbing, not public API. The Orleans
+        <!-- BoundaryGuard is internal on purpose: it is boundary plumbing, not public API. The Orleans
              facade is the same boundary in another assembly, and the tests have to be able to drive it. -->
         <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
             <_Parameter1>Sekiban.Dcb.Orleans.WithoutResult</_Parameter1>

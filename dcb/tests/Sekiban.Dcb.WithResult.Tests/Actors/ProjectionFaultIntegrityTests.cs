@@ -84,7 +84,7 @@ public class ProjectionFaultIntegrityTests
 
         // The read surface every query fetches first: it fails, and the failure names the fault, instead of handing
         // back the last pre-crash payload as a success.
-        var state = await actor.GetStateAsync();
+        var state = await ResultBox.WrapTry(() => actor.GetStateAsync());
         Assert.False(state.IsSuccess);
         var ex = Assert.IsType<SekibanProjectionFaultException>(state.GetException());
         Assert.Equal(MalformedEventPayloadFixture.EventTypeName, ex.Fault.EventType);
@@ -101,8 +101,8 @@ public class ProjectionFaultIntegrityTests
         var actor = new GeneralMultiProjectionActor(Domain(), StudentSummaries.MultiProjectorName, logger: logger);
 
         var original = await Assert.ThrowsAnyAsync<Exception>(() => actor.AddSerializableEventsAsync([Poison()]));
-        _ = await actor.GetStateAsync();
-        _ = await actor.GetStateAsync();
+        _ = await ResultBox.WrapTry(() => actor.GetStateAsync());
+        _ = await ResultBox.WrapTry(() => actor.GetStateAsync());
 
         var first = Assert.Single(logger.Entries, entry => entry.EventId.Name == "ProjectionFaultFirstObserved");
         Assert.Equal(1401, first.EventId.Id);
@@ -147,7 +147,7 @@ public class ProjectionFaultIntegrityTests
         Assert.Equal(MalformedEventPayloadFixture.EventTypeName, rejected.Fault.EventType);
 
         Assert.True(actor.IsFaulted);
-        Assert.False((await actor.GetStateAsync()).IsSuccess);
+        Assert.False((await ResultBox.WrapTry(() => actor.GetStateAsync())).IsSuccess);
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public class ProjectionFaultIntegrityTests
 
         // After the rebuild reset, a healthy event applies and the state reads successfully again.
         await actor.AddEventsAsync([Healthy()]);
-        Assert.True((await actor.GetStateAsync()).IsSuccess);
+        Assert.True((await ResultBox.WrapTry(() => actor.GetStateAsync())).IsSuccess);
     }
 
     [Fact]
@@ -187,7 +187,7 @@ public class ProjectionFaultIntegrityTests
 
         Assert.False(actor.IsFaulted);
         Assert.Null(actor.CurrentFault);
-        Assert.True((await actor.GetStateAsync()).IsSuccess);
+        Assert.True((await ResultBox.WrapTry(() => actor.GetStateAsync())).IsSuccess);
     }
 
     // --- InMemory accessor: the swallow removal, at the boundary GetActorAsync already turns into ResultBox.Error ---
@@ -201,7 +201,7 @@ public class ProjectionFaultIntegrityTests
         // stand in for that already-durable row.)
         var accessor = new InMemoryObjectAccessor(new PoisonReadEventStore(), Domain());
 
-        var actorResult = await accessor.GetActorAsync<GeneralMultiProjectionActor>(StudentSummaries.MultiProjectorName);
+        var actorResult = await ResultBox.WrapTry(() => accessor.GetActorAsync<GeneralMultiProjectionActor>(StudentSummaries.MultiProjectorName));
 
         // Before SEK-G14 the replay swallow made this a successful, empty actor. Now the replay failure reaches
         // GetActorAsync's ResultBox.Error boundary un-swallowed.
@@ -214,7 +214,7 @@ public class ProjectionFaultIntegrityTests
         var domain = Domain();
         var accessor = new InMemoryObjectAccessor(new FailingReadEventStore(), domain);
 
-        var actorResult = await accessor.GetActorAsync<GeneralMultiProjectionActor>(StudentSummaries.MultiProjectorName);
+        var actorResult = await ResultBox.WrapTry(() => accessor.GetActorAsync<GeneralMultiProjectionActor>(StudentSummaries.MultiProjectorName));
 
         Assert.False(actorResult.IsSuccess);
         Assert.Contains("read failed", actorResult.GetException().Message);
@@ -223,44 +223,44 @@ public class ProjectionFaultIntegrityTests
     /// <summary>An event store whose read returns an already-durable poison event, to drive the replay path.</summary>
     private sealed class PoisonReadEventStore : StubEventStore
     {
-        public override Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since = null) =>
-            Task.FromResult(ResultBox.FromValue<IEnumerable<SerializableEvent>>([Poison()]));
+            Task.FromResult<IEnumerable<SerializableEvent>>([Poison()]);
     }
 
     /// <summary>An event store whose read fails, to prove a failed read is no longer ignored during replay.</summary>
     private sealed class FailingReadEventStore : StubEventStore
     {
-        public override Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since = null) =>
-            Task.FromResult(ResultBox.Error<IEnumerable<SerializableEvent>>(new InvalidOperationException("read failed")));
+            Task.FromException<IEnumerable<SerializableEvent>>(new InvalidOperationException("read failed"));
     }
 
     private abstract class StubEventStore : IEventStore
     {
-        public virtual Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public virtual Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since = null) =>
-            Task.FromResult(ResultBox.FromValue<IEnumerable<SerializableEvent>>([]));
+            Task.FromResult<IEnumerable<SerializableEvent>>([]);
 
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since,
             int? maxCount) => ReadAllSerializableEventsAsync(since);
 
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => throw new NotSupportedException();
-        public Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag) => throw new NotSupportedException();
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => throw new NotSupportedException();
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) =>
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => throw new NotSupportedException();
+        public Task<TagState> GetLatestTagAsync(ITag tag) => throw new NotSupportedException();
+        public Task<bool> TagExistsAsync(ITag tag) => throw new NotSupportedException();
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) =>
             throw new NotSupportedException();
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? tagGroup = null) =>
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? tagGroup = null) =>
             throw new NotSupportedException();
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid eventId) =>
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
             throw new NotSupportedException();
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(
             ITag tag,
             SortableUniqueId? since = null) => throw new NotSupportedException();
-        public Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>>
+        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
             WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) => throw new NotSupportedException();
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => throw new NotSupportedException();
+        public Task<string> GetLatestSortableUniqueIdAsync() => throw new NotSupportedException();
     }
 
     private sealed class RecordingLogger : ILogger

@@ -7,6 +7,7 @@ using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using CoreInMemoryEventStore = Sekiban.Dcb.Testing.InMemoryEventStore;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Tests;
 
 /// <summary>
@@ -27,17 +28,17 @@ public class SekG22StaleEmptyReservationRefreshTests
         var store = new CountingLatestTagEventStore(inner);
         var actor = NewActor(tag, store);
 
-        Assert.Equal(string.Empty, (await actor.GetLatestSortableUniqueIdAsync()).GetValue());
+        Assert.Equal(string.Empty, (await ResultBox.WrapTry(() => actor.GetLatestSortableUniqueIdAsync())).GetValue());
         store.ResetLatestTagCalls();
 
         var committed = EventTestHelper.CreateEvent(new StudentCreated(studentId, "remote"), tag);
-        await inner.WriteEventAsync(committed, _domainTypes.EventTypes);
+        await inner.WriteEventAsync(committed, _domainTypes.EventTypes).AsResultBoxAsync();
 
-        var result = await actor.MakeReservationAsync(committed.SortableUniqueIdValue);
+        var result = await ResultBox.WrapTry(() => actor.MakeReservationAsync(committed.SortableUniqueIdValue));
 
         Assert.True(result.IsSuccess);
         Assert.Equal(1, store.LatestTagCalls);
-        Assert.Equal(committed.SortableUniqueIdValue, (await actor.GetLatestSortableUniqueIdAsync()).GetValue());
+        Assert.Equal(committed.SortableUniqueIdValue, (await ResultBox.WrapTry(() => actor.GetLatestSortableUniqueIdAsync())).GetValue());
     }
 
     [Fact]
@@ -49,7 +50,7 @@ public class SekG22StaleEmptyReservationRefreshTests
         await actor.GetLatestSortableUniqueIdAsync();
         store.ResetLatestTagCalls();
 
-        var result = await actor.MakeReservationAsync(SortableUniqueId.GenerateNew());
+        var result = await ResultBox.WrapTry(() => actor.MakeReservationAsync(SortableUniqueId.GenerateNew()));
 
         Assert.False(result.IsSuccess);
         Assert.Contains("has been modified", result.GetException().Message);
@@ -71,12 +72,12 @@ public class SekG22StaleEmptyReservationRefreshTests
         Assert.NotEqual(expected, authoritative);
         store.LatestTagOutcome = _ => ResultBox.FromValue(StateFor(tag, authoritative));
 
-        var mismatch = await actor.MakeReservationAsync(expected);
-        var laterExpectEmpty = await actor.MakeReservationAsync(string.Empty);
+        var mismatch = await ResultBox.WrapTry(() => actor.MakeReservationAsync(expected));
+        var laterExpectEmpty = await ResultBox.WrapTry(() => actor.MakeReservationAsync(string.Empty));
 
         Assert.False(mismatch.IsSuccess);
         Assert.False(laterExpectEmpty.IsSuccess);
-        Assert.Equal(authoritative, (await actor.GetLatestSortableUniqueIdAsync()).GetValue());
+        Assert.Equal(authoritative, (await ResultBox.WrapTry(() => actor.GetLatestSortableUniqueIdAsync())).GetValue());
         Assert.Equal(1, store.LatestTagCalls);
         Assert.Empty(await actor.GetActiveReservationsAsync());
     }
@@ -92,7 +93,7 @@ public class SekG22StaleEmptyReservationRefreshTests
         var failure = new IOException("authoritative read failed");
         store.LatestTagOutcome = _ => ResultBox.Error<TagState>(failure);
 
-        var result = await actor.MakeReservationAsync(SortableUniqueId.GenerateNew());
+        var result = await ResultBox.WrapTry(() => actor.MakeReservationAsync(SortableUniqueId.GenerateNew()));
 
         Assert.False(result.IsSuccess);
         Assert.Contains("has been modified", result.GetException().Message);
@@ -107,20 +108,20 @@ public class SekG22StaleEmptyReservationRefreshTests
         var populatedTag = new StudentTag(populatedId);
         var inner = new CoreInMemoryEventStore(_domainTypes.EventTypes);
         var committed = EventTestHelper.CreateEvent(new StudentCreated(populatedId, "existing"), populatedTag);
-        await inner.WriteEventAsync(committed, _domainTypes.EventTypes);
+        await inner.WriteEventAsync(committed, _domainTypes.EventTypes).AsResultBoxAsync();
 
         var matchingStore = new CountingLatestTagEventStore(inner);
         var matchingActor = NewActor(populatedTag, matchingStore);
         await matchingActor.GetLatestSortableUniqueIdAsync();
         matchingStore.ResetLatestTagCalls();
-        Assert.True((await matchingActor.MakeReservationAsync(committed.SortableUniqueIdValue)).IsSuccess);
+        Assert.True((await ResultBox.WrapTry(() => matchingActor.MakeReservationAsync(committed.SortableUniqueIdValue))).IsSuccess);
         Assert.Equal(0, matchingStore.LatestTagCalls);
 
         var mismatchStore = new CountingLatestTagEventStore(inner);
         var mismatchActor = NewActor(populatedTag, mismatchStore);
         await mismatchActor.GetLatestSortableUniqueIdAsync();
         mismatchStore.ResetLatestTagCalls();
-        Assert.False((await mismatchActor.MakeReservationAsync(SortableUniqueId.GenerateNew())).IsSuccess);
+        Assert.False((await ResultBox.WrapTry(() => mismatchActor.MakeReservationAsync(SortableUniqueId.GenerateNew()))).IsSuccess);
         Assert.Equal(0, mismatchStore.LatestTagCalls);
 
         var emptyTag = new StudentTag(Guid.NewGuid());
@@ -128,14 +129,14 @@ public class SekG22StaleEmptyReservationRefreshTests
         var emptyActor = NewActor(emptyTag, emptyStore);
         await emptyActor.GetLatestSortableUniqueIdAsync();
         emptyStore.ResetLatestTagCalls();
-        Assert.True((await emptyActor.MakeReservationAsync(string.Empty)).IsSuccess);
+        Assert.True((await ResultBox.WrapTry(() => emptyActor.MakeReservationAsync(string.Empty))).IsSuccess);
         Assert.Equal(0, emptyStore.LatestTagCalls);
 
         var populatedEmptyExpectedStore = new CountingLatestTagEventStore(inner);
         var populatedEmptyExpectedActor = NewActor(populatedTag, populatedEmptyExpectedStore);
         await populatedEmptyExpectedActor.GetLatestSortableUniqueIdAsync();
         populatedEmptyExpectedStore.ResetLatestTagCalls();
-        Assert.False((await populatedEmptyExpectedActor.MakeReservationAsync(string.Empty)).IsSuccess);
+        Assert.False((await ResultBox.WrapTry(() => populatedEmptyExpectedActor.MakeReservationAsync(string.Empty))).IsSuccess);
         Assert.Equal(0, populatedEmptyExpectedStore.LatestTagCalls);
     }
 
@@ -147,17 +148,17 @@ public class SekG22StaleEmptyReservationRefreshTests
         var inner = new CoreInMemoryEventStore(_domainTypes.EventTypes);
         var store = new CountingLatestTagEventStore(inner);
         var actor = NewActor(tag, store);
-        Assert.Equal(string.Empty, (await actor.GetLatestSortableUniqueIdAsync()).GetValue());
+        Assert.Equal(string.Empty, (await ResultBox.WrapTry(() => actor.GetLatestSortableUniqueIdAsync())).GetValue());
 
         var remote = EventTestHelper.CreateEvent(new StudentCreated(studentId, "remote"), tag);
-        await inner.WriteEventAsync(remote, _domainTypes.EventTypes);
+        await inner.WriteEventAsync(remote, _domainTypes.EventTypes).AsResultBoxAsync();
         store.ResetLatestTagCalls();
 
-        var result = await actor.MakeReservationAsync(null);
+        var result = await ResultBox.WrapTry(() => actor.MakeReservationAsync(null));
 
         Assert.True(result.IsSuccess);
         Assert.Equal(0, store.LatestTagCalls);
-        Assert.Equal(string.Empty, (await actor.GetLatestSortableUniqueIdAsync()).GetValue());
+        Assert.Equal(string.Empty, (await ResultBox.WrapTry(() => actor.GetLatestSortableUniqueIdAsync())).GetValue());
         Assert.Single(await actor.GetActiveReservationsAsync());
     }
 
@@ -171,7 +172,7 @@ public class SekG22StaleEmptyReservationRefreshTests
             new TagConsistentActorOptions(),
             _domainTypes.TagTypes);
 
-        var result = await actor.MakeReservationAsync(SortableUniqueId.GenerateNew());
+        var result = await ResultBox.WrapTry(() => actor.MakeReservationAsync(SortableUniqueId.GenerateNew()));
 
         Assert.False(result.IsSuccess);
         Assert.Contains("has been modified", result.GetException().Message);
@@ -200,29 +201,34 @@ public class SekG22StaleEmptyReservationRefreshTests
 
         public void ResetLatestTagCalls() => Interlocked.Exchange(ref _latestTagCalls, 0);
 
-        public async Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag)
+        public async Task<TagState> GetLatestTagAsync(ITag tag)
         {
             Interlocked.Increment(ref _latestTagCalls);
-            if (LatestTagOutcome != null) return LatestTagOutcome(tag);
+            if (LatestTagOutcome?.Invoke(tag) is { } outcome)
+            {
+                return outcome.IsSuccess
+                    ? outcome.GetValue()
+                    : throw outcome.GetException();
+            }
             return await _inner.GetLatestTagAsync(tag);
         }
 
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => _inner.ReadTagsAsync(tag);
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => _inner.TagExistsAsync(tag);
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) => _inner.GetEventCountAsync(since);
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? tagGroup = null) => _inner.GetAllTagsAsync(tagGroup);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => _inner.ReadTagsAsync(tag);
+        public Task<bool> TagExistsAsync(ITag tag) => _inner.TagExistsAsync(tag);
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) => _inner.GetEventCountAsync(since);
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? tagGroup = null) => _inner.GetAllTagsAsync(tagGroup);
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
             _inner.ReadAllSerializableEventsAsync(since);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
             _inner.ReadAllSerializableEventsAsync(since, maxCount);
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid eventId) =>
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
             _inner.ReadSerializableEventAsync(eventId);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(
             ITag tag,
             SortableUniqueId? since = null) => _inner.ReadSerializableEventsByTagAsync(tag, since);
-        public Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>>
+        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
             WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) =>
             _inner.WriteSerializableEventsAsync(events);
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => _inner.GetLatestSortableUniqueIdAsync();
+        public Task<string> GetLatestSortableUniqueIdAsync() => _inner.GetLatestSortableUniqueIdAsync();
     }
 }

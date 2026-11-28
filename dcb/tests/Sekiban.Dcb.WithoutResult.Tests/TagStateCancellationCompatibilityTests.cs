@@ -1,6 +1,5 @@
 using System.Reflection;
 using Dcb.Domain.WithoutResult;
-using ResultBoxes;
 using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Boundaries;
 using Sekiban.Dcb.Commands;
@@ -33,13 +32,13 @@ public class TagStateCancellationCompatibilityTests
     }
 
     [Fact]
-    public async Task GuardedUnwrap_RethrowsTheOriginalCancellationException()
+    public async Task BoundaryGuard_RethrowsTheOriginalCancellationException()
     {
         var cancellation = new OperationCanceledException("expected cancellation");
-        var result = Task.FromResult(ResultBox.Error<TagState>(cancellation));
+        var result = Task.FromException<TagState>(cancellation);
 
         var observed = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await GuardedUnwrap.UnwrapAsync(
+            await BoundaryGuard.AwaitAsync(
                 result,
                 new BoundaryContext("ISekibanExecutor.GetTagStateAsync", "Legacy:without-result:Projector")));
 
@@ -161,10 +160,10 @@ public class TagStateCancellationCompatibilityTests
 
     private sealed class TokenTrackingActorAccessor(TokenTrackingActor actor) : IActorObjectAccessor
     {
-        public Task<ResultBox<T>> GetActorAsync<T>(string actorId) where T : class =>
+        public Task<T> GetActorAsync<T>(string actorId) where T : class =>
             typeof(T) == typeof(ITagStateActorCommon)
-                ? Task.FromResult(ResultBox.FromValue((T)(object)actor))
-                : Task.FromResult(ResultBox.Error<T>(new NotSupportedException()));
+                ? Task.FromResult((T)(object)actor)
+                : Task.FromException<T>(new NotSupportedException());
 
         public Task<bool> ActorExistsAsync(string actorId) => Task.FromResult(true);
     }

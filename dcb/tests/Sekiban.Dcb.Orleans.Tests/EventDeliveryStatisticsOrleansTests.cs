@@ -18,6 +18,7 @@ using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
+using Sekiban.Dcb.TestSupport;
 using Xunit;
 
 namespace Sekiban.Dcb.Orleans.Tests;
@@ -82,7 +83,7 @@ public class EventDeliveryStatisticsOrleansTests : IAsyncLifetime
 
         // Catch-up path: events written to the authoritative store and read by the grain's catch-up.
         var catchUpEvents = CreateEvents(3);
-        var write = await store.WriteSerializableEventsAsync(catchUpEvents);
+        var write = await store.WriteSerializableEventsAsync(catchUpEvents).AsResultBoxAsync();
         Assert.True(write.IsSuccess);
         await grain.RefreshAsync();
         await WaitUntilEventsProcessedAsync(grain, 3);
@@ -221,43 +222,37 @@ public class EventDeliveryStatisticsOrleansTests : IAsyncLifetime
         public InMemoryEventStore Inner { get; } = inner;
         public int StreamCalls;
 
-        public async Task<ResultBox<SerializableEventStreamReadResult>> StreamAllSerializableEventsAsync(
+        public async Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
             SortableUniqueId? since,
             int? maxCount,
             Func<SerializableEvent, ValueTask> onEvent,
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref StreamCalls);
-            var read = await Inner.ReadAllSerializableEventsAsync(since, maxCount);
-            if (!read.IsSuccess)
-            {
-                return ResultBox.Error<SerializableEventStreamReadResult>(read.GetException());
-            }
-            var events = read.GetValue().ToList();
+            var events = (await Inner.ReadAllSerializableEventsAsync(since, maxCount)).ToList();
             foreach (var ev in events)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await onEvent(ev);
             }
-            return ResultBox.FromValue(
-                new SerializableEventStreamReadResult(events.Count, events.LastOrDefault()?.SortableUniqueIdValue));
+            return new SerializableEventStreamReadResult(events.Count, events.LastOrDefault()?.SortableUniqueIdValue);
         }
 
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => Inner.ReadTagsAsync(tag);
-        public Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag) => Inner.GetLatestTagAsync(tag);
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => Inner.TagExistsAsync(tag);
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) => Inner.GetEventCountAsync(since);
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? tagGroup = null) => Inner.GetAllTagsAsync(tagGroup);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => Inner.ReadTagsAsync(tag);
+        public Task<TagState> GetLatestTagAsync(ITag tag) => Inner.GetLatestTagAsync(tag);
+        public Task<bool> TagExistsAsync(ITag tag) => Inner.TagExistsAsync(tag);
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) => Inner.GetEventCountAsync(since);
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? tagGroup = null) => Inner.GetAllTagsAsync(tagGroup);
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
             Inner.ReadAllSerializableEventsAsync(since);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
             Inner.ReadAllSerializableEventsAsync(since, maxCount);
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid eventId) => Inner.ReadSerializableEventAsync(eventId);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) =>
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) => Inner.ReadSerializableEventAsync(eventId);
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) =>
             Inner.ReadSerializableEventsByTagAsync(tag, since);
-        public Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>> WriteSerializableEventsAsync(
+        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
             IEnumerable<SerializableEvent> events) => Inner.WriteSerializableEventsAsync(events);
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => Inner.GetLatestSortableUniqueIdAsync();
+        public Task<string> GetLatestSortableUniqueIdAsync() => Inner.GetLatestSortableUniqueIdAsync();
     }
 
     private sealed class ClientConfigurator : IClientBuilderConfigurator

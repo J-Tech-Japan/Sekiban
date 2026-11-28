@@ -179,8 +179,8 @@ internal static class UnsafeWindowTypedColumnAssertions
             await AssertRowAsync(harness, harness.SafeTable, forecastId, expectDeleted: false, assertPayload);
 
             // Reorder mirror (safe -> unsafe) and full-replay rebuild.
-            var created = (await fixture.EventStore.ReadAllSerializableEventsAsync()).GetValue()
-                .Select(e => e.ToEvent(fixture.DomainTypes.EventTypes).GetValue())
+            var created = (await fixture.EventStore.ReadAllSerializableEventsAsync())
+                .Select(e => e.ToEvent(fixture.DomainTypes.EventTypes))
                 .Single(e => e.Payload is WeatherForecastCreated c && c.ForecastId == forecastId);
             await harness.ApplyEventDirectlyAsync(created, CancellationToken.None);
             await AssertRowAsync(harness, harness.UnsafeTable, forecastId, expectDeleted: false, assertPayload);

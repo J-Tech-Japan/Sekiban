@@ -3,6 +3,7 @@ using Dcb.Domain.Student;
 using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
+using ResultBoxes;
 namespace Sekiban.Dcb.Tests;
 
 public class GeneralMultiProjectionActorTests
@@ -41,7 +42,7 @@ public class GeneralMultiProjectionActorTests
         await actor.AddEventsAsync(new[] { MakeEvent(new StudentDroppedFromClassRoom(s1, Guid.NewGuid())) });
         await actor.AddEventsAsync(new[] { MakeEvent(new StudentCreated(s2, "Hanako", 1)) });
         await actor.AddEventsAsync(new[] { MakeEvent(new StudentEnrolledInClassRoom(s2, Guid.NewGuid())) });
-        var envRb = await actor.GetSnapshotAsync();
+        var envRb = await ResultBox.WrapTry(() => actor.GetSnapshotAsync());
         Assert.True(envRb.IsSuccess);
         var env = envRb.GetValue();
         Assert.False(env.IsOffloaded);
@@ -50,13 +51,12 @@ public class GeneralMultiProjectionActorTests
         Assert.Equal("1.0.0", state.ProjectorVersion);
         Assert.Equal(6, state.Version);
 
-        var projectorRb = domain.MultiProjectorTypes.Deserialize(
+        var deserialized = domain.MultiProjectorTypes.Deserialize(
             state.ProjectorName,
             domain,
             state.LastSortableUniqueId ?? string.Empty,
             state.GetPayloadBytes());
-        Assert.True(projectorRb.IsSuccess);
-        var projector = Assert.IsType<StudentSummaries>(projectorRb.GetValue());
+        var projector = Assert.IsType<StudentSummaries>(deserialized);
         Assert.True(projector.Students.TryGetValue(s1, out var s1Item));
         Assert.Equal("Taro", s1Item.Name);
         Assert.Equal(1, s1Item.EnrolledCount);
@@ -74,7 +74,7 @@ public class GeneralMultiProjectionActorTests
         var s1 = Guid.NewGuid();
         await actor.AddEventsAsync(new[] { MakeEvent(new StudentCreated(s1, "Hanako", 1)) });
         await actor.AddEventsAsync(new[] { MakeEvent(new StudentEnrolledInClassRoom(s1, Guid.NewGuid())) });
-        var savedEnvRb = await actor.GetSnapshotAsync();
+        var savedEnvRb = await ResultBox.WrapTry(() => actor.GetSnapshotAsync());
         Assert.True(savedEnvRb.IsSuccess);
         var savedEnv = savedEnvRb.GetValue();
         Assert.False(savedEnv.IsOffloaded);
@@ -84,7 +84,7 @@ public class GeneralMultiProjectionActorTests
         await actor2.SetSnapshotAsync(new Sekiban.Dcb.Snapshots.SerializableMultiProjectionStateEnvelope(false, saved, null));
 
         await actor2.AddEventsAsync(new[] { MakeEvent(new StudentDroppedFromClassRoom(s1, Guid.NewGuid())) });
-        var envRb2 = await actor2.GetSnapshotAsync();
+        var envRb2 = await ResultBox.WrapTry(() => actor2.GetSnapshotAsync());
         Assert.True(envRb2.IsSuccess);
         var env2 = envRb2.GetValue();
         Assert.False(env2.IsOffloaded);
@@ -92,13 +92,12 @@ public class GeneralMultiProjectionActorTests
         Assert.Equal("1.0.0", state2.ProjectorVersion);
         Assert.Equal(3, state2.Version);
 
-        var projectorRb2 = domain.MultiProjectorTypes.Deserialize(
+        var deserialized2 = domain.MultiProjectorTypes.Deserialize(
             state2.ProjectorName,
             domain,
             state2.LastSortableUniqueId ?? string.Empty,
             state2.GetPayloadBytes());
-        Assert.True(projectorRb2.IsSuccess);
-        var projector2 = Assert.IsType<StudentSummaries>(projectorRb2.GetValue());
+        var projector2 = Assert.IsType<StudentSummaries>(deserialized2);
         Assert.True(projector2.Students.TryGetValue(s1, out var s1Item2));
         Assert.Equal("Hanako", s1Item2.Name);
         Assert.Equal(0, s1Item2.EnrolledCount);

@@ -13,6 +13,7 @@ using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using Xunit.Abstractions;
+using Sekiban.Dcb.TestSupport;
 
 namespace Sekiban.Dcb.Tests;
 
@@ -220,21 +221,21 @@ public partial class ObservedPositionClockSkewTests(ITestOutputHelper output)
             var seenLast = "?";
             if (serialized)
             {
-                var actor = (await Accessor.GetActorAsync<ITagStateActorCommon>(
-                    new TagStateId(tag, ProbeCounterProjector.ProjectorName).GetTagStateId())).GetValue();
+                var actor = await Accessor.GetActorAsync<ITagStateActorCommon>(
+                    new TagStateId(tag, ProbeCounterProjector.ProjectorName).GetTagStateId());
                 var state = await actor.GetStateAsync();
                 seenCount = state.ResolvedPayloadName == nameof(ProbeCounterState)
-                    ? ((ProbeCounterState)Domain.TagStatePayloadTypes.DeserializePayload(state.ResolvedPayloadName, state.Payload).GetValue()).Count
+                    ? ((ProbeCounterState)Domain.TagStatePayloadTypes.DeserializePayload(state.ResolvedPayloadName, state.Payload)).Count
                     : 0;
                 seenLast = state.LastSortedUniqueId;
-                var commit = await ((ISerializedSekibanDcbExecutor)executor.Executor).CommitSerializableEventsAsync(
+                var commit = await ResultBox.WrapTry(() => ((ISerializedSekibanDcbExecutor)executor.Executor).CommitSerializableEventsAsync(
                     new SerializedCommitRequest(
                         [new SerializableEventCandidate(
                             JsonSerializer.SerializeToUtf8Bytes(new ProbeCounterIncremented(seenCount + 1, label), Domain.JsonSerializerOptions),
                             nameof(ProbeCounterIncremented), [tag.GetTag()])],
-                        [new ConsistencyTagEntry(tag.GetTag(), seenLast)]));
+                        [new ConsistencyTagEntry(tag.GetTag(), seenLast)])));
                 Assert.True(commit.IsSuccess, commit.IsSuccess ? "" : commit.GetException().ToString());
-                var id = (await Store.ReadEventsByTagAsync(tag, Domain.EventTypes)).GetValue()
+                var id = (await Store.ReadEventsByTagAsync(tag, Domain.EventTypes).AsResultBoxAsync()).GetValue()
                     .Single(e => ((ProbeCounterIncremented)e.Payload).Label == label).SortableUniqueIdValue;
                 return new CommandOutcome(label, executor.Name, true, null, seenCount, seenLast, id);
             }
@@ -269,14 +270,14 @@ public partial class ObservedPositionClockSkewTests(ITestOutputHelper output)
                     (string.CompareOrdinal(outcomes[i].EventId, outcomes[i - 1].EventId) < 0));
             }
 
-            var events = (await Store.ReadEventsByTagAsync(tag, Domain.EventTypes)).GetValue().ToList();
+            var events = (await Store.ReadEventsByTagAsync(tag, Domain.EventTypes).AsResultBoxAsync()).GetValue().ToList();
             _output.WriteLine($"store: {events.Count} events for tag, in store read order:");
             foreach (var e in events)
             {
                 var p = (ProbeCounterIncremented)e.Payload;
                 _output.WriteLine($"   id={Short(e.SortableUniqueIdValue)} by={p.Label} decidedNewValue={p.NewValue}");
             }
-            var latest = (await Store.GetLatestTagAsync(tag)).GetValue().LastSortedUniqueId;
+            var latest = (await Store.GetLatestTagAsync(tag).AsResultBoxAsync()).GetValue().LastSortedUniqueId;
             _output.WriteLine($"store.GetLatestTagAsync = {Short(latest)}");
 
             // What the long-lived (shared, never re-activated) tag-state actor answers now.
@@ -296,13 +297,13 @@ public partial class ObservedPositionClockSkewTests(ITestOutputHelper output)
 
         private async Task<(int Count, int Version, string Last)> ReadVia(InMemoryObjectAccessor accessor, TagStateId id)
         {
-            var actor = (await accessor.GetActorAsync<ITagStateActorCommon>(id.GetTagStateId())).GetValue();
+            var actor = (await ResultBox.WrapTry(() => accessor.GetActorAsync<ITagStateActorCommon>(id.GetTagStateId()))).GetValue();
             var state = await actor.GetStateAsync();
             var count = 0;
             if (state.ResolvedPayloadName == nameof(ProbeCounterState))
             {
                 count = ((ProbeCounterState)Domain.TagStatePayloadTypes
-                    .DeserializePayload(state.ResolvedPayloadName, state.Payload).GetValue()).Count;
+                    .DeserializePayload(state.ResolvedPayloadName, state.Payload)).Count;
             }
             return (count, state.Version, state.LastSortedUniqueId);
         }

@@ -286,15 +286,15 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             MultiProviderFixtureBase.ServiceId,
             identity.ProjectorName,
             identity.ProjectorVersion);
-        var typed = await reader.ReadAsync(request).ConfigureAwait(false);
+        var typed = await ResultBox.WrapTry(() => reader.ReadAsync(request));
         Assert.True(typed.IsSuccess, typed.IsSuccess ? null : typed.GetException().Message);
         Assert.Single(typed.GetValue());
 
         var serialized = new SerializedProjectionStatusReader(reader, serviceIdProvider);
-        var response = await serialized.AcceptAsync(SerializedProjectionStatusReader.SerializeRequest(request))
-            .ConfigureAwait(false);
+        var response = await ResultBox.WrapTry(() => serialized.AcceptAsync(SerializedProjectionStatusReader.SerializeRequest(request))
+            );
         Assert.True(response.IsSuccess, response.IsSuccess ? null : response.GetException().Message);
-        Assert.True(SerializedProjectionStatusReader.Deserialize(response.GetValue()).IsSuccess);
+        Assert.NotNull(SerializedProjectionStatusReader.Deserialize(response.GetValue()));
     }
 
     internal static ProjectionStatusOptions StatusOptionsForSilo() => new()
@@ -374,7 +374,7 @@ internal sealed class CountingProjectionStatusStore(TargetProviderIoCounter targ
     public int UpsertCalls { get; private set; }
     public int TargetCallsObservedAtUpsert { get; private set; }
 
-    public async Task<ResultBox<ProjectionStatusWriteResult>> UpsertAsync(
+    public async Task<ProjectionStatusWriteResult> UpsertAsync(
         ProjectionStatusHeartbeat heartbeat,
         long expectedSequence,
         CancellationToken cancellationToken = default)
@@ -386,7 +386,7 @@ internal sealed class CountingProjectionStatusStore(TargetProviderIoCounter targ
         return result;
     }
 
-    public Task<ResultBox<IReadOnlyList<ProjectionStatusHeartbeat>>> ListAsync(
+    public Task<IReadOnlyList<ProjectionStatusHeartbeat>> ListAsync(
         string? projectorName = null,
         string? projectorVersion = null,
         CancellationToken cancellationToken = default) =>

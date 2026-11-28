@@ -651,13 +651,8 @@ public sealed class UnsafeWindowMvSqliteCatchUpWorker<TRow> : IUnsafeWindowMvCat
             cancellationToken: cancellationToken)).ConfigureAwait(false);
 
         var since = string.IsNullOrEmpty(lastSuid) ? null : new SortableUniqueId(lastSuid);
-        var result = await _eventStore.ReadAllSerializableEventsAsync(since).ConfigureAwait(false);
-        if (!result.IsSuccess)
-        {
-            throw result.GetException();
-        }
-
-        var events = result.GetValue().Take(_batchSize).ToList();
+        var serializedEvents = await _eventStore.ReadAllSerializableEventsAsync(since).ConfigureAwait(false);
+        var events = serializedEvents.Take(_batchSize).ToList();
         if (events.Count == 0)
         {
             return 0;
@@ -668,12 +663,8 @@ public sealed class UnsafeWindowMvSqliteCatchUpWorker<TRow> : IUnsafeWindowMvCat
         {
             cancellationToken.ThrowIfCancellationRequested();
             var evResult = serialized.ToEvent(_eventTypes);
-            if (!evResult.IsSuccess)
-            {
-                throw evResult.GetException();
-            }
 
-            await _applier.ApplyEventAsync(connection, transaction, evResult.GetValue(), cancellationToken).ConfigureAwait(false);
+            await _applier.ApplyEventAsync(connection, transaction, evResult, cancellationToken).ConfigureAwait(false);
         }
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         _logger.LogDebug("Unsafe window MV '{View}' caught up {Count} event(s) on SQLite.", _projector.ViewName, events.Count);
@@ -833,13 +824,8 @@ public sealed class UnsafeWindowMvSqlitePromoter<TRow> : IUnsafeWindowMvPromoter
         foreach (var tag in tags)
         {
             ct.ThrowIfCancellationRequested();
-            var result = await _eventStore.ReadSerializableEventsByTagAsync(tag, since).ConfigureAwait(false);
-            if (!result.IsSuccess)
-            {
-                throw result.GetException();
-            }
-
-            foreach (var serialized in result.GetValue())
+            var serializedEvents = await _eventStore.ReadSerializableEventsByTagAsync(tag, since).ConfigureAwait(false);
+            foreach (var serialized in serializedEvents)
             {
                 var key = serialized.Id.ToString();
                 if (combined.ContainsKey(key))
@@ -848,11 +834,7 @@ public sealed class UnsafeWindowMvSqlitePromoter<TRow> : IUnsafeWindowMvPromoter
                 }
 
                 var evResult = serialized.ToEvent(_eventTypes);
-                if (!evResult.IsSuccess)
-                {
-                    throw evResult.GetException();
-                }
-                combined[key] = evResult.GetValue();
+                combined[key] = evResult;
             }
         }
 

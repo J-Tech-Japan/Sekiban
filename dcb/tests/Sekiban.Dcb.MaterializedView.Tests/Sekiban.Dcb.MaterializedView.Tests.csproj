@@ -10,9 +10,10 @@
 
     <ItemGroup>
         <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.8" />
-        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
         <PackageReference Include="MySqlConnector" Version="2.6.2" />
-        <PackageReference Include="Npgsql" Version="10.0.3" />
+        <PackageReference Include="Npgsql" Version="10.0.3" Condition="'$(TargetFramework)' == 'net10.0'" />
+        <PackageReference Include="Npgsql" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+        <PackageReference Include="ResultBoxes" Version="0.4.1" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
         <PackageReference Include="xunit" Version="2.9.3"/>
         <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
@@ -25,6 +26,14 @@
         </PackageReference>
     </ItemGroup>
 
+    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+        <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    </ItemGroup>
+
     <ItemGroup>
         <Compile Include="../Sekiban.Dcb.ColdEvents.Tests/InMemoryColdObjectStorage.cs" Link="ColdEvents/InMemoryColdObjectStorage.cs" />
         <ProjectReference Include="..\..\src\Sekiban.Dcb.MaterializedView\Sekiban.Dcb.MaterializedView.csproj"/>
@@ -34,6 +43,11 @@
         <ProjectReference Include="..\..\src\Sekiban.Dcb.MaterializedView.Sqlite\Sekiban.Dcb.MaterializedView.Sqlite.csproj"/>
         <ProjectReference Include="..\..\src\Sekiban.Dcb.Core.Testing\Sekiban.Dcb.Core.Testing.csproj"/>
         <ProjectReference Include="..\..\internalUsages\Dcb.Domain.WithoutResult\Dcb.Domain.WithoutResult.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- Test-only bridge from the exception-based storage contracts back to ResultBox assertions. -->
+        <Compile Include="../Sekiban.Dcb.TestSupport/StorageResultBoxExtensions.cs" Link="StorageResultBoxExtensions.cs" />
     </ItemGroup>
 
 </Project>

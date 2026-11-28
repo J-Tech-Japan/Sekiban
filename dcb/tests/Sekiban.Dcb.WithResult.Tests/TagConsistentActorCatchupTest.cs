@@ -6,6 +6,7 @@ using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Testing;
 using Sekiban.Dcb.Storage;
 using CoreInMemoryEventStore = Sekiban.Dcb.Testing.InMemoryEventStore;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Tests;
 
 /// <summary>
@@ -33,15 +34,15 @@ public class TagConsistentActorCatchupTest
 
         // Write multiple events
         var event1 = EventTestHelper.CreateEvent(new StudentCreated(studentId, "Test Student"), studentTag);
-        await _eventStore.WriteEventAsync(event1, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event1, _domainTypes.EventTypes).AsResultBoxAsync();
 
         var classRoomId1 = Guid.NewGuid();
         var event2 = EventTestHelper.CreateEvent(new StudentEnrolledInClassRoom(studentId, classRoomId1), studentTag);
-        await _eventStore.WriteEventAsync(event2, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event2, _domainTypes.EventTypes).AsResultBoxAsync();
 
         var classRoomId2 = Guid.NewGuid();
         var event3 = EventTestHelper.CreateEvent(new StudentEnrolledInClassRoom(studentId, classRoomId2), studentTag);
-        await _eventStore.WriteEventAsync(event3, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event3, _domainTypes.EventTypes).AsResultBoxAsync();
 
         // Create TagConsistentActor without event store (so it won't catch up)
         var tagConsistentActor = new GeneralTagConsistentActor(
@@ -49,7 +50,7 @@ public class TagConsistentActorCatchupTest
             null,
             new TagConsistentActorOptions(),
             _domainTypes.TagTypes);
-        var latestIdResult = await tagConsistentActor.GetLatestSortableUniqueIdAsync();
+        var latestIdResult = await ResultBox.WrapTry(() => tagConsistentActor.GetLatestSortableUniqueIdAsync());
         Assert.True(latestIdResult.IsSuccess);
         Assert.Equal("", latestIdResult.GetValue()); // Verify it's empty
 
@@ -78,19 +79,19 @@ public class TagConsistentActorCatchupTest
 
         // Write events before creating TagConsistentActor
         var event1 = EventTestHelper.CreateEvent(new StudentCreated(studentId, "Test Student"), studentTag);
-        await _eventStore.WriteEventAsync(event1, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event1, _domainTypes.EventTypes).AsResultBoxAsync();
 
         var classRoomId1 = Guid.NewGuid();
         var event2 = EventTestHelper.CreateEvent(new StudentEnrolledInClassRoom(studentId, classRoomId1), studentTag);
-        await _eventStore.WriteEventAsync(event2, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event2, _domainTypes.EventTypes).AsResultBoxAsync();
 
         // Create accessor and get TagConsistentActor (should trigger catchup)
         var accessor = new InMemoryObjectAccessor(_eventStore, _domainTypes);
-        var actorResult = await accessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentId);
+        var actorResult = await ResultBox.WrapTry(() => accessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentId));
         Assert.True(actorResult.IsSuccess);
 
         var tagConsistentActor = actorResult.GetValue();
-        var latestIdResult = await tagConsistentActor.GetLatestSortableUniqueIdAsync();
+        var latestIdResult = await ResultBox.WrapTry(() => tagConsistentActor.GetLatestSortableUniqueIdAsync());
 
         // Assert - should have caught up to the latest event
         Assert.True(latestIdResult.IsSuccess);
@@ -108,11 +109,11 @@ public class TagConsistentActorCatchupTest
 
         // Write events
         var event1 = EventTestHelper.CreateEvent(new StudentCreated(studentId, "Test Student"), studentTag);
-        await _eventStore.WriteEventAsync(event1, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event1, _domainTypes.EventTypes).AsResultBoxAsync();
 
         var classRoomId1 = Guid.NewGuid();
         var event2 = EventTestHelper.CreateEvent(new StudentEnrolledInClassRoom(studentId, classRoomId1), studentTag);
-        await _eventStore.WriteEventAsync(event2, _domainTypes.EventTypes);
+        await _eventStore.WriteEventAsync(event2, _domainTypes.EventTypes).AsResultBoxAsync();
 
         // Create accessor
         var accessor = new InMemoryObjectAccessor(_eventStore, _domainTypes);
@@ -126,10 +127,10 @@ public class TagConsistentActorCatchupTest
         Assert.Equal(event2.SortableUniqueIdValue, state1.LastSortedUniqueId);
 
         // Verify TagConsistentActor was created and caught up
-        var actorResult = await accessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentId);
+        var actorResult = await ResultBox.WrapTry(() => accessor.GetActorAsync<ITagConsistentActorCommon>(tagConsistentId));
         Assert.True(actorResult.IsSuccess);
         var tagConsistentActor = actorResult.GetValue();
-        var latestIdResult = await tagConsistentActor.GetLatestSortableUniqueIdAsync();
+        var latestIdResult = await ResultBox.WrapTry(() => tagConsistentActor.GetLatestSortableUniqueIdAsync());
         Assert.True(latestIdResult.IsSuccess);
         Assert.Equal(event2.SortableUniqueIdValue, latestIdResult.GetValue());
     }
@@ -144,14 +145,14 @@ public class TagConsistentActorCatchupTest
         public TestActorAccessor(ITagConsistentActorCommon tagConsistentActor) =>
             _tagConsistentActor = tagConsistentActor;
 
-        public Task<ResultBox<T>> GetActorAsync<T>(string actorId) where T : class
+        public Task<T> GetActorAsync<T>(string actorId) where T : class
         {
             if (typeof(T) == typeof(ITagConsistentActorCommon) && _tagConsistentActor is T actor)
             {
-                return Task.FromResult(ResultBox.FromValue(actor));
+                return Task.FromResult(actor);
             }
 
-            return Task.FromResult(ResultBox.Error<T>(new NotSupportedException()));
+            return Task.FromException<T>(new NotSupportedException());
         }
 
         public Task<bool> ActorExistsAsync(string actorId) => Task.FromResult(true);

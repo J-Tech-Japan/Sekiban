@@ -65,7 +65,7 @@ public sealed partial class StreamingSnapshotRestoreTests
         var legacySelectedThreshold = await RestoreInlineAndCaptureSelectedThresholdAsync(
             legacyActor,
             legacyState);
-        var legacy = await legacyActor.GetStateAsync(canGetUnsafeState: true);
+        var legacy = await ResultBox.WrapTry(() => legacyActor.GetStateAsync(canGetUnsafeState: true));
         Assert.True(legacy.IsSuccess);
         Assert.Equal(0, byteSetup.StreamDeserializeCalls);
         // Each path owns an actor and therefore selects its own timestamp-derived threshold. Exact equality is against
@@ -132,7 +132,7 @@ public sealed partial class StreamingSnapshotRestoreTests
             expectedCount: 2,
             cell.Delivery == MatrixDelivery.Offloaded ? "offloaded stream path" : "inline compatibility path");
 
-        var restored = await restoreActor.GetStateAsync(canGetUnsafeState: true);
+        var restored = await ResultBox.WrapTry(() => restoreActor.GetStateAsync(canGetUnsafeState: true));
         Assert.True(restored.IsSuccess);
         Assert.Equal(expectedValue, GetMatrixPayloadValue(restored.GetValue().Payload));
         Assert.Equal(GetMatrixPayloadValue(legacy.GetValue().Payload), GetMatrixPayloadValue(restored.GetValue().Payload));
@@ -357,7 +357,7 @@ public sealed partial class StreamingSnapshotRestoreTests
         var registryDeserialize = Assert.Single(
             registryCapability.GetMethods(),
             method => method.Name == nameof(IStreamingMultiProjectorTypes.DeserializeFromStreamAsync));
-        Assert.Equal(typeof(Task<ResultBox<IMultiProjectionPayload>>), registryDeserialize.ReturnType);
+        Assert.Equal(typeof(Task<IMultiProjectionPayload>), registryDeserialize.ReturnType);
         Assert.Equal(
             [typeof(string), typeof(DcbDomainTypes), typeof(string), typeof(Stream), typeof(CancellationToken)],
             registryDeserialize.GetParameters().Select(parameter => parameter.ParameterType));
@@ -609,12 +609,13 @@ public sealed partial class StreamingSnapshotRestoreTests
     private static void AssertStreamingRegistrySurface(Type registryType)
     {
         Assert.Contains(typeof(IStreamingMultiProjectorTypes), registryType.GetInterfaces());
-        var methods = registryType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+        // Public instance members including inherited ones: the Simple registries share SimpleMultiProjectorTypesBase.
+        var methods = registryType.GetMethods(BindingFlags.Instance | BindingFlags.Public);
         AssertMethod(methods, nameof(IStreamingMultiProjectorTypes.SupportsStreamDeserialization), typeof(bool), typeof(string));
         AssertMethod(
             methods,
             nameof(IStreamingMultiProjectorTypes.DeserializeFromStreamAsync),
-            typeof(Task<ResultBox<IMultiProjectionPayload>>),
+            typeof(Task<IMultiProjectionPayload>),
             typeof(string), typeof(DcbDomainTypes), typeof(string), typeof(Stream), typeof(CancellationToken));
     }
 
@@ -659,7 +660,7 @@ public sealed partial class StreamingSnapshotRestoreTests
 
     private static MethodInfo GetStreamingRegistryDeserializeMethod(Type registryType) =>
         Assert.Single(
-            registryType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly),
+            registryType.GetMethods(BindingFlags.Instance | BindingFlags.Public),
             method => method.Name == nameof(IStreamingMultiProjectorTypes.DeserializeFromStreamAsync));
 
     private static IEnumerable<MethodBase> GetConcreteMethodsIncludingNestedTypes(Type type)
@@ -909,12 +910,12 @@ public sealed partial class StreamingSnapshotRestoreTests
         public static string MultiProjectorVersion => MatrixProjectorVersion;
         public static MatrixCustomPayloadProjector GenerateInitialPayload() => new(string.Empty);
 
-        public static ResultBox<MatrixCustomPayloadProjector> Project(
+        public static MatrixCustomPayloadProjector Project(
             MatrixCustomPayloadProjector payload,
             Event ev,
             List<ITag> tags,
             DcbDomainTypes domainTypes,
-            SortableUniqueId safeWindowThreshold) => ResultBox.FromValue(payload);
+            SortableUniqueId safeWindowThreshold) => payload;
 
         public static SerializationResult Serialize(
             DcbDomainTypes domainTypes,
@@ -985,7 +986,7 @@ public sealed partial class StreamingSnapshotRestoreTests
         public List<string> BufferedSafeThresholds { get; } = [];
         public int StreamDeserializeCalls { get; private set; }
 
-        public override ResultBox<IMultiProjectionPayload> Deserialize(
+        public override IMultiProjectionPayload Deserialize(
             string name,
             DcbDomainTypes domain,
             string threshold,
@@ -998,7 +999,7 @@ public sealed partial class StreamingSnapshotRestoreTests
         public bool SupportsStreamDeserialization(string projectorName) =>
             _streaming.SupportsStreamDeserialization(projectorName);
 
-        public async Task<ResultBox<IMultiProjectionPayload>> DeserializeFromStreamAsync(
+        public async Task<IMultiProjectionPayload> DeserializeFromStreamAsync(
             string projectorName,
             DcbDomainTypes domainTypes,
             string safeWindowThreshold,

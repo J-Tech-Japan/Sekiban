@@ -157,9 +157,9 @@ internal static class UnsafeWindowNullableColumnAssertions
 
     private static async Task<Event> FindCreatedEventAsync(MultiProviderFixtureBase fixture, Guid forecastId)
     {
-        var serialized = (await fixture.EventStore.ReadAllSerializableEventsAsync()).GetValue();
+        var serialized = await fixture.EventStore.ReadAllSerializableEventsAsync();
         return serialized
-            .Select(e => e.ToEvent(fixture.DomainTypes.EventTypes).GetValue())
+            .Select(e => e.ToEvent(fixture.DomainTypes.EventTypes))
             .Single(e => e.Payload is WeatherForecastCreated created && created.ForecastId == forecastId);
     }
 

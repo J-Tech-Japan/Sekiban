@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <LangVersion>preview</LangVersion>
+        <LangVersion>15</LangVersion>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <AssemblyName>Sekiban.Dcb.Postgres</AssemblyName>
@@ -28,7 +28,7 @@
         <RestoreEnablePackagePruning Condition="'$(TargetFramework)' == 'net11.0'">true</RestoreEnablePackagePruning>
     </PropertyGroup>
 
-    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' Or '$(TargetFramework)' == 'net11.0'">
+    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.15"/>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15"/>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15">
@@ -38,18 +38,38 @@
         <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3"/>
     </ItemGroup>
 
+    <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.0">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0"/>
+    </ItemGroup>
+
 
     <ItemGroup>
         <FrameworkReference Include="Microsoft.AspNetCore.App"/>
-        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15"/>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15"/>
-        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15"/>
-        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15"/>
         <PackageReference Include="Microsoft.Sbom.Targets" Version="4.1.5">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <None Include="../../README.md" Pack="true" PackagePath="\"/>
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15"/>
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0"/>
     </ItemGroup>
 
     <ItemGroup>

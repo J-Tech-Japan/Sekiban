@@ -116,12 +116,12 @@ public sealed class ExpectedTagPositionCompatibilityInventoryTests
         AssertMethod(
             typeof(IExpectedTagPositionEventStore),
             nameof(IExpectedTagPositionEventStore.EnsureExpectedTagPositionEnforcementEnabledAsync),
-            typeof(Task<ResultBox<bool>>),
+            typeof(Task<bool>),
             typeof(CancellationToken));
         AssertMethod(
             typeof(IExpectedTagPositionEventStore),
             nameof(IExpectedTagPositionEventStore.WriteSerializableEventsWithExpectedTagPositionsAsync),
-            typeof(Task<ResultBox<ExpectedTagPositionWriteResult>>),
+            typeof(Task<ExpectedTagPositionWriteResult>),
             typeof(IReadOnlyList<SerializableEvent>), typeof(ExpectedTagPositionSpecification), typeof(CancellationToken));
     }
 
@@ -138,7 +138,7 @@ public sealed class ExpectedTagPositionCompatibilityInventoryTests
         AssertMethod(
             typeof(ISerializedExpectedTagPositionSekibanDcbExecutor),
             nameof(ISerializedExpectedTagPositionSekibanDcbExecutor.CommitSerializableEventsWithExpectedTagPositionsAsync),
-            typeof(Task<ResultBox<SerializedCommitResult>>),
+            typeof(Task<SerializedCommitResult>),
             typeof(VersionedExpectedTagPositionSerializedCommitRequest), typeof(CancellationToken));
         AssertSerializedExpectedSurface(typeof(GeneralSekibanExecutor));
         AssertSerializedExpectedSurface(typeof(Sekiban.Dcb.Orleans.OrleansDcbExecutor));

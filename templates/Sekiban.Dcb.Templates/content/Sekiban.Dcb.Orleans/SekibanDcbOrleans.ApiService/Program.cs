@@ -576,7 +576,8 @@ startupLogger.LogInformation("Database type: {DatabaseType}", databaseType ?? "p
 if (configuredDatabasePath is not null)
     startupLogger.LogInformation("SQLite database path: {DatabasePath}", configuredDatabasePath);
 
-var apiRoute = app.MapGroup("/api");
+var apiRoute = app.MapGroup("/api")
+    .AddEndpointFilter<QueryParameterValidationFilter>();
 app.UseExceptionHandler();
 if (app.Environment.IsDevelopment())
 {
@@ -636,9 +637,9 @@ apiRoute
             var tag = new StudentTag(studentId);
             var tagStateId = new TagStateId(tag, nameof(StudentProjector));
             var result = await executor.GetTagStateAsync(tagStateId);
-            if (result.IsSuccess)
+            // A tag that was never written comes back as EmptyTagStatePayload: treat it as not found.
+            if (result.IsSuccess && result.GetValue() is { Payload: not EmptyTagStatePayload } state)
             {
-                var state = result.GetValue();
                 return Results.Ok(
                     new
                     {
@@ -702,14 +703,14 @@ apiRoute
             var tag = new ClassRoomTag(classRoomId);
             var tagStateId = new TagStateId(tag, nameof(ClassRoomProjector));
             var result = await executor.GetTagStateAsync(tagStateId);
-            if (result.IsSuccess)
+            // A tag that was never written comes back as EmptyTagStatePayload: treat it as not found.
+            if (result.IsSuccess && result.GetValue() is { Payload: not EmptyTagStatePayload } state)
             {
-                var state = result.GetValue();
                 return Results.Ok(
                     new
                     {
                         classRoomId,
-                        payload = state.Payload,
+                        payload = state.Payload as dynamic,
                         version = state.Version
                     });
             }
@@ -764,25 +765,28 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
             {
                 try
                 {
-                    var result = await eventStore.ReadAllEventsAsync();
-                    if (result.IsSuccess)
+                    List<Sekiban.Dcb.Events.Event> events;
+                    try
                     {
-                        var events = result.GetValue().ToList();
-                        return Results.Ok(
-                            new
-                            {
-                                totalEvents = events.Count,
-                                events = events.Select(e => new
-                                {
-                                    id = e.Id,
-                                    type = e.EventType,
-                                    sortableId = e.SortableUniqueIdValue,
-                                    tags = e.Tags
-                                })
-                            });
+                        events = (await eventStore.ReadAllEventsAsync()).ToList();
+                    }
+                    catch (Exception readError)
+                    {
+                        return ProjectionErrors.Map(readError, Results.BadRequest(new { error = readError.Message }));
                     }
 
-                    return ProjectionErrors.Map(result.GetException(), Results.BadRequest(new { error = result.GetException()?.Message }));
+                    return Results.Ok(
+                        new
+                        {
+                            totalEvents = events.Count,
+                            events = events.Select(e => new
+                            {
+                                id = e.Id,
+                                type = e.EventType,
+                                sortableId = e.SortableUniqueIdValue,
+                                tags = e.Tags
+                            })
+                        });
                 }
                 catch (Exception ex)
                 {
@@ -903,14 +907,22 @@ apiRoute
         {
             var result = await executor.ExecuteAsync(command);
             if (result.IsSuccess)
+            {
+                // Renaming to the current name is a successful no-op: no event is written, so there is
+                // no event id or sortable id to wait for. `changed` tells the caller which case it got.
+                var execution = result.GetValue();
+                var changed = execution.Events.Any();
                 return Results.Ok(
                     new
                     {
                         success = true,
-                        eventId = result.GetValue().EventId,
+                        changed,
+                        eventId = changed ? execution.EventId : (Guid?)null,
                         aggregateId = command.ForecastId,
-                        sortableUniqueId = result.GetValue().SortableUniqueId
+                        sortableUniqueId = execution.SortableUniqueId,
+                        message = changed ? "Location updated" : "Location unchanged; no event was written"
                     });
+            }
             return ProjectionErrors.Map(result.GetException(), Results.BadRequest(
                 new
                 {
@@ -1080,19 +1092,26 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                 {
                     var start = DateTime.UtcNow;
                     var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceId, name));
-                    var rb = await grain.PersistStateAsync();
-                    var end = DateTime.UtcNow;
-                    if (rb.IsSuccess)
-                        return Results.Ok(new { success = rb.GetValue(), elapsedMs = (end - start).TotalMilliseconds });
-                    var err = rb.GetException()?.Message;
-                    return ProjectionErrors.Map(rb.GetException(), Results.BadRequest(new { error = err, elapsedMs = (end - start).TotalMilliseconds }));
+                    try
+                    {
+                        var saved = await grain.PersistStateAsync();
+                        var end = DateTime.UtcNow;
+                        return Results.Ok(new { success = saved, elapsedMs = (end - start).TotalMilliseconds });
+                    }
+                    catch (Exception persistFailure)
+                    {
+                        var end = DateTime.UtcNow;
+                        var err = persistFailure.Message;
+                        return ProjectionErrors.Map(persistFailure, Results.BadRequest(new { error = err, elapsedMs = (end - start).TotalMilliseconds }));
+                    }
                 }
                 catch (Exception ex)
                 {
                     return ProjectionErrors.Map(ex, Results.BadRequest(new { error = ex.Message }));
                 }
             })
-            .WithName("PersistProjectionState");
+            .WithName("PersistProjectionState")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
 {
@@ -1112,7 +1131,8 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                     return ProjectionErrors.Map(ex, Results.BadRequest(new { error = ex.Message }));
                 }
             })
-            .WithName("DeactivateProjection");
+            .WithName("DeactivateProjection")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
 {
@@ -1132,7 +1152,8 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                     return ProjectionErrors.Map(ex, Results.BadRequest(new { error = ex.Message }));
                 }
             })
-            .WithName("RefreshProjection");
+            .WithName("RefreshProjection")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
 {
@@ -1144,16 +1165,24 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                 try
                 {
                     var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceId, name));
-                    var rb = await grain.GetSnapshotJsonAsync(unsafeState ?? true);
-                    if (!rb.IsSuccess) return ProjectionErrors.Map(rb.GetException(), Results.BadRequest(new { error = rb.GetException()?.Message }));
-                    return Results.Text(rb.GetValue(), "application/json");
+                    string snapshotJson;
+                    try
+                    {
+                        snapshotJson = await grain.GetSnapshotJsonAsync(unsafeState ?? true);
+                    }
+                    catch (Exception snapshotFailure)
+                    {
+                        return ProjectionErrors.Map(snapshotFailure, Results.BadRequest(new { error = snapshotFailure.Message }));
+                    }
+                    return Results.Text(snapshotJson, "application/json");
                 }
                 catch (Exception ex)
                 {
                     return ProjectionErrors.Map(ex, Results.BadRequest(new { error = ex.Message }));
                 }
             })
-            .WithName("GetProjectionSnapshot");
+            .WithName("GetProjectionSnapshot")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
 {
@@ -1175,7 +1204,8 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                     return ProjectionErrors.Map(ex, Results.BadRequest(new { error = ex.Message }));
                 }
             })
-            .WithName("OverwriteProjectionPersistedVersion");
+            .WithName("OverwriteProjectionPersistedVersion")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 apiRoute
     .MapPost(

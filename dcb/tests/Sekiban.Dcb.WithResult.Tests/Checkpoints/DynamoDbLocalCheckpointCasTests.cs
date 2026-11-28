@@ -7,6 +7,7 @@ using Sekiban.Dcb.DynamoDB;
 using Sekiban.Dcb.MultiProjections;
 using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage.Checkpoints;
+using Sekiban.Dcb.TestSupport;
 using Xunit;
 
 namespace Sekiban.Dcb.Tests.Checkpoints;
@@ -97,7 +98,7 @@ public sealed class DynamoDbLocalCheckpointCasTests
     private static Stream Payload(string s) => new MemoryStream(Encoding.UTF8.GetBytes(s));
 
     private static async Task<CheckpointSlot> ReadAsync(IGenerationAwareCheckpointStore store) =>
-        (await store.ReadCheckpointSlotAsync(Projector, Version)).GetValue();
+        (await store.ReadCheckpointSlotAsync(Projector, Version).AsResultBoxAsync()).GetValue();
 
     private static async Task DeleteTableAsync(IAmazonDynamoDB client, string tableName)
     {

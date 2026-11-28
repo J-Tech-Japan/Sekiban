@@ -1,4 +1,3 @@
-using ResultBoxes;
 using Sekiban.Dcb.Domains;
 using System.Text;
 namespace Sekiban.Dcb.Events;
@@ -26,35 +25,23 @@ public static class EventSerializationExtensions
     }
 
     /// <summary>
-    ///     Convert SerializableEvent to Event using the provided domain types for deserialization
+    ///     Convert SerializableEvent to Event using the provided domain types for deserialization.
+    ///     Throws when the payload cannot be deserialized (for example an unregistered event type).
     /// </summary>
-    public static ResultBox<Event> ToEvent(this SerializableEvent serializable, IEventTypes eventTypes)
+    public static Event ToEvent(this SerializableEvent serializable, IEventTypes eventTypes)
     {
-        try
-        {
-            var payloadJson = Encoding.UTF8.GetString(serializable.Payload);
-            var payload = eventTypes.DeserializeEventPayload(serializable.EventPayloadName, payloadJson);
+        var payloadJson = Encoding.UTF8.GetString(serializable.Payload);
+        var payload = eventTypes.DeserializeEventPayload(serializable.EventPayloadName, payloadJson)
+            ?? throw new InvalidOperationException(
+                $"Failed to deserialize event payload of type {serializable.EventPayloadName}. " +
+                "Make sure the event type is registered in DcbDomainTypes.");
 
-            if (payload == null)
-            {
-                return ResultBox.Error<Event>(
-                    new InvalidOperationException(
-                        $"Failed to deserialize event payload of type {serializable.EventPayloadName}. " +
-                        "Make sure the event type is registered in DcbDomainTypes."));
-            }
-
-            return ResultBox.FromValue(
-                new Event(
-                    payload,
-                    serializable.SortableUniqueIdValue,
-                    serializable.EventPayloadName,
-                    serializable.Id,
-                    serializable.EventMetadata,
-                    serializable.Tags));
-        }
-        catch (Exception ex)
-        {
-            return ResultBox.Error<Event>(ex);
-        }
+        return new Event(
+            payload,
+            serializable.SortableUniqueIdValue,
+            serializable.EventPayloadName,
+            serializable.Id,
+            serializable.EventMetadata,
+            serializable.Tags);
     }
 }

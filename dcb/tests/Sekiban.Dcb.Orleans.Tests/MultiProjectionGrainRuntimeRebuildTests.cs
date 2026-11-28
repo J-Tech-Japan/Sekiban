@@ -15,6 +15,7 @@ using Sekiban.Dcb.Storage.Checkpoints;
 using Sekiban.Dcb.Testing;
 using Xunit;
 
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
@@ -58,7 +59,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             // persist must observe that signal and recreate the host before it captures any snapshot.
             await host.AddSerializableEventsAsync([events[0]]);
             Assert.True(Assert.IsAssignableFrom<IRebuildSignalingHost>(host).RebuildRequired);
-            await grain.PersistStateAsync();
+            await grain.PersistStateAsync().AsResultBoxAsync();
             var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
             Assert.NotSame(host, replacement);
             var progress = GetPrivateField<object>(grain, "_catchUpProgress");
@@ -76,11 +77,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.Empty(GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds"));
             Assert.Equal(saves, checkpoints.SnapshotSaveCalls);
             Assert.Equal(0, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(
-                (await replacement.GetStateAsync(false)).GetValue().Payload).Count);
+                (await replacement.GetStateAsync(false).AsResultBoxAsync()).GetValue().Payload).Count);
 
             await InvokePrivateTaskAsync(grain, "RefreshWithAuthoritativeCursorAsync", [true]);
             Assert.Equal(3, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(
-                (await replacement.GetStateAsync(false)).GetValue().Payload).Count);
+                (await replacement.GetStateAsync(false).AsResultBoxAsync()).GetValue().Payload).Count);
             Assert.Equal(3L, GetPrivateField<long>(grain, "_eventsProcessed"));
         }
         finally { store.ReleaseRead.TrySetResult(); }
@@ -122,7 +123,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             await store.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await host.AddSerializableEventsAsync([events[0]]);
             Assert.True(Assert.IsAssignableFrom<IRebuildSignalingHost>(host).RebuildRequired);
-            await grain.PersistStateAsync();
+            await grain.PersistStateAsync().AsResultBoxAsync();
             var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
             Assert.NotSame(host, replacement);
 
@@ -155,7 +156,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 Assert.Equal(events[i].SortableUniqueIdValue, GetCatchUpCurrentPosition(grain));
                 Assert.Equal(i + 1L, GetPrivateField<long>(grain, "_eventsProcessed"));
                 Assert.Equal(i + 1, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(
-                    (await replacement.GetStateAsync(false)).GetValue().Payload).Count);
+                    (await replacement.GetStateAsync(false).AsResultBoxAsync()).GetValue().Payload).Count);
             }
             for (var i = 0; i < 10 && !timer.IsDisposed; i++)
                 await timer.TickAsync().WaitAsync(TimeSpan.FromSeconds(5));
@@ -163,7 +164,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.True(timer.IsDisposed);
             Assert.Null(GetPrivateFieldValue(grain, "_catchUpTimer"));
             Assert.Equal(events.Length, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(
-                (await replacement.GetStateAsync(false)).GetValue().Payload).Count);
+                (await replacement.GetStateAsync(false).AsResultBoxAsync()).GetValue().Payload).Count);
             Assert.Equal(0, GetPrivateField<int>(grain, "_catchUpConsecutiveFailureCount"));
             Assert.Null(GetPrivateFieldValue(grain, "_lastBackgroundCatchUpError"));
         }
@@ -201,21 +202,21 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return batch;
         }
 
-        public override async Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public override async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since, int? maxCount) =>
-            ResultBox.FromValue<IEnumerable<SerializableEvent>>(await ReadAsync(since, maxCount));
+            await ReadAsync(since, maxCount);
     }
 
     private sealed class ParkedStreamingRebuildStore(IReadOnlyList<SerializableEvent> events)
         : ParkedRebuildStore(events), IStreamingSerializableEventStore
     {
-        public async Task<ResultBox<SerializableEventStreamReadResult>> StreamAllSerializableEventsAsync(
+        public async Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
             SortableUniqueId? since, int? maxCount, Func<SerializableEvent, ValueTask> onEvent,
             CancellationToken cancellationToken = default)
         {
             var batch = await ReadAsync(since, maxCount);
             foreach (var ev in batch) await onEvent(ev);
-            return ResultBox.FromValue(new SerializableEventStreamReadResult(batch.Length, batch.LastOrDefault()?.SortableUniqueIdValue));
+            return new SerializableEventStreamReadResult(batch.Length, batch.LastOrDefault()?.SortableUniqueIdValue);
         }
     }
 
@@ -292,7 +293,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.Equal(events[0].SortableUniqueIdValue, store.PersistentState.State.RebuildOffendingPosition);
             var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
             Assert.NotSame(host, replacement);
-            Assert.Empty((await checkpoints.ListAllAsync()).GetValue());
+            Assert.Empty((await checkpoints.ListAllAsync()));
             Assert.Equal(0, checkpoints.SnapshotSaveCalls);
             Assert.Empty(log.Reasons);
             var warning = Assert.Single(log.Rebuilds);
@@ -305,7 +306,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             release.TrySetResult();
             await (background ?? query).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(gate.IsPending);
-            var result = (await replacement.GetStateAsync(false)).GetValue();
+            var result = (await replacement.GetStateAsync(false).AsResultBoxAsync()).GetValue();
             Assert.Equal(2, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(result.Payload).Count);
             Assert.Single(log.Rebuilds);
         }
@@ -338,7 +339,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.Equal(1, store.PersistentState.FailedFaultWrites);
         Assert.Null(store.PersistentState.State.FaultMessage);
         Assert.Contains("SEK-G20", GetPrivateField<ProjectionFaultDescriptor>(grain, "_projectionFault").Message);
-        Assert.Empty((await checkpoints.ListAllAsync()).GetValue());
+        Assert.Empty((await checkpoints.ListAllAsync()));
 
         // The injected failure is one-shot; deactivation must retry the in-memory descriptor.
         await grain.OnDeactivateAsync(default, CancellationToken.None);
@@ -349,7 +350,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False(committed.RebuildRequired);
         Assert.Equal(1, store.PersistentState.FailedFaultWrites);
         Assert.Equal(2, store.PersistentState.WriteCalls);
-        Assert.Empty((await checkpoints.ListAllAsync()).GetValue());
+        Assert.Empty((await checkpoints.ListAllAsync()));
         Assert.Single(log.Rebuilds);
 
         var nextHost = factory.Create(name, options);
@@ -363,10 +364,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         SetPrivateField(next, "_restoreRetirementFailed", false);
         SetPrivateField(next, "_subscriptionResolver", new InProcessSubscriptionResolver());
         Assert.Equal(events[0].Id, GetPrivateField<ProjectionFaultDescriptor>(next, "_projectionFault").EventId);
-        var answer = await next.GetStateAsync();
+        var answer = await next.GetStateAsync().AsResultBoxAsync();
         Assert.False(answer.IsSuccess);
         Assert.Contains("SEK-G20", answer.GetException().Message);
-        Assert.Empty((await checkpoints.ListAllAsync()).GetValue());
+        Assert.Empty((await checkpoints.ListAllAsync()));
     }
 
     private static ServiceProvider CreateNativeRebuildServices() => new ServiceCollection()
@@ -421,7 +422,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         AttachDeactivationRuntime(grain);
         if (path == "timer") await InvokePrivateTaskAsync(grain, "FlushEventBufferAsync", [false, false]);
         else if (path == "completion") await grain.RefreshAsync();
-        else await grain.PersistStateAsync();
+        else await grain.PersistStateAsync().AsResultBoxAsync();
 
         Assert.Equal(0, host.SnapshotWriteCalls);
         Assert.DoesNotContain(host.AddCalls, call => call.FinishedCatchUp);
@@ -504,14 +505,14 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.Equal(0, host.SnapshotWriteCalls);
     }
 
+    // A provider read failure is an exception in the 11 storage contract; the grain records it as a failed read and the
+    // batch keeps the already-applied chunk (there is no separate "thrown" vs "returned failure" path any more).
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task Failed_streaming_read_records_applied_chunk_ids_and_counts_once_before_retry(bool throws, bool restartInvocation)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_streaming_read_records_applied_chunk_ids_and_counts_once_before_retry(bool restartInvocation)
     {
-        var store = new ChunkFailureEventStore(throws);
+        var store = new ChunkFailureEventStore();
         var host = new ProductionCatchUpProjectionHost
         {
             AllowApply = true, FailInitialStateRead = false, SafeVersion = 4096,
@@ -524,16 +525,13 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var progress = GetPrivateField<object>(grain, "_catchUpProgress");
         progress.GetType().GetProperty("IsActive")!.SetValue(progress, true);
         progress.GetType().GetProperty("StartTime")!.SetValue(progress, DateTime.UtcNow);
-        if (throws)
-            await Assert.ThrowsAsync<IOException>(() => InvokePrivateTaskAsync(grain, "ProcessSingleCatchUpBatch", []));
-        else
-            await InvokePrivateTaskAsync(grain, "ProcessSingleCatchUpBatch", []);
+        await InvokePrivateTaskAsync(grain, "ProcessSingleCatchUpBatch", []);
         Assert.Null(GetCatchUpCurrentPosition(grain));
         Assert.Equal(4096, GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds").Count);
         Assert.Equal(4096L, GetPrivateField<long>(grain, "_eventsProcessed"));
         Assert.Equal(4096L, GetPrivateField<long>(grain, "_eventsProcessedSinceLastCatchUpPersist"));
         Assert.True((bool)progress.GetType().GetProperty("HadNewEvents")!.GetValue(progress)!);
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         var snapshotsBeforeCompletion = host.SnapshotWriteCalls;
         if (restartInvocation)
         {
@@ -571,17 +569,17 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var grain = CreateGrain(store, host, processedEvents: [], logger: log);
         SetPrivateField(grain, "_eventsProcessed", 0L);
         await grain.ProcessEventBatch([events[0]]);
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         await grain.ProcessEventBatch([events[1]]);
         // Advance the safe threshold deterministically, as if catch-up ran after the window expired.
         options.SafeWindowMs = 0;
         await grain.RefreshAsync();
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         SetPrivateField(grain, "_subscriptionResolver", new InProcessSubscriptionResolver());
         // The completed replay is the subject; park the query's optional next background poll.
         SetActiveCatchUp(grain, new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint));
         SetPrivateField(grain, "_catchUpTimer", new NoOpDisposable());
-        var state = (await grain.GetStateAsync(canGetUnsafeState: false)).GetValue();
+        var state = (await grain.GetStateAsync(canGetUnsafeState: false).AsResultBoxAsync()).GetValue();
         Assert.Equal(3, ((ForceFullResumeClusterTests.CountProjector)state.Payload).Count);
         Assert.Equal(3L, GetPrivateField<long>(grain, "_eventsProcessed"));
         Assert.Empty(log.Rebuilds);
@@ -660,10 +658,43 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         typeof(Grain).GetField("<Runtime>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(grain, DispatchProxy.Create<IGrainRuntime, DeactivationOnlyRuntime>());
 
-    private sealed class ChunkFailureEventStore(bool throws) : ProductionCatchUpEventStore([4096]), IStreamingSerializableEventStore
+    [Fact]
+    public async Task Streaming_callback_failure_propagates_instead_of_counting_as_a_read_failure()
+    {
+        // The store read itself succeeds; applying a full chunk inside the stream callback fails in the host.
+        var store = new StreamingOnlyEventStore();
+        var host = new ProductionCatchUpProjectionHost
+        {
+            AllowApply = true, ThrowOnApply = true, FailInitialStateRead = false
+        };
+        var grain = CreateGrain(store, host, processedEvents: []);
+        SetPrivateField(grain, "_eventsProcessed", 0L);
+        var progress = GetPrivateField<object>(grain, "_catchUpProgress");
+        progress.GetType().GetProperty("IsActive")!.SetValue(progress, true);
+        progress.GetType().GetProperty("StartTime")!.SetValue(progress, DateTime.UtcNow);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => InvokePrivateTaskAsync(grain, "ProcessSingleCatchUpBatch", []));
+
+        Assert.Equal("pending event application failed", error.Message);
+        Assert.Null(GetPrivateFieldValue(grain, "_catchUpReadException"));
+    }
+
+    private sealed class StreamingOnlyEventStore() : ProductionCatchUpEventStore([4096]), IStreamingSerializableEventStore
+    {
+        public async Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
+            SortableUniqueId? since, int? maxCount, Func<SerializableEvent, ValueTask> onEvent,
+            CancellationToken cancellationToken = default)
+        {
+            foreach (var ev in Events) await onEvent(ev);
+            return new SerializableEventStreamReadResult(Events.Count, Events[^1].SortableUniqueIdValue);
+        }
+    }
+
+    private sealed class ChunkFailureEventStore() : ProductionCatchUpEventStore([4096]), IStreamingSerializableEventStore
     {
         private int _attempt;
-        public async Task<ResultBox<SerializableEventStreamReadResult>> StreamAllSerializableEventsAsync(
+        public async Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
             SortableUniqueId? since, int? maxCount, Func<SerializableEvent, ValueTask> onEvent,
             CancellationToken cancellationToken = default)
         {
@@ -672,10 +703,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             foreach (var ev in events) await onEvent(ev);
             if (_attempt == 1)
             {
-                if (throws) throw new IOException("read failed after applied chunk");
-                return ResultBox.Error<SerializableEventStreamReadResult>(new IOException("read failed after applied chunk"));
+                throw new IOException("read failed after applied chunk");
             }
-            return ResultBox.FromValue(new SerializableEventStreamReadResult(events.Length, events.LastOrDefault()?.SortableUniqueIdValue));
+            return new SerializableEventStreamReadResult(events.Length, events.LastOrDefault()?.SortableUniqueIdValue);
         }
     }
 }

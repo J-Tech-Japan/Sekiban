@@ -15,6 +15,7 @@ using Sekiban.Dcb.Snapshots;
 using Sekiban.Dcb.Tags;
 using Xunit;
 
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 /// <summary>
@@ -51,12 +52,12 @@ public sealed partial class StreamingSnapshotRestoreProductionPathTests
 
         // This call is the real activation-side OOM entry point. The blob stream forbids Length/Seek and releases only
         // when the test says so, which exposes any query/apply/persistence attempt that would otherwise race a restore.
-        var restoreTask = host.RestoreSnapshotFromStreamAsync(envelopeStream, CancellationToken.None);
+        var restoreTask = host.RestoreSnapshotFromStreamAsync(envelopeStream, CancellationToken.None).AsResultBoxAsync();
         var payloadStream = await blob.Opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await payloadStream.FirstReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.False(restoreTask.IsCompleted);
-        var queryDuringRestore = await host.GetStateAsync(canGetUnsafeState: true);
+        var queryDuringRestore = await host.GetStateAsync(canGetUnsafeState: true).AsResultBoxAsync();
         Assert.False(queryDuringRestore.IsSuccess);
         Assert.Contains("restore is still in progress", queryDuringRestore.GetException().Message, StringComparison.OrdinalIgnoreCase);
         await Assert.ThrowsAsync<InvalidOperationException>(
@@ -67,7 +68,7 @@ public sealed partial class StreamingSnapshotRestoreProductionPathTests
             persistenceTarget,
             canGetUnsafeState: false,
             offloadThresholdBytes: 1,
-            CancellationToken.None);
+            CancellationToken.None).AsResultBoxAsync();
         Assert.False(persistDuringRestore.IsSuccess);
         await Assert.ThrowsAsync<InvalidOperationException>(() => host.GetProjectionHeadStatusAsync());
 
@@ -87,7 +88,7 @@ public sealed partial class StreamingSnapshotRestoreProductionPathTests
         Assert.Equal(0, targetTypes.BufferedDeserializeCalls);
         Assert.True(payloadStream.ReadCalls > 1);
         Assert.True(payloadStream.IsDisposed);
-        var state = await host.GetStateAsync(canGetUnsafeState: true);
+        var state = await host.GetStateAsync(canGetUnsafeState: true).AsResultBoxAsync();
         Assert.True(state.IsSuccess);
         Assert.Equal("restored-through-native-host", Assert.IsType<StreamingRestoreProjector>(state.GetValue().Payload).Value);
     }
@@ -140,10 +141,10 @@ public sealed partial class StreamingSnapshotRestoreProductionPathTests
     {
         var actor = new GeneralMultiProjectionActor(CreateDomain(sourceTypes), StreamingRestoreProjector.MultiProjectorName);
         await actor.AddEventsAsync([CreateEvent(value)]);
-        var snapshot = await actor.BuildSnapshotEnvelopeAsync(
+        var snapshot = await ResultBox.WrapTry(() => actor.BuildSnapshotEnvelopeAsync(
             canGetUnsafeState: true,
             blobAccessor: blob,
-            offloadThresholdBytes: 1);
+            offloadThresholdBytes: 1));
         Assert.True(snapshot.IsSuccess);
         Assert.True(snapshot.GetValue().IsOffloaded);
         return snapshot.GetValue();
@@ -183,36 +184,36 @@ public sealed partial class StreamingSnapshotRestoreProductionPathTests
         public int StreamDeserializeCalls { get; private set; }
         public int BufferedDeserializeCalls { get; private set; }
 
-        public ResultBox<IMultiProjectionPayload> Project(string multiProjectorName, IMultiProjectionPayload payload,
+        public IMultiProjectionPayload Project(string multiProjectorName, IMultiProjectionPayload payload,
             Event ev, List<ITag> tags, DcbDomainTypes domainTypes, SortableUniqueId safeWindowThreshold) =>
             inner.Project(multiProjectorName, payload, ev, tags, domainTypes, safeWindowThreshold);
-        public ResultBox<string> GetProjectorVersion(string multiProjectorName) => inner.GetProjectorVersion(multiProjectorName);
+        public string GetProjectorVersion(string multiProjectorName) => inner.GetProjectorVersion(multiProjectorName);
         public IReadOnlyList<string> GetAllProjectorNames() => inner.GetAllProjectorNames();
-        public ResultBox<Func<IMultiProjectionPayload>> GetInitialPayloadGenerator(string multiProjectorName) =>
+        public Func<IMultiProjectionPayload> GetInitialPayloadGenerator(string multiProjectorName) =>
             inner.GetInitialPayloadGenerator(multiProjectorName);
-        public ResultBox<Type> GetProjectorType(string multiProjectorName) => inner.GetProjectorType(multiProjectorName);
-        public ResultBox<IMultiProjectionPayload> GenerateInitialPayload(string multiProjectorName) =>
+        public Type GetProjectorType(string multiProjectorName) => inner.GetProjectorType(multiProjectorName);
+        public IMultiProjectionPayload GenerateInitialPayload(string multiProjectorName) =>
             inner.GenerateInitialPayload(multiProjectorName);
-        public ResultBox<IMultiProjectionPayload> Deserialize(byte[] data, string multiProjectorName, JsonSerializerOptions jsonOptions) =>
+        public IMultiProjectionPayload Deserialize(byte[] data, string multiProjectorName, JsonSerializerOptions jsonOptions) =>
             inner.Deserialize(data, multiProjectorName, jsonOptions);
-        public ResultBox<SerializationResult> Serialize(string projectorName, DcbDomainTypes domainTypes,
+        public SerializationResult Serialize(string projectorName, DcbDomainTypes domainTypes,
             string safeWindowThreshold, IMultiProjectionPayload payload) =>
             inner.Serialize(projectorName, domainTypes, safeWindowThreshold, payload);
-        public ResultBox<SerializationSizeInfo> SerializeToStream(string projectorName, DcbDomainTypes domainTypes,
+        public SerializationSizeInfo SerializeToStream(string projectorName, DcbDomainTypes domainTypes,
             string safeWindowThreshold, IMultiProjectionPayload payload, Stream destination) =>
             inner.SerializeToStream(projectorName, domainTypes, safeWindowThreshold, payload, destination);
-        public ResultBox<IMultiProjectionPayload> Deserialize(string projectorName, DcbDomainTypes domainTypes,
+        public IMultiProjectionPayload Deserialize(string projectorName, DcbDomainTypes domainTypes,
             string safeWindowThreshold, byte[] data)
         {
             BufferedDeserializeCalls++;
             return inner.Deserialize(projectorName, domainTypes, safeWindowThreshold, data);
         }
-        public ResultBox<IMultiProjectionPayload> DeserializeJson(string projectorName, string json, DcbDomainTypes domainTypes) =>
+        public IMultiProjectionPayload DeserializeJson(string projectorName, string json, DcbDomainTypes domainTypes) =>
             inner.DeserializeJson(projectorName, json, domainTypes);
-        public ResultBox<bool> RegisterProjectorWithCustomSerialization<T>()
+        public bool RegisterProjectorWithCustomSerialization<T>()
             where T : ICoreMultiProjectorWithCustomSerialization<T>, new() => inner.RegisterProjectorWithCustomSerialization<T>();
         public bool SupportsStreamDeserialization(string projectorName) => _streaming.SupportsStreamDeserialization(projectorName);
-        public async Task<ResultBox<IMultiProjectionPayload>> DeserializeFromStreamAsync(
+        public async Task<IMultiProjectionPayload> DeserializeFromStreamAsync(
             string projectorName,
             DcbDomainTypes domainTypes,
             string safeWindowThreshold,

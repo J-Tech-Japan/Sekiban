@@ -1,4 +1,5 @@
 using Sekiban.Dcb.Queries;
+using ResultBoxes;
 namespace Sekiban.Dcb.Tests;
 
 /// <summary>
@@ -15,7 +16,7 @@ public class OrleansQuerySerializationTests
         var result = new QueryResultGeneral(testValue, typeof(TestQueryResult).FullName!, query);
 
         // Act - Convert to typed and back
-        var typedResult = result.ToTypedResult<TestQueryResult>();
+        var typedResult = ResultBox.WrapTry(() => result.ToTypedResult<TestQueryResult>());
 
         // Assert
         Assert.True(typedResult.IsSuccess);
@@ -46,11 +47,9 @@ public class OrleansQuerySerializationTests
             query);
 
         // Act - Convert to typed result
-        var typedResult = result.ToTypedResult<TestQueryResult>();
+        var listResult = result.ToTypedResult<TestQueryResult>();
 
         // Assert
-        Assert.True(typedResult.IsSuccess);
-        var listResult = typedResult.GetValue();
         Assert.Equal(3, listResult.TotalCount);
         Assert.Equal(1, listResult.TotalPages);
         Assert.Equal(1, listResult.CurrentPage);
@@ -71,7 +70,7 @@ public class OrleansQuerySerializationTests
         var result = new QueryResultGeneral(null!, string.Empty, query);
 
         // Act
-        var typedResult = result.ToTypedResult<TestQueryResult>();
+        var typedResult = ResultBox.WrapTry(() => result.ToTypedResult<TestQueryResult>());
 
         // Assert
         Assert.False(typedResult.IsSuccess);

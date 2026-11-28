@@ -6,8 +6,25 @@ namespace Sekiban.Dcb.TemplateValidation;
 internal static class PackageArtifactValidator
 {
     private const string AzureQueuePackageId = "Sekiban.Dcb.Orleans.AzureQueue";
+    private const string PostgresPackageId = "Sekiban.Dcb.Postgres";
+    private const string ResultBoxesPackageId = "ResultBoxes";
 
-    internal static void Validate(string directory, string expectedVersion)
+    // ResultBoxes dependency ratchet (DCB 11: ResultBox only on the WithResult surface).
+    // Exactly the packages whose nuspec reaches ResultBoxes, directly or through other packages of
+    // this set, in a dependency group (checked per net10.0 / net11.0 group). The list is exact in
+    // both directions: a package outside it that reaches ResultBoxes fails, and a listed package
+    // that no longer reaches it fails too. The list may only shrink; it is now the final set, the four
+    // WithResult packages. Kept in ordinal order.
+    internal static readonly string[] ResultBoxesAllowedPackageIds =
+    [
+        "Sekiban.Dcb.Orleans.WithResult",
+        "Sekiban.Dcb.WithResult",
+        "Sekiban.Dcb.WithResult.Model",
+        "Sekiban.Dcb.WithResult.Testing"
+    ];
+
+    // resultBoxesAllowedSubset can only narrow the allowed set (offline harness cases); it never adds a package.
+    internal static void Validate(string directory, string expectedVersion, IReadOnlyCollection<string>? resultBoxesAllowedSubset = null)
     {
         directory = Path.GetFullPath(directory);
         Assert(Directory.Exists(directory), $"Package output directory does not exist: {directory}");
@@ -41,21 +58,144 @@ internal static class PackageArtifactValidator
             var groups = document.Descendants().Where(element => element.Name.LocalName == "group" && element.Parent?.Name.LocalName == "dependencies").ToArray();
             Assert(groups.Length == 2 && groups.Select(group => group.Attribute("targetFramework")?.Value).ToHashSet().SetEquals(["net10.0", "net11.0"]),
                 $"{id} must have exactly net10.0 and net11.0 dependency groups, without net9.0.");
-            var dependencies = groups.Select(group => string.Join(";", group.Elements().OrderBy(element => element.Attribute("id")?.Value, StringComparer.Ordinal)
-                .Select(element => $"{element.Attribute("id")?.Value}:{element.Attribute("version")?.Value}"))).ToArray();
-            Assert(dependencies[0] == dependencies[1], $"{id} dependency versions must match across frameworks.");
+            ValidateFrameworkGroups(id,
+                groups.Single(group => group.Attribute("targetFramework")?.Value == "net10.0"),
+                groups.Single(group => group.Attribute("targetFramework")?.Value == "net11.0"));
         }
         Assert(ids.SetEquals(PackageManifest.PackageIds), "The local package feed is not the exact DCB package set.");
-        ValidateDependency(nuspecs["Sekiban.Dcb.Postgres"], "net11.0", "Microsoft.EntityFrameworkCore.Relational", "10.0.15");
-        ValidateDependency(nuspecs["Sekiban.Dcb.Postgres"], "net10.0", "Microsoft.EntityFrameworkCore.Relational", "10.0.15");
+        foreach (var tfm in new[] { "net10.0", "net11.0" })
+        {
+            var runtimeVersion = tfm == "net10.0" ? "10.0.15" : "11.0.0";
+            ValidateDependency(nuspecs[PostgresPackageId], tfm, "Microsoft.EntityFrameworkCore.Relational", runtimeVersion);
+            ValidateDependency(nuspecs["Sekiban.Dcb.Core"], tfm, "Microsoft.Extensions.Logging.Abstractions", runtimeVersion);
+            ValidateDependency(nuspecs["Sekiban.Dcb.Sqlite"], tfm, "Microsoft.Data.Sqlite", runtimeVersion);
+            ValidateDependency(nuspecs[AzureQueuePackageId], tfm, "Azure.Storage.Queues", "12.25.0");
+            ValidateDependency(nuspecs[AzureQueuePackageId], tfm, "Microsoft.Orleans.Streaming.AzureStorage", "10.4.2");
+        }
         Assert(!DependencyIds(nuspecs["Sekiban.Dcb.Orleans.Core"]).Any(IsAzureDependency),
             "Sekiban.Dcb.Orleans.Core must remain Azure-free.");
-        ValidateDependency(nuspecs[AzureQueuePackageId], "net11.0", "Azure.Storage.Queues", "12.25.0");
-        ValidateDependency(nuspecs[AzureQueuePackageId], "net10.0", "Azure.Storage.Queues", "12.25.0");
-        ValidateDependency(nuspecs[AzureQueuePackageId], "net11.0", "Microsoft.Orleans.Streaming.AzureStorage", "10.4.2");
-        ValidateDependency(nuspecs[AzureQueuePackageId], "net10.0", "Microsoft.Orleans.Streaming.AzureStorage", "10.4.2");
-        Console.WriteLine($"Package artifact validation passed: {ids.Count} packages, PostgreSQL net10/net11 relational closure, Azure-free Core, and Azure Queue groups.");
+        ValidateResultBoxesRatchet(nuspecs, resultBoxesAllowedSubset);
+        Console.WriteLine($"Package artifact validation passed: {ids.Count} packages, net10.0 groups on the 10.x platform line, net11.0 groups differing only by the 11.x platform upgrades, PostgreSQL relational closure, Azure-free Core, Azure Queue groups, and the ResultBoxes ratchet ({ResultBoxesAllowedPackageIds.Length} allowed).");
     }
+
+    // The 11 line keeps the net10.0 group on the 10.x platform packages and moves the platform
+    // packages that ship an 11.x release to that release on net11.0 (all GA: Microsoft.Extensions,
+    // EF Core, Microsoft.Data.Sqlite, Npgsql and Npgsql.EntityFrameworkCore.PostgreSQL 11.0.0).
+    private static string? ElevenLineVersion(string dependencyId) =>
+        dependencyId.StartsWith("Microsoft.Extensions.", StringComparison.Ordinal) ||
+        dependencyId.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal) ||
+        dependencyId is "Microsoft.Data.Sqlite" or "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "11.0.0"
+        : null;
+
+    // The net10.0 group must carry exactly the 10 line's versions (what main ships).
+    private static string TenLineVersion(string dependencyId) =>
+        dependencyId is "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "10.0.3" : "10.0.15";
+
+    private static void ValidateFrameworkGroups(string id, XElement net10, XElement net11)
+    {
+        static Dictionary<string, XElement> Index(XElement group) =>
+            group.Elements().Where(element => element.Name.LocalName == "dependency")
+                .ToDictionary(element => element.Attribute("id")?.Value ?? "", StringComparer.Ordinal);
+        static string Attributes(XElement element, bool withVersion) =>
+            string.Join(";", element.Attributes()
+                .Where(attribute => withVersion || attribute.Name.LocalName != "version")
+                .OrderBy(attribute => attribute.Name.LocalName, StringComparer.Ordinal)
+                .Select(attribute => $"{attribute.Name.LocalName}={attribute.Value}"));
+
+        var net10Dependencies = Index(net10);
+        var net11Dependencies = Index(net11);
+        Assert(net10Dependencies.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(net11Dependencies.Keys),
+            $"{id} must declare the same dependency IDs on net10.0 and net11.0.");
+        foreach (var (dependencyId, net10Dependency) in net10Dependencies)
+        {
+            var net11Dependency = net11Dependencies[dependencyId];
+            var eleven = ElevenLineVersion(dependencyId);
+            if (eleven is null)
+            {
+                Assert(Attributes(net10Dependency, true) == Attributes(net11Dependency, true),
+                    $"{id}: {dependencyId} must match across frameworks.");
+                continue;
+            }
+            Assert(Attributes(net10Dependency, false) == Attributes(net11Dependency, false),
+                $"{id}: {dependencyId} must declare the same assets across frameworks.");
+            var ten = TenLineVersion(dependencyId);
+            Assert(net10Dependency.Attribute("version")?.Value == ten,
+                $"{id}: {dependencyId} in net10.0 must stay on the 10 line's {ten}.");
+            Assert(net11Dependency.Attribute("version")?.Value == eleven,
+                $"{id}: {dependencyId} in net11.0 must be {eleven}.");
+        }
+    }
+
+    private static void ValidateResultBoxesRatchet(
+        IReadOnlyDictionary<string, XDocument> nuspecs,
+        IReadOnlyCollection<string>? allowedSubset)
+    {
+        Assert(ResultBoxesAllowedPackageIds.SequenceEqual(
+                ResultBoxesAllowedPackageIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)),
+            "ResultBoxesAllowedPackageIds must be distinct and in ordinal order.");
+        Assert(ResultBoxesAllowedPackageIds.All(id => PackageManifest.PackageIds.Contains(id, StringComparer.Ordinal)),
+            "ResultBoxesAllowedPackageIds must name only DCB packages.");
+        // NuGet package IDs are case-insensitive and a nuspec keeps the csproj's spelling, so every
+        // ID comparison below ignores case (a "resultboxes" or "sekiban.dcb.core" spelling must not evade the ratchet).
+        var allowed = ResultBoxesAllowedPackageIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (allowedSubset is not null)
+        {
+            Assert(allowedSubset.All(allowed.Contains), "The ResultBoxes allowed subset may only narrow ResultBoxesAllowedPackageIds.");
+            allowed = allowedSubset.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        foreach (var tfm in new[] { "net10.0", "net11.0" })
+        {
+            var dependencies = nuspecs.ToDictionary(
+                pair => pair.Key,
+                pair => DependencyIdsInGroup(pair.Value, tfm),
+                StringComparer.OrdinalIgnoreCase);
+            var paths = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+            // Returns the dependency path to ResultBoxes ("A -> B -> ResultBoxes"), or null.
+            string? PathToResultBoxes(string id, HashSet<string> visiting)
+            {
+                if (paths.TryGetValue(id, out var known)) return known;
+                Assert(visiting.Add(id), $"Dependency cycle through {id} in {tfm}.");
+                string? found = null;
+                foreach (var dependency in dependencies[id])
+                {
+                    if (string.Equals(dependency, ResultBoxesPackageId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = $"{id} -> {dependency}";
+                        break;
+                    }
+                    if (dependencies.ContainsKey(dependency) && PathToResultBoxes(dependency, visiting) is { } inner)
+                    {
+                        found = $"{id} -> {inner}";
+                        break;
+                    }
+                }
+                visiting.Remove(id);
+                paths[id] = found;
+                return found;
+            }
+
+            foreach (var id in dependencies.Keys.Order(StringComparer.Ordinal))
+            {
+                var path = PathToResultBoxes(id, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                Assert(path is null || allowed.Contains(id),
+                    $"{id} reaches {ResultBoxesPackageId} in {tfm} ({path}) but is outside the ResultBoxes allowed set; only the WithResult surface may depend on it.");
+                Assert(path is not null || !allowed.Contains(id),
+                    $"{id} no longer reaches {ResultBoxesPackageId} in {tfm}; remove it from ResultBoxesAllowedPackageIds in the same change.");
+            }
+        }
+    }
+
+    private static string[] DependencyIdsInGroup(XDocument document, string targetFramework) =>
+        document.Descendants()
+            .Where(element => element.Name.LocalName == "group" &&
+                              element.Parent?.Name.LocalName == "dependencies" &&
+                              string.Equals(element.Attribute("targetFramework")?.Value, targetFramework, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(group => group.Elements().Where(element => element.Name.LocalName == "dependency"))
+            .Select(element => element.Attribute("id")?.Value ?? "")
+            .Where(id => id.Length > 0)
+            .ToArray();
 
     private static void ValidateDependency(XDocument document, string targetFramework, string id, string expectedVersion)
     {

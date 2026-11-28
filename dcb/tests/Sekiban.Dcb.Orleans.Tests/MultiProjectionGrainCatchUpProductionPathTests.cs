@@ -24,6 +24,7 @@ using Sekiban.Dcb.Snapshots;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using Xunit;
+using Sekiban.Dcb.TestSupport;
 
 namespace Sekiban.Dcb.Orleans.Tests;
 
@@ -52,11 +53,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         SetPrivateField(grain, "_hostIsPristine", false);
         try
         {
-            _ = await grain.PersistStateAsync();
-            var active = (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue();
+            _ = await grain.PersistStateAsync().AsResultBoxAsync();
+            var active = (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue();
             var invalidation = await checkpoints.InvalidateWithTombstoneAsync("production-catch-up", "v1", CheckpointExpectation.FromSlot(active));
             Assert.Equal(CheckpointCasStatus.Committed, invalidation.Status);
-            _ = await grain.PersistStateAsync();
+            _ = await grain.PersistStateAsync().AsResultBoxAsync();
             Assert.Single(logger.Entries, e => e == (LogLevel.Warning, MultiProjectionLogEvents.StaleCheckpointHost.Id));
             Assert.Single(logger.Entries, e => e.Item1 >= LogLevel.Warning);
             var lastGood = state.State.LastGoodSafeVersion;
@@ -64,8 +65,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             var writes = state.WriteCalls;
             for (var i = 0; i < 3; i++)
             {
-                _ = await grain.PersistStateAsync();
-                Assert.Equal(invalidation.ResultingSlot, (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue());
+                _ = await grain.PersistStateAsync().AsResultBoxAsync();
+                Assert.Equal(invalidation.ResultingSlot, (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue());
                 Assert.Equal(lastGood, state.State.LastGoodSafeVersion);
                 Assert.Equal(lastGoodEvents, state.State.LastGoodEventsProcessed);
                 Assert.False(state.State.RebuildRequired);
@@ -95,11 +96,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
         async Task PersistAsync()
         {
-            var result = await grain.PersistStateAsync().WaitAsync(timeout);
+            var result = await grain.PersistStateAsync().AsResultBoxAsync().WaitAsync(timeout);
             Assert.True(result.IsSuccess, result.IsSuccess ? "" : result.GetException().ToString());
         }
         async Task<CheckpointSlot> ReadAsync() =>
-            (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").WaitAsync(timeout)).GetValue();
+            (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync().WaitAsync(timeout)).GetValue();
         async Task InvalidateAsync(CheckpointSlot slot)
         {
             var result = await checkpoints.InvalidateWithTombstoneAsync("production-catch-up", "v1",
@@ -108,7 +109,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         }
         async Task<byte[]> PayloadAsync(MultiProjectionStateRecord record)
         {
-            await using var stream = (await checkpoints.OpenStateDataReadStreamAsync(record).WaitAsync(timeout)).GetValue();
+            await using var stream = (await checkpoints.OpenStateDataReadStreamAsync(record).AsResultBoxAsync().WaitAsync(timeout)).GetValue();
             using var bytes = new MemoryStream();
             await stream.CopyToAsync(bytes).WaitAsync(timeout);
             return bytes.ToArray();
@@ -116,7 +117,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
         await PersistAsync();
         checkpoints.ParkNextRead = true;
-        var delayedH1 = grain.PersistStateAsync();
+        var delayedH1 = grain.PersistStateAsync().AsResultBoxAsync();
         try
         {
             // Capture H1, then stop in CanSaveToExternalStoreAsync before it can serialize or enter the CAS gate.
@@ -174,7 +175,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        async Task<ResultBox<OptionalValue<MultiProjectionStateRecord>>> IMultiProjectionStateStore.GetLatestForVersionAsync(
+        async Task<MultiProjectionStateRecord?> IMultiProjectionStateStore.GetLatestForVersionAsync(
             string projectorName, string projectorVersion, CancellationToken cancellationToken)
         {
             if (ParkNextRead)
@@ -207,13 +208,13 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         SetPrivateField(grain, "_projectorName", name);
         SetPrivateField(grain, "_grainKey", name);
         await grain.AddEventsAsync([ProjectionFaultOrleansTests.Event(false, 1_000)]).WaitAsync(timeout);
-        Assert.True((await grain.PersistStateAsync().WaitAsync(timeout)).IsSuccess);
-        var active = (await checkpoints.ReadCheckpointSlotAsync(name, version).WaitAsync(timeout)).GetValue();
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync().WaitAsync(timeout)).IsSuccess);
+        var active = (await checkpoints.ReadCheckpointSlotAsync(name, version).AsResultBoxAsync().WaitAsync(timeout)).GetValue();
         Assert.True(active.IsActive);
         var invalidated = await checkpoints.InvalidateWithTombstoneAsync(name, version,
             CheckpointExpectation.FromSlot(active)).WaitAsync(timeout);
         Assert.Equal(CheckpointCasStatus.Committed, invalidated.Status);
-        Assert.True((await grain.PersistStateAsync().WaitAsync(timeout)).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync().WaitAsync(timeout)).IsSuccess);
         Assert.Same(stale, GetPrivateField<IProjectionActorHost>(grain, "_staleCheckpointHost"));
         Assert.Null(stale.CurrentFault);
         var writes = checkpoints.WriteCalls;
@@ -244,21 +245,21 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.Same(stale, GetPrivateField<IProjectionActorHost>(grain, "_host"));
             Assert.Same(fault, stale.CurrentFault);
 
-            var query = await grain.GetSnapshotJsonAsync().WaitAsync(timeout);
+            var query = await grain.GetSnapshotJsonAsync().AsResultBoxAsync().WaitAsync(timeout);
             Assert.False(query.IsSuccess);
             var error = Assert.IsType<SekibanProjectionFaultException>(query.GetException());
             Assert.Equal(poison.Id, error.Fault.EventId);
-            _ = await grain.PersistStateAsync().WaitAsync(timeout);
+            _ = await grain.PersistStateAsync().AsResultBoxAsync().WaitAsync(timeout);
             Assert.Equal(poison.Id.ToString(), state.State.FaultEventId);
             Assert.Equal(poison.SortableUniqueIdValue, state.State.FaultPosition);
             Assert.Contains("poison event", state.State.FaultMessage);
-            var committed = await grain.TryGetProjectionFaultAsync().WaitAsync(timeout);
+            var committed = await grain.TryGetProjectionFaultAsync().AsResultBoxAsync().WaitAsync(timeout);
             Assert.True(committed.IsSuccess);
             Assert.True(committed.GetValue().HasFault);
             Assert.Equal(poison.Id, committed.GetValue().Fault!.FaultEventId);
             Assert.Equal(writes, checkpoints.WriteCalls);
             Assert.Equal(invalidated.ResultingSlot,
-                (await checkpoints.ReadCheckpointSlotAsync(name, version).WaitAsync(timeout)).GetValue());
+                (await checkpoints.ReadCheckpointSlotAsync(name, version).AsResultBoxAsync().WaitAsync(timeout)).GetValue());
         }
         finally
         {
@@ -303,12 +304,12 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             actorOptions: new GeneralMultiProjectionActorOptions { SkipPersistWhenSafeCheckpointUnchanged = false },
             hostFactory: new ProductionCatchUpProjectionHostFactory(fresh));
         SetPrivateField(grain, "_hostIsPristine", false);
-        _ = await grain.PersistStateAsync();
-        var active = (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue();
+        _ = await grain.PersistStateAsync().AsResultBoxAsync();
+        var active = (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue();
         var invalidated = await checkpoints.InvalidateWithTombstoneAsync("production-catch-up", "v1", CheckpointExpectation.FromSlot(active));
         Assert.Equal(CheckpointCasStatus.Committed, invalidated.Status);
-        _ = await grain.PersistStateAsync(); // real rejection adopts the peer's generation
-        var tomb = (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue();
+        _ = await grain.PersistStateAsync().AsResultBoxAsync(); // real rejection adopts the peer's generation
+        var tomb = (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue();
         var catchUp = grain.RefreshAsync();
         Task<Exception?>? queryEntry = null;
         try
@@ -327,7 +328,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.Equal(0L, GetPrivateField<long>(grain, "_eventsProcessed"));
             Assert.Null(GetCatchUpCurrentPosition(grain));
             // CompleteCatchUp attempted its pending-tombstone persist before releasing the gate. No commit escaped.
-            Assert.Equal(tomb, (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue());
+            Assert.Equal(tomb, (await checkpoints.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue());
             Assert.Equal(new[] { "catch_up_complete" }, log.Reasons);
             Assert.Equal(2, stale.SnapshotWriteCalls); // initial save + rejected save, no serialization on completion
             Assert.Equal(0, fresh.SnapshotWriteCalls);
@@ -349,10 +350,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             checkpointStore: store, logger: log,
             actorOptions: new GeneralMultiProjectionActorOptions { SkipPersistWhenSafeCheckpointUnchanged = false });
         SetPrivateField(grain, "_hostIsPristine", false);
-        var persisted = await grain.PersistStateAsync();
+        var persisted = await grain.PersistStateAsync().AsResultBoxAsync();
         Assert.True(persisted.IsSuccess, persisted.IsSuccess ? "" : persisted.GetException().ToString());
         Assert.True(persisted.GetValue());
-        var active = (await store.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue();
+        var active = (await store.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue();
         Assert.True(active.IsActive);
         var invalidated = await store.InvalidateWithTombstoneAsync("production-catch-up", "v1",
             CheckpointExpectation.FromSlot(active));
@@ -363,7 +364,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         await grain.RefreshAsync();
 
         Assert.Equal(new[] { "catch_up_complete" }, log.Reasons);
-        Assert.True((await store.ReadCheckpointSlotAsync("production-catch-up", "v1")).GetValue().IsActive);
+        Assert.True((await store.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue().IsActive);
         Assert.False((bool)coordinator.GetType().GetProperty("PendingRebuiltCommit")!.GetValue(coordinator)!);
 
         await grain.RefreshAsync();
@@ -439,7 +440,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
         // Promote the unsafe range deterministically, then discard both layers of historical id deduplication.
         options.SafeWindowMs = 0;
-        var safe = (await host.GetStateAsync(canGetUnsafeState: false)).GetValue();
+        var safe = (await host.GetStateAsync(canGetUnsafeState: false).AsResultBoxAsync()).GetValue();
         Assert.Equal(events[^1].SortableUniqueIdValue, safe.LastSortableUniqueId);
         GetPrivateField<GeneralMultiProjectionActor>(host, "_actor").CompactSafeHistory();
         InvokePrivate(grain, "ClearProcessedEventCache", []);
@@ -451,7 +452,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.Equal(safe.LastSortableUniqueId, ensure.Start.StartPosition?.Value);
         Assert.All(store.ReadSinceValues.Skip(readsBeforeEnsure), since => Assert.Equal(safe.LastSortableUniqueId, since));
         Assert.Equal(20L, GetPrivateField<long>(grain, "_eventsProcessed"));
-        Assert.Equal(20, ((ForceFullResumeClusterTests.CountProjector)(await host.GetStateAsync()).GetValue().Payload).Count);
+        Assert.Equal(20, ((ForceFullResumeClusterTests.CountProjector)(await host.GetStateAsync().AsResultBoxAsync()).GetValue().Payload).Count);
         Assert.Equal(0, rebuilds);
         Assert.Equal(0, recreates);
     }
@@ -496,7 +497,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.Null(read!.Start!.StartPosition);
         Assert.Equal(CatchUpStartPositionSource.InferredCheckpoint, read.Start.Source);
         Assert.Equal(20L, GetPrivateField<long>(grain, "_eventsProcessed"));
-        Assert.Equal(20, ((ForceFullResumeClusterTests.CountProjector)(await host.GetStateAsync()).GetValue().Payload).Count);
+        Assert.Equal(20, ((ForceFullResumeClusterTests.CountProjector)(await host.GetStateAsync().AsResultBoxAsync()).GetValue().Payload).Count);
     }
 
     [Fact]
@@ -648,7 +649,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         });
         SetPrivateField(grain, "_firstQueryCatchUpMaxWaitMs", 100);
         InvokePrivate(grain, "ArmActivationFirstQueryGate", []);
-        var result = await grain.ResetProjectionFaultAsync(new ResetProjectionFaultRequest("production-catch-up", id, "position"));
+        var result = await grain.ResetProjectionFaultAsync(new ResetProjectionFaultRequest("production-catch-up", id, "position")).AsResultBoxAsync();
         Assert.True(result.IsSuccess, result.IsSuccess ? "" : result.GetException().ToString());
         Assert.False(IsBounded(grain));
         Assert.True(GetPrivateField<FirstQueryCatchUpGate>(grain, "_firstQueryGate").IsPending);
@@ -697,7 +698,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         else if (owner == "settlement") SetPrivateField(grain, "_boundedGateSettlement", releaseOwner.Task);
         else if (owner == "initiation") InvokePrivate(grain, "ObserveCatchUpRestart", [releaseOwner.Task]);
 
-        var pending = await grain.GetSnapshotJsonAsync();
+        var pending = await grain.GetSnapshotJsonAsync().AsResultBoxAsync();
         Assert.False(pending.IsSuccess);
         Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, pending.GetException().Message);
         Assert.Same(progress, GetPrivateFieldValue(grain, "_catchUpProgress"));
@@ -715,7 +716,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False(GetPrivateFieldValue(grain, "_boundedCatchUpInitiation") is Task { IsCompleted: false });
         InvokePrivate(grain, "RecordBackgroundCatchUpFailure", [new Exception("previous attempt"), gate.ArmGeneration]);
 
-        var poll = grain.GetSnapshotJsonAsync();
+        var poll = grain.GetSnapshotJsonAsync().AsResultBoxAsync();
         await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(gate.IsInFlight);
         Assert.NotSame(progress, GetPrivateFieldValue(grain, "_catchUpProgress"));
@@ -723,7 +724,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False((await poll).IsSuccess);
         // The resumed Ensure has removed the timer and is parked inside its authoritative read. Repeated polls
         // must retain that owner rather than release progress and start another catch-up.
-        Assert.False((await grain.GetSnapshotJsonAsync()).IsSuccess);
+        Assert.False((await grain.GetSnapshotJsonAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Same(resumedProgress, GetPrivateFieldValue(grain, "_catchUpProgress"));
         Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
         Assert.Equal(1, store.HeadReadCalls);
@@ -734,7 +735,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False(gate.IsPending);
         Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
         Assert.Single(host.AppliedEventIds);
-        Assert.True((await grain.GetSnapshotJsonAsync()).IsSuccess);
+        Assert.True((await grain.GetSnapshotJsonAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Equal(1, store.HeadReadCalls);
         Assert.Contains("previous attempt", (await grain.GetStatusAsync()).LastBackgroundCatchUpError);
         InvokePrivate(grain, "ArmActivationFirstQueryGate", []);
@@ -2126,10 +2127,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return Task.CompletedTask;
         }
 
-        public Task<ResultBox<ProjectionStateMetadata>> GetStateMetadataAsync(bool includeUnsafe = true)
+        public Task<ProjectionStateMetadata> GetStateMetadataAsync(bool includeUnsafe = true)
         {
             StateMetadataCalls++;
-            return Task.FromResult(ResultBox.FromValue(new ProjectionStateMetadata(
+            return Task.FromResult(new ProjectionStateMetadata(
                     "production-catch-up",
                     "v1",
                     IsCatchedUp: true,
@@ -2137,16 +2138,16 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                     UnsafeLastSortableUniqueId: null,
                     UnsafeLastEventId: null,
                     SafeVersion: SafeVersion,
-                    SafeLastSortableUniqueId: SafePosition)));
+                    SafeLastSortableUniqueId: SafePosition));
         }
 
-        public Task<ResultBox<MultiProjectionState>> GetStateAsync(bool canGetUnsafeState = true)
+        public Task<MultiProjectionState> GetStateAsync(bool canGetUnsafeState = true)
         {
             StateCalls++;
             if (SignalOnPromotion && (SignalOnPromotionCall == 0 || StateCalls == SignalOnPromotionCall)) RebuildRequired = true;
             if (StateCalls == 1 && FailInitialStateRead)
             {
-                return Task.FromResult(ResultBox.Error<MultiProjectionState>(new InvalidOperationException("no state payload")));
+                return Task.FromException<MultiProjectionState>(new InvalidOperationException("no state payload"));
             }
 
             if (ThrowSafePromotion)
@@ -2156,17 +2157,17 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
             if (FailSafePromotionWithResult)
             {
-                return Task.FromResult(ResultBox.Error<MultiProjectionState>(
-                    SafePromotionException ?? new InvalidOperationException("safe promotion failed by result")));
+                return Task.FromException<MultiProjectionState>(
+                    SafePromotionException ?? new InvalidOperationException("safe promotion failed by result"));
             }
 
-            return Task.FromResult(ResultBox.FromValue<MultiProjectionState>(new MultiProjectionState(
+            return Task.FromResult<MultiProjectionState>(new MultiProjectionState(
                 new TestProjectionPayload(),
                 "production-catch-up",
                 "v1",
                 SafePosition ?? string.Empty,
                 Guid.Empty,
-                SafeVersion)));
+                SafeVersion));
         }
 
         public Task<ProjectionHeadStatus> GetProjectionHeadStatusAsync()
@@ -2188,18 +2189,18 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 catchUp));
         }
 
-        public Task<ResultBox<bool>> WriteSnapshotToStreamAsync(
+        public Task<bool> WriteSnapshotToStreamAsync(
             Stream target,
             bool canGetUnsafeState,
             CancellationToken cancellationToken) => WriteSnapshotAsync(target);
 
-        public Task<ResultBox<bool>> WriteSnapshotForPersistenceToStreamAsync(
+        public Task<bool> WriteSnapshotForPersistenceToStreamAsync(
             Stream target,
             bool canGetUnsafeState,
             int offloadThresholdBytes,
             CancellationToken cancellationToken) => WriteSnapshotAsync(target);
 
-        private async Task<ResultBox<bool>> WriteSnapshotAsync(Stream target)
+        private async Task<bool> WriteSnapshotAsync(Stream target)
         {
             SnapshotWriteCalls++;
             if (ThrowSnapshotWrite)
@@ -2209,34 +2210,34 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
             if (SnapshotWriteException is { } snapshotWriteException)
             {
-                return ResultBox.Error<bool>(snapshotWriteException);
+                throw snapshotWriteException;
             }
 
             if (FailSnapshotWrite)
             {
-                return ResultBox.Error<bool>(new InvalidOperationException("snapshot write failed"));
+                throw new InvalidOperationException("snapshot write failed");
             }
 
             if (ReturnFalseSnapshotWrite)
             {
-                return ResultBox.FromValue(false);
+                return false;
             }
 
             await target.WriteAsync(new byte[] { 1 });
-            return ResultBox.FromValue(true);
+            return true;
         }
 
-        public Task<ResultBox<bool>> RestoreSnapshotFromStreamAsync(Stream source, CancellationToken cancellationToken) =>
-            Task.FromResult(ResultBox.FromValue(true));
+        public Task<bool> RestoreSnapshotFromStreamAsync(Stream source, CancellationToken cancellationToken) =>
+            Task.FromResult(true);
 
-        public Task<ResultBox<SerializableQueryResult>> ExecuteQueryAsync(
+        public Task<SerializableQueryResult> ExecuteQueryAsync(
             SerializableQueryParameter query,
             int? safeVersion,
             string? safeThreshold,
             DateTime? safeThresholdTime,
             int? unsafeVersion) => throw new NotSupportedException();
 
-        public Task<ResultBox<SerializableListQueryResult>> ExecuteListQueryAsync(
+        public Task<SerializableListQueryResult> ExecuteListQueryAsync(
             SerializableQueryParameter query,
             int? safeVersion,
             string? safeThreshold,
@@ -2259,7 +2260,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public string PeekCurrentSafeWindowThreshold() => SortableUniqueId.Generate(DateTime.UtcNow, Guid.Empty);
         public string GetProjectorVersion() => "v1";
 
-        public Task<ResultBox<bool>> RewriteSnapshotVersionAsync(
+        public Task<bool> RewriteSnapshotVersionAsync(
             Stream source,
             Stream target,
             string newVersion,
@@ -2317,13 +2318,13 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return Events.Skip(offset).Take(_batchSizes[batchIndex]).ToArray();
         }
 
-        public virtual async Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
-            ResultBox.FromValue<IEnumerable<SerializableEvent>>(await ReadNextBatchAsync(since));
+        public virtual async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
+            await ReadNextBatchAsync(since);
 
-        public virtual async Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public virtual async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since,
             int? maxCount) =>
-            ResultBox.FromValue<IEnumerable<SerializableEvent>>(await ReadNextBatchAsync(since));
+            await ReadNextBatchAsync(since);
 
         private async Task<IReadOnlyList<SerializableEvent>> ReadNextBatchAsync(SortableUniqueId? since)
         {
@@ -2339,18 +2340,18 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return NextBatch();
         }
 
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => throw new NotSupportedException();
-        public Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag) => throw new NotSupportedException();
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => throw new NotSupportedException();
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) => throw new NotSupportedException();
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? tagGroup = null) => throw new NotSupportedException();
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid eventId) => throw new NotSupportedException();
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => throw new NotSupportedException();
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => throw new NotSupportedException();
+        public Task<TagState> GetLatestTagAsync(ITag tag) => throw new NotSupportedException();
+        public Task<bool> TagExistsAsync(ITag tag) => throw new NotSupportedException();
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) => throw new NotSupportedException();
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? tagGroup = null) => throw new NotSupportedException();
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) => throw new NotSupportedException();
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => throw new NotSupportedException();
 
-        public Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>> WriteSerializableEventsAsync(
+        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
             IEnumerable<SerializableEvent> events) => throw new NotSupportedException();
 
-        public virtual Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => throw new NotSupportedException();
+        public virtual Task<string> GetLatestSortableUniqueIdAsync() => throw new NotSupportedException();
     }
 
     public class DeactivationOnlyRuntime : DispatchProxy
@@ -2365,17 +2366,17 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class CursorAwareProductionCatchUpEventStore(IReadOnlyList<SerializableEvent> events)
         : ProductionCatchUpEventStore([], events: events)
     {
-        public override Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() =>
-            Task.FromResult(ResultBox.FromValue(Events.LastOrDefault()?.SortableUniqueIdValue ?? string.Empty));
+        public override Task<string> GetLatestSortableUniqueIdAsync() =>
+            Task.FromResult(Events.LastOrDefault()?.SortableUniqueIdValue ?? string.Empty);
 
-        public override Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
+        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
             ReadAllSerializableEventsAsync(since, null);
 
-        public override Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
+        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
         {
             ReadSinceValuesStorage.Add(since?.Value);
             var remaining = Events.Where(ev => since is null || new SortableUniqueId(ev.SortableUniqueIdValue).IsLaterThan(since));
-            return Task.FromResult(ResultBox.FromValue<IEnumerable<SerializableEvent>>(remaining.Take(maxCount ?? int.MaxValue).ToArray()));
+            return Task.FromResult<IEnumerable<SerializableEvent>>(remaining.Take(maxCount ?? int.MaxValue).ToArray());
         }
     }
 
@@ -2385,10 +2386,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     {
         public int HeadReadCalls { get; private set; }
 
-        public override Task<ResultBox<string>> GetLatestSortableUniqueIdAsync()
+        public override Task<string> GetLatestSortableUniqueIdAsync()
         {
             HeadReadCalls++;
-            return Task.FromResult(ResultBox.FromValue(Events[^1].SortableUniqueIdValue));
+            return Task.FromResult(Events[^1].SortableUniqueIdValue);
         }
     }
 
@@ -2408,7 +2409,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             _releaseFirstRead = releaseFirstRead;
         }
 
-        public async Task<ResultBox<SerializableEventStreamReadResult>> StreamAllSerializableEventsAsync(
+        public async Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
             SortableUniqueId? since,
             int? maxCount,
             Func<SerializableEvent, ValueTask> onEvent,
@@ -2429,9 +2430,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 await onEvent(ev);
             }
 
-            return ResultBox.FromValue(new SerializableEventStreamReadResult(
+            return new SerializableEventStreamReadResult(
                 batch.Count,
-                batch.Count == 0 ? null : batch[^1].SortableUniqueIdValue));
+                batch.Count == 0 ? null : batch[^1].SortableUniqueIdValue);
         }
 
         private void ReadSinceValuesInternal(SortableUniqueId? since) => ReadSinceValuesStorage.Add(since?.Value);
@@ -2440,19 +2441,19 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     private sealed class EmptyColdObjectStorage : IColdObjectStorage
     {
-        public Task<ResultBox<ColdStorageObject>> GetAsync(string path, CancellationToken ct) =>
-            Task.FromResult(ResultBox.Error<ColdStorageObject>(new FileNotFoundException(path)));
+        public Task<ColdStorageObject?> GetAsync(string path, CancellationToken ct) =>
+            Task.FromResult<ColdStorageObject?>(null);
 
-        public Task<ResultBox<bool>> PutAsync(string path, Stream data, string? expectedETag, CancellationToken ct) =>
-            Task.FromResult(ResultBox.FromValue(true));
+        public Task<bool> PutAsync(string path, Stream data, string? expectedETag, CancellationToken ct) =>
+            Task.FromResult(true);
 
-        public Task<ResultBox<bool>> PutAsync(string path, byte[] data, string? expectedETag, CancellationToken ct) =>
-            Task.FromResult(ResultBox.FromValue(true));
+        public Task<bool> PutAsync(string path, byte[] data, string? expectedETag, CancellationToken ct) =>
+            Task.FromResult(true);
 
-        public Task<ResultBox<IReadOnlyList<string>>> ListAsync(string prefix, CancellationToken ct) =>
-            Task.FromResult(ResultBox.FromValue<IReadOnlyList<string>>(Array.Empty<string>()));
+        public Task<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
 
-        public Task<ResultBox<bool>> DeleteAsync(string path, CancellationToken ct) =>
-            Task.FromResult(ResultBox.FromValue(true));
+        public Task<bool> DeleteAsync(string path, CancellationToken ct) =>
+            Task.FromResult(true);
     }
 }

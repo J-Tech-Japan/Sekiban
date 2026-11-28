@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <LangVersion>preview</LangVersion>
+        <LangVersion>15</LangVersion>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <AssemblyName>Sekiban.Dcb.CosmosDb</AssemblyName>
@@ -28,23 +28,33 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Sekiban.Dcb.Core" Version="$(PackageVersion)" />
         <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.57.1" />
         <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
         <PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.14" />
         <PackageReference Include="Microsoft.AspNetCore.Http" Version="2.3.14" />
         <!-- Microsoft.AspNetCore.Http 2.3.14 brings WebUtilities 2.3.13 (CVE-2026-118750); remove when Http depends on a fixed version. -->
         <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="2.3.14" />
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15"/>
-        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15"/>
-        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15"/>
-        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15" />
         <PackageReference Include="Microsoft.Sbom.Targets" Version="4.1.5">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <None Include="../../README.md" Pack="true" PackagePath="\"/>
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0"/>
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.0" />
     </ItemGroup>
 
     <ItemGroup>

@@ -14,6 +14,7 @@ using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
+using Sekiban.Dcb.TestSupport;
 
 namespace Sekiban.Dcb.SortableUniqueIdWait.Tests;
 
@@ -128,7 +129,7 @@ public sealed class ProductionFacadeAcceptanceTests
                     new EventMetadata("event", "command", "test"),
                     [],
                     nameof(AcceptanceEvent))
-            ]);
+            ]).AsResultBoxAsync();
         Assert.True(write.IsSuccess, write.IsSuccess ? "" : write.GetException().ToString());
 
         var result = await executor.QueryAsync<AcceptanceResult>(
@@ -149,8 +150,8 @@ public sealed class ProductionFacadeAcceptanceTests
         PublisherFaultQuery.ResetObservations();
         var executor = CreateExecutor(clock, out _, out var accessor, out var publisher);
 
-        var actorResult = await accessor.GetActorAsync<GeneralMultiProjectionActor>(
-            PublisherFaultProjector.MultiProjectorName);
+        var actorResult = await ResultBox.WrapTry(() => accessor.GetActorAsync<GeneralMultiProjectionActor>(
+            PublisherFaultProjector.MultiProjectorName));
         Assert.True(actorResult.IsSuccess, actorResult.IsSuccess ? "" : actorResult.GetException().ToString());
 
         var poisonedEvent = new Event(

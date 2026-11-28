@@ -640,7 +640,8 @@ if (configuredDatabasePath is not null)
 // Database tables will be created automatically by the DatabaseInitializerService
 // configured in AddSekibanDcbPostgresWithAspire, so no need to run migrations
 
-var apiRoute = app.MapGroup("/api");
+var apiRoute = app.MapGroup("/api")
+    .AddEndpointFilter<QueryParameterValidationFilter>();
 
 // Configure the HTTP request pipeline.
 app.UseExceptionHandler();
@@ -702,6 +703,11 @@ apiRoute
         {
             var tag = new StudentTag(studentId);
             var state = await executor.GetTagStateAsync(new TagStateId(tag, nameof(StudentProjector)));
+            // A tag that was never written comes back as EmptyTagStatePayload: treat it as not found.
+            if (state.Payload is EmptyTagStatePayload)
+            {
+                throw new NotFoundException("Student", studentId);
+            }
 
             return Results.Ok(
                 new
@@ -758,12 +764,17 @@ apiRoute
         {
             var tag = new ClassRoomTag(classRoomId);
             var state = await executor.GetTagStateAsync(new TagStateId(tag, nameof(ClassRoomProjector)));
+            // A tag that was never written comes back as EmptyTagStatePayload: treat it as not found.
+            if (state.Payload is EmptyTagStatePayload)
+            {
+                throw new NotFoundException("ClassRoom", classRoomId);
+            }
 
             return Results.Ok(
                 new
                 {
                     classRoomId,
-                    payload = state.Payload,
+                    payload = state.Payload as dynamic,
                     version = state.Version
                 });
         })
@@ -814,8 +825,7 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
             "/debug/events",
             async ([FromServices] IEventStore eventStore, [FromServices] ILogger<Program> logger) =>
             {
-                var result = await eventStore.ReadAllEventsAsync();
-                var events = result.GetValue().ToList();
+                var events = (await eventStore.ReadAllEventsAsync()).ToList();
                 logger.LogDebug("ReadAllEventsAsync returned {EventCount} events", events.Count);
                 return Results.Ok(
                     new
@@ -926,13 +936,18 @@ apiRoute
         async ([FromBody] ChangeLocationName command, [FromServices] ISekibanExecutor executor) =>
         {
             var result = await executor.ExecuteAsync(command);
+            // Renaming to the current name is a successful no-op: no event is written, so there is
+            // no event id or sortable id to wait for. `changed` tells the caller which case it got.
+            var changed = result.Events.Any();
             return Results.Ok(
                 new
                 {
                     success = true,
-                    eventId = result.EventId,
+                    changed,
+                    eventId = changed ? result.EventId : (Guid?)null,
                     aggregateId = command.ForecastId,
-                    sortableUniqueId = result.SortableUniqueId
+                    sortableUniqueId = result.SortableUniqueId,
+                    message = changed ? "Location updated" : "Location unchanged; no event was written"
                 });
         })
     .WithName("UpdateWeatherForecastLocation");
@@ -1086,19 +1101,25 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                 var start = DateTime.UtcNow;
                 logger.LogDebug("PersistProjectionState request: name={Name}, start={Start:O}", name, start);
                 var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceId, name));
-                var rb = await grain.PersistStateAsync();
-                var end = DateTime.UtcNow;
-                var elapsedMs = (end - start).TotalMilliseconds;
-                if (rb.IsSuccess)
+                try
                 {
+                    var saved = await grain.PersistStateAsync();
+                    var end = DateTime.UtcNow;
+                    var elapsedMs = (end - start).TotalMilliseconds;
                     logger.LogDebug("PersistProjectionState success: name={Name}, elapsed={ElapsedMs:F1}ms", name, elapsedMs);
-                    return Results.Ok(new { success = rb.GetValue(), elapsedMs });
+                    return Results.Ok(new { success = saved, elapsedMs });
                 }
-                var err = rb.GetException()?.Message;
-                logger.LogWarning("PersistProjectionState failure: name={Name}, elapsed={ElapsedMs:F1}ms, error={Error}", name, elapsedMs, err);
-                return ProjectionErrors.Map(rb.GetException(), Results.BadRequest(new { error = err, elapsedMs }));
+                catch (Exception persistFailure)
+                {
+                    var end = DateTime.UtcNow;
+                    var elapsedMs = (end - start).TotalMilliseconds;
+                    var err = persistFailure.Message;
+                    logger.LogWarning("PersistProjectionState failure: name={Name}, elapsed={ElapsedMs:F1}ms, error={Error}", name, elapsedMs, err);
+                    return ProjectionErrors.Map(persistFailure, Results.BadRequest(new { error = err, elapsedMs }));
+                }
             })
-            .WithName("PersistProjectionState");
+            .WithName("PersistProjectionState")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
@@ -1112,7 +1133,8 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                 await grain.RequestDeactivationAsync();
                 return Results.Ok(new { success = true });
             })
-            .WithName("DeactivateProjection");
+            .WithName("DeactivateProjection")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
@@ -1126,7 +1148,8 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                 await grain.RefreshAsync();
                 return Results.Ok(new { success = true });
             })
-            .WithName("RefreshProjection");
+            .WithName("RefreshProjection")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
@@ -1137,11 +1160,19 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
             async ([FromQuery] string name, [FromQuery] bool? unsafeState, [FromServices] IClusterClient client) =>
             {
                 var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceId, name));
-                var rb = await grain.GetSnapshotJsonAsync(canGetUnsafeState: unsafeState ?? true);
-                if (!rb.IsSuccess) return ProjectionErrors.Map(rb.GetException(), Results.BadRequest(new { error = rb.GetException()?.Message }));
-                return Results.Text(rb.GetValue(), "application/json");
+                string snapshotJson;
+                try
+                {
+                    snapshotJson = await grain.GetSnapshotJsonAsync(canGetUnsafeState: unsafeState ?? true);
+                }
+                catch (Exception snapshotFailure)
+                {
+                    return ProjectionErrors.Map(snapshotFailure, Results.BadRequest(new { error = snapshotFailure.Message }));
+                }
+                return Results.Text(snapshotJson, "application/json");
             })
-            .WithName("GetProjectionSnapshot");
+            .WithName("GetProjectionSnapshot")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
@@ -1155,7 +1186,8 @@ if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
                 var ok = await grain.OverwritePersistedStateVersionAsync(newVersion);
                 return ok ? Results.Ok(new { success = true }) : Results.BadRequest(new { error = "No persisted state to overwrite or invalid envelope" });
             })
-            .WithName("OverwriteProjectionPersistedVersion");
+            .WithName("OverwriteProjectionPersistedVersion")
+            .AddEndpointFilter<KnownProjectorFilter>();
 }
 
 apiRoute

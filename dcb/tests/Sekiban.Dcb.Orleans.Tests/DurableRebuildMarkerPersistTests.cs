@@ -23,6 +23,7 @@ using Sekiban.Dcb.Storage.Checkpoints;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using Xunit;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 /// <summary>SEK-G95: marker clearing, stuck-marker repair, and the failed-reset live-host guard.</summary>
@@ -77,7 +78,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         await MultiProjectionGrainWatermarkRetirementTests.ReplaceCheckpointCountAsync(Env.StateStore, active.Record!, 10_000);
         var events = Enumerable.Range(0, 8)
             .Select(i => ToSerializable(CreateEvent(new Counted($"tail{i}"), t0.AddSeconds(-29 + i)))).ToArray();
-        await Env.EventStore.WriteSerializableEventsAsync(events);
+        await Env.EventStore.WriteSerializableEventsAsync(events).AsResultBoxAsync();
         if (route == "operator")
         {
             await AddEarlierAsync(grain, t0);
@@ -96,14 +97,14 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         var pause = Env.Counting.PauseNextContinuation();
         try
         {
-            var query = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var query = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
             await FirstQueryBoundedWaitClusterTests.PollUntilAsync(async () => (await SlotAsync()).IsActive);
             var intermediate = await SlotAsync();
             Assert.InRange(intermediate.Record!.EventsProcessed, 1, 9_999);
             Assert.True((await grain.GetStatusAsync()).IsCatchUpActive);
             Assert.True((await grain.GetStatusAsync()).FirstQueryCatchUpPending);
-            var guarded = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var guarded = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             await Task.WhenAny(guarded, Task.Delay(100));
             if (guarded.IsCompleted) Assert.False((await guarded).IsSuccess);
             pause.Release.TrySetResult();
@@ -128,7 +129,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         var grain = await SeedAsync(t0);
         await AddEarlierAsync(grain, t0);
         await AssertCountAndIdleAsync(grain, 2); // Fail-closed queries drive the full rebuild.
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         AssertMarkerCleared();
         Assert.True((await SlotAsync()).IsActive);
         await AssertUnchangedPersistDoesNotWriteAsync(grain);
@@ -152,7 +153,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         MarkerGrainStorage.RetainMarkerOnCheckpointWrites = false;
         var externalBefore = Env.StateStore.WriteCount;
         var metadataBefore = MarkerGrainStorage.WriteCount;
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Equal(externalBefore + 1, Env.StateStore.WriteCount);
         Assert.Equal(metadataBefore + 1, MarkerGrainStorage.WriteCount);
         AssertMarkerCleared();
@@ -187,7 +188,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         MarkerGrainStorage.FailResetWrites = true;
         await AddEarlierAsync(grain, t0);
         // The reset failure leaves the old host alive; status reads alone cannot advance its rebuild.
-        Assert.False((await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false)).IsSuccess);
+        Assert.False((await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync()).IsSuccess);
         Assert.True(MarkerGrainStorage.ResetFailures > 0);
         Assert.True(Env.StateStore.InvalidateCount > 0);
         Assert.True((await SlotAsync()).IsTombstoned);
@@ -197,7 +198,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         Assert.NotNull(marker.RebuildOffendingPosition);
         var writes = Env.StateStore.WriteCount;
         var failuresBeforePersist = MarkerGrainStorage.ResetFailures;
-        var persist = await grain.PersistStateAsync();
+        var persist = await grain.PersistStateAsync().AsResultBoxAsync();
         Assert.True(persist.IsSuccess);
         Assert.False(persist.GetValue());
         Assert.True(MarkerGrainStorage.ResetFailures > failuresBeforePersist);
@@ -254,7 +255,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             // The Interleave=true persist timer has captured A's snapshot, but has not acquired the mutation gate.
             await saveGate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
             await AddEarlierAsync(grain, t0);
-            await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             await recreated.Task.WaitAsync(TimeSpan.FromSeconds(20));
             var marker = MarkerGrainStorage.Read();
             Assert.True(marker.RebuildRequired);
@@ -313,7 +314,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         Env.StateStore.FailCommitRebuilt = true;
         await AddEarlierAsync(grain, t0);
         await AssertCountAndIdleAsync(grain, 2);
-        Assert.True((await grain.PersistStateAsync()).IsSuccess); // Return contract is unchanged.
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess); // Return contract is unchanged.
         Assert.True(MarkerGrainStorage.Read().RebuildRequired);
         Assert.True((await SlotAsync()).IsTombstoned);
         Assert.NotNull((await grain.GetStatusAsync()).LastError);
@@ -343,14 +344,14 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         Env.StateStore.FailCommitRebuilt = true;
         await AddEarlierAsync(grain, t0);
         await AssertCountAndIdleAsync(grain, 2);
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         var status = await grain.GetStatusAsync();
         Assert.NotNull(status.LastError);
         Assert.True(status.HasError);
         Assert.True((await grain.GetHealthStatusAsync()).IsHealthy);
         Assert.Contains(Env.Log.Entries, e => e == (LogLevel.Warning, 1030));
         Env.StateStore.FailCommitRebuilt = false;
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Null((await grain.GetStatusAsync()).LastError);
         Assert.True((await SlotAsync()).IsActive);
         AssertMarkerCleared();
@@ -414,11 +415,11 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         var grain = await SeedAsync(t0);
         MarkerGrainStorage.FailResetWrites = true;
         await AddEarlierAsync(grain, t0);
-        Assert.False((await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false)).IsSuccess);
+        Assert.False((await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync()).IsSuccess);
         Assert.True(MarkerGrainStorage.ResetFailures > 0);
         Assert.True((await SlotAsync()).IsTombstoned);
         var writes = Env.StateStore.WriteCount;
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Equal(writes, Env.StateStore.WriteCount);
         Assert.True((await SlotAsync()).IsTombstoned);
         Assert.DoesNotContain(Env.Log.Entries, e => e.Item2 == 1030);
@@ -442,10 +443,10 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         MarkerGrainStorage.RetainMarkerOnCheckpointWrites = marker;
         var events = Enumerable.Range(0, 8)
             .Select(i => ToSerializable(CreateEvent(new Counted($"e{i}"), t0.AddSeconds(-60 + i)))).ToArray();
-        await Env.EventStore.WriteSerializableEventsAsync(events);
+        await Env.EventStore.WriteSerializableEventsAsync(events).AsResultBoxAsync();
         var grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
         await AssertCountAndIdleAsync(grain, 8);
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         await grain.RequestDeactivationAsync();
         await Task.Delay(1000);
         var active = await SlotAsync();
@@ -467,7 +468,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
             // Marker queries can wait for the first-query gate; keep that request in flight while
             // the interleaving timer persists the partially rebuilt host.
-            var query = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var query = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.True((await grain.GetStatusAsync()).IsCatchUpActive);
             Assert.Equal(!marker, (await grain.GetStatusAsync()).TombstoneFailClosedPending);
@@ -492,7 +493,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
                 Assert.DoesNotContain(Env.Log.Entries, e => e.Item2 == 1030);
             }
             Env.StateStore.AheadRecord = null;
-            Assert.True((await grain.PersistStateAsync()).IsSuccess);
+            Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
             Assert.Null((await grain.GetStatusAsync()).LastError);
             Assert.True((await SlotAsync()).IsActive);
             AssertMarkerCleared();
@@ -524,7 +525,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             await Env.EventStore.WriteSerializableEventsAsync(new[]
             {
                 ToSerializable(CreateEvent(new Counted("earlier"), t0.AddSeconds(-31)))
-            });
+            }).AsResultBoxAsync();
         }
         else
         {
@@ -548,7 +549,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             });
         try
         {
-            var query = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var query = grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.NotNull(start);
             Assert.Null(start!.StartPosition);
@@ -576,12 +577,12 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
     {
         var grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
         var later = ToSerializable(CreateEvent(new Counted("later"), t0.AddSeconds(-30)));
-        await Env.EventStore.WriteSerializableEventsAsync(new[] { later });
+        await Env.EventStore.WriteSerializableEventsAsync(new[] { later }).AsResultBoxAsync();
         // Activation/query can start catch-up. Refresh is a no-op until that catch-up finishes.
         await AssertCountAndIdleAsync(grain, 1);
         await grain.RefreshAsync();
         await WaitForIdleAsync(grain);
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         return grain;
     }
 
@@ -589,7 +590,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
     {
         await WaitForIdleAsync(grain);
         var earlier = ToSerializable(CreateEvent(new Counted("earlier"), t0.AddSeconds(-31)));
-        await Env.EventStore.WriteSerializableEventsAsync(new[] { earlier });
+        await Env.EventStore.WriteSerializableEventsAsync(new[] { earlier }).AsResultBoxAsync();
         await grain.AddEventsAsync(new[] { earlier });
     }
 
@@ -600,11 +601,11 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
     {
         await FirstQueryBoundedWaitClusterTests.PollUntilAsync(async () =>
         {
-            var result = await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var result = await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             return result.IsSuccess && ((CountProjector)result.GetValue().Payload).Count == count;
         });
         await WaitForIdleAsync(grain);
-        var state = await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+        var state = await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
         Assert.True(state.IsSuccess);
         Assert.Equal(count, ((CountProjector)state.GetValue().Payload).Count);
         await WaitForIdleAsync(grain);
@@ -623,7 +624,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         await WaitForIdleAsync(grain);
         var external = Env.StateStore.WriteCount;
         var metadata = MarkerGrainStorage.WriteCount;
-        Assert.True((await grain.PersistStateAsync()).IsSuccess);
+        Assert.True((await grain.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Equal(external, Env.StateStore.WriteCount);
         Assert.Equal(metadata, MarkerGrainStorage.WriteCount);
     }
@@ -637,7 +638,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
         if (assertNoTombstoneGate)
         {
-            var first = await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false);
+            var first = await grain.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();
             Assert.True(first.IsSuccess);
             Assert.False((await grain.GetStatusAsync()).TombstoneFailClosedPending);
         }
@@ -647,7 +648,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
     }
 
     private static async Task<CheckpointSlot> SlotAsync() =>
-        (await Env.StateStore.ReadCheckpointSlotAsync(CountProjector.MultiProjectorName, "1.0.0")).GetValue();
+        (await Env.StateStore.ReadCheckpointSlotAsync(CountProjector.MultiProjectorName, "1.0.0").AsResultBoxAsync()).GetValue();
 
     private static Event CreateEvent(IEventPayload payload, DateTime timestamp) => new(
         payload, SortableUniqueId.Generate(timestamp, Guid.NewGuid()), payload.GetType().Name,
@@ -781,9 +782,9 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             _pause = pause;
             return pause;
         }
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
             ReadAllSerializableEventsAsync(since, null);
-        public async Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
+        public async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
         {
             if (since is null)
             {
@@ -797,20 +798,18 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             }
             // In-memory storage returns insertion order; full G18 replay must read event position order.
             var result = await inner.ReadAllSerializableEventsAsync(since, null);
-            if (!result.IsSuccess) return result;
-            var sorted = result.GetValue().OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal);
-            return ResultBox.FromValue<IEnumerable<SerializableEvent>>(
-                (maxCount is { } count ? sorted.Take(count) : sorted).ToArray());
+            var sorted = result.OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal);
+            return (maxCount is { } count ? sorted.Take(count) : sorted).ToArray();
         }
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => inner.ReadTagsAsync(tag);
-        public Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag) => inner.GetLatestTagAsync(tag);
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => inner.TagExistsAsync(tag);
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) => inner.GetEventCountAsync(since);
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? tagGroup = null) => inner.GetAllTagsAsync(tagGroup);
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid id) => inner.ReadSerializableEventAsync(id);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => inner.ReadSerializableEventsByTagAsync(tag, since);
-        public Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>> WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) => inner.WriteSerializableEventsAsync(events);
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() => inner.GetLatestSortableUniqueIdAsync();
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => inner.ReadTagsAsync(tag);
+        public Task<TagState> GetLatestTagAsync(ITag tag) => inner.GetLatestTagAsync(tag);
+        public Task<bool> TagExistsAsync(ITag tag) => inner.TagExistsAsync(tag);
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) => inner.GetEventCountAsync(since);
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? tagGroup = null) => inner.GetAllTagsAsync(tagGroup);
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid id) => inner.ReadSerializableEventAsync(id);
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => inner.ReadSerializableEventsByTagAsync(tag, since);
+        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) => inner.WriteSerializableEventsAsync(events);
+        public Task<string> GetLatestSortableUniqueIdAsync() => inner.GetLatestSortableUniqueIdAsync();
     }
 
     internal sealed class CountingStateStore : IMultiProjectionStateStore, IGenerationAwareCheckpointStore
@@ -841,9 +840,9 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             Interlocked.Exchange(ref _nextSave, gate);
             return gate;
         }
-        public async Task<ResultBox<OptionalValue<MultiProjectionStateRecord>>> GetLatestForVersionAsync(string p, string v, CancellationToken ct = default)
+        public async Task<MultiProjectionStateRecord?> GetLatestForVersionAsync(string p, string v, CancellationToken ct = default)
         {
-            if (AheadRecord is { } ahead) return ResultBox.FromValue(OptionalValue<MultiProjectionStateRecord>.FromValue(ahead));
+            if (AheadRecord is { } ahead) return ahead;
             var gate = Interlocked.Exchange(ref _nextSave, null);
             if (gate is not null)
             {
@@ -860,20 +859,19 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
                 return captured;
             }
             if (RejectOtherSaves)
-                return ResultBox.Error<OptionalValue<MultiProjectionStateRecord>>(
-                    new InvalidOperationException("injected: prevent subsequent marker repair"));
+                throw new InvalidOperationException("injected: prevent subsequent marker repair");
             return await _inner.GetLatestForVersionAsync(p, v, ct);
         }
-        public Task<ResultBox<OptionalValue<MultiProjectionStateRecord>>> GetLatestAnyVersionAsync(string p, CancellationToken ct = default) => _inner.GetLatestAnyVersionAsync(p, ct);
-        public Task<ResultBox<bool>> UpsertAsync(MultiProjectionStateRecord r, int off = 1_000_000, CancellationToken ct = default) { Interlocked.Increment(ref _writeCount); return _inner.UpsertAsync(r, off, ct); }
-        public Task<ResultBox<IReadOnlyList<ProjectorStateInfo>>> ListAllAsync(CancellationToken ct = default) => _inner.ListAllAsync(ct);
-        public Task<ResultBox<bool>> DeleteAsync(string p, string v, CancellationToken ct = default) => _inner.DeleteAsync(p, v, ct);
-        public Task<ResultBox<int>> DeleteAllAsync(string? p = null, CancellationToken ct = default) => _inner.DeleteAllAsync(p, ct);
-        public Task<ResultBox<Stream>> OpenStateDataReadStreamAsync(MultiProjectionStateRecord r, CancellationToken ct = default) => _inner.OpenStateDataReadStreamAsync(r, ct);
-        public Task<ResultBox<bool>> UpsertFromStreamAsync(MultiProjectionStateWriteRequest req, Stream s, int off, CancellationToken ct = default) { Interlocked.Increment(ref _writeCount); return _inner.UpsertFromStreamAsync(req, s, off, ct); }
+        public Task<MultiProjectionStateRecord?> GetLatestAnyVersionAsync(string p, CancellationToken ct = default) => _inner.GetLatestAnyVersionAsync(p, ct);
+        public Task<bool> UpsertAsync(MultiProjectionStateRecord r, int off = 1_000_000, CancellationToken ct = default) { Interlocked.Increment(ref _writeCount); return _inner.UpsertAsync(r, off, ct); }
+        public Task<IReadOnlyList<ProjectorStateInfo>> ListAllAsync(CancellationToken ct = default) => _inner.ListAllAsync(ct);
+        public Task<bool> DeleteAsync(string p, string v, CancellationToken ct = default) => _inner.DeleteAsync(p, v, ct);
+        public Task<int> DeleteAllAsync(string? p = null, CancellationToken ct = default) => _inner.DeleteAllAsync(p, ct);
+        public Task<Stream> OpenStateDataReadStreamAsync(MultiProjectionStateRecord r, CancellationToken ct = default) => _inner.OpenStateDataReadStreamAsync(r, ct);
+        public Task<bool> UpsertFromStreamAsync(MultiProjectionStateWriteRequest req, Stream s, int off, CancellationToken ct = default) { Interlocked.Increment(ref _writeCount); return _inner.UpsertFromStreamAsync(req, s, off, ct); }
 
         public CheckpointStoreCapabilityDescriptor DescribeCheckpointCapability() => _inner.DescribeCheckpointCapability();
-        public Task<ResultBox<CheckpointSlot>> ReadCheckpointSlotAsync(string p, string v, CancellationToken ct = default)
+        public Task<CheckpointSlot> ReadCheckpointSlotAsync(string p, string v, CancellationToken ct = default)
         {
             Interlocked.Increment(ref SlotReads);
             return _inner.ReadCheckpointSlotAsync(p, v, ct);

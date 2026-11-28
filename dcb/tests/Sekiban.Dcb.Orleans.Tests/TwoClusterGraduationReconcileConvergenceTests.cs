@@ -19,6 +19,7 @@ using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using Xunit;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 /// <summary>
@@ -81,7 +82,7 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
         var earlier = CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-2.0));
         var later = CreateEvent(new CreatedWithId("team-1", "later"), DateTime.UtcNow.AddSeconds(-1.0));
         // Persist "later" first, then "earlier" — the arrival order that produced the #1092 permanent divergence.
-        await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(later), ToSerializable(earlier) });
+        await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(later), ToSerializable(earlier) }).AsResultBoxAsync();
 
         var grainA = _clusterA.Client.GetGrain<IMultiProjectionGrain>(FirstWinsProjector.MultiProjectorName);
         var grainB = _clusterB.Client.GetGrain<IMultiProjectionGrain>(FirstWinsProjector.MultiProjectorName);
@@ -107,15 +108,15 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
         await Task.Delay(4000);
         var expected = GlobalReplay(new[] { earlier, later });
 
-        var safeA = (await grainA.GetStateAsync(canGetUnsafeState: false)).GetValue();
-        var safeB = (await grainB.GetStateAsync(canGetUnsafeState: false)).GetValue();
+        var safeA = (await grainA.GetStateAsync(canGetUnsafeState: false).AsResultBoxAsync()).GetValue();
+        var safeB = (await grainB.GetStateAsync(canGetUnsafeState: false).AsResultBoxAsync()).GetValue();
         Assert.Equal("earlier", ((FirstWinsProjector)safeA.Payload).Winners["team-1"]);
         Assert.Equal("earlier", ((FirstWinsProjector)safeB.Payload).Winners["team-1"]);
         Assert.Equal(expected.Winners["team-1"], ((FirstWinsProjector)safeA.Payload).Winners["team-1"]);
         Assert.Equal(safeA.LastSortableUniqueId, safeB.LastSortableUniqueId); // same converged safe position on both clusters
 
-        var servedAfterA = (await grainA.GetStateAsync()).GetValue();
-        var servedAfterB = (await grainB.GetStateAsync()).GetValue();
+        var servedAfterA = (await grainA.GetStateAsync().AsResultBoxAsync()).GetValue();
+        var servedAfterB = (await grainB.GetStateAsync().AsResultBoxAsync()).GetValue();
         Assert.True(servedAfterA.IsSafeState);
         Assert.True(servedAfterB.IsSafeState);
         Assert.Equal("earlier", ((FirstWinsProjector)servedAfterA.Payload).Winners["team-1"]);
@@ -130,17 +131,17 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
     public async Task TwoColdReplicas_WithSafeBaseline_ReachRecentHeadBeforeSafeWindow()
     {
         var baseline = CreateEvent(new CreatedWithId("baseline", "safe"), DateTime.UtcNow.AddMinutes(-1));
-        await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(baseline) });
+        await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(baseline) }).AsResultBoxAsync();
 
         var seed = _clusterA.Client.GetGrain<IMultiProjectionGrain>(FirstWinsProjector.MultiProjectorName);
-        var seeded = await seed.GetStateAsync();
+        var seeded = await seed.GetStateAsync().AsResultBoxAsync();
         Assert.True(seeded.IsSuccess);
         Assert.True(seeded.GetValue().IsSafeState);
-        Assert.True((await seed.PersistStateAsync()).IsSuccess);
+        Assert.True((await seed.PersistStateAsync().AsResultBoxAsync()).IsSuccess);
         await seed.RequestDeactivationAsync();
 
         var recent = CreateEvent(new CreatedWithId("recent", "head"), DateTime.UtcNow);
-        await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(recent) });
+        await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(recent) }).AsResultBoxAsync();
 
         var grainA = _clusterA.Client.GetGrain<IMultiProjectionGrain>(
             ServiceIdGrainKey.Build(ReplicaServiceA, FirstWinsProjector.MultiProjectorName));
@@ -187,8 +188,8 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
             SharedStores.ReplicaB,
             SharedStores.Domain,
             serviceIdProvider: new FixedServiceIdProvider(ReplicaServiceB));
-        var stateA = grainA.GetStateAsync();
-        var stateB = grainB.GetStateAsync();
+        var stateA = grainA.GetStateAsync().AsResultBoxAsync();
+        var stateB = grainB.GetStateAsync().AsResultBoxAsync();
         var scalarA = execA.QueryAsync(new WinnerQuery("recent"));
         var scalarB = execB.QueryAsync(new WinnerQuery("recent"));
         var listA = execA.QueryAsync(new WinnerListQuery());
@@ -236,8 +237,8 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
                 Assert.Equal("head", Assert.Single(rows, row => row.Id == "recent").Value);
             });
 
-        var safeA = (await grainA.GetStateAsync(canGetUnsafeState: false)).GetValue();
-        var safeB = (await grainB.GetStateAsync(canGetUnsafeState: false)).GetValue();
+        var safeA = (await grainA.GetStateAsync(canGetUnsafeState: false).AsResultBoxAsync()).GetValue();
+        var safeB = (await grainB.GetStateAsync(canGetUnsafeState: false).AsResultBoxAsync()).GetValue();
         Assert.DoesNotContain("recent", ((FirstWinsProjector)safeA.Payload).Winners.Keys);
         Assert.DoesNotContain("recent", ((FirstWinsProjector)safeB.Payload).Winners.Keys);
     }
@@ -260,7 +261,7 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
     {
         for (var i = 0; i < 40; i++)
         {
-            var rb = await grain.GetStateAsync();
+            var rb = await grain.GetStateAsync().AsResultBoxAsync();
             if (rb.IsSuccess)
             {
                 var s = (FirstWinsProjector)rb.GetValue().Payload;
@@ -271,7 +272,7 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
             }
             await Task.Delay(150);
         }
-        var final = await grain.GetStateAsync();
+        var final = await grain.GetStateAsync().AsResultBoxAsync();
         if (!final.IsSuccess)
         {
             throw new Xunit.Sdk.XunitException("grain.GetStateAsync failed: " + final.GetException());
@@ -403,14 +404,14 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
             return gate;
         }
 
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() =>
+        public Task<string> GetLatestSortableUniqueIdAsync() =>
             inner.GetLatestSortableUniqueIdAsync();
 
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since = null) =>
             ReadAllSerializableEventsAsync(since, null);
 
-        public async Task<ResultBox<IEnumerable<SerializableEvent>>> ReadAllSerializableEventsAsync(
+        public async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(
             SortableUniqueId? since,
             int? maxCount)
         {
@@ -424,18 +425,18 @@ public class TwoClusterGraduationReconcileConvergenceTests : IAsyncLifetime
             return await inner.ReadAllSerializableEventsAsync(since, maxCount);
         }
 
-        public Task<ResultBox<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>>
+        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
             WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) =>
             inner.WriteSerializableEventsAsync(events);
 
-        public Task<ResultBox<IEnumerable<TagStream>>> ReadTagsAsync(ITag tag) => inner.ReadTagsAsync(tag);
-        public Task<ResultBox<TagState>> GetLatestTagAsync(ITag tag) => inner.GetLatestTagAsync(tag);
-        public Task<ResultBox<bool>> TagExistsAsync(ITag tag) => inner.TagExistsAsync(tag);
-        public Task<ResultBox<long>> GetEventCountAsync(SortableUniqueId? since = null) => inner.GetEventCountAsync(since);
-        public Task<ResultBox<IEnumerable<TagInfo>>> GetAllTagsAsync(string? tagGroup = null) => inner.GetAllTagsAsync(tagGroup);
-        public Task<ResultBox<SerializableEvent>> ReadSerializableEventAsync(Guid eventId) =>
+        public Task<IEnumerable<TagStream>> ReadTagsAsync(ITag tag) => inner.ReadTagsAsync(tag);
+        public Task<TagState> GetLatestTagAsync(ITag tag) => inner.GetLatestTagAsync(tag);
+        public Task<bool> TagExistsAsync(ITag tag) => inner.TagExistsAsync(tag);
+        public Task<long> GetEventCountAsync(SortableUniqueId? since = null) => inner.GetEventCountAsync(since);
+        public Task<IEnumerable<TagInfo>> GetAllTagsAsync(string? tagGroup = null) => inner.GetAllTagsAsync(tagGroup);
+        public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
             inner.ReadSerializableEventAsync(eventId);
-        public Task<ResultBox<IEnumerable<SerializableEvent>>> ReadSerializableEventsByTagAsync(
+        public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(
             ITag tag,
             SortableUniqueId? since = null) => inner.ReadSerializableEventsByTagAsync(tag, since);
 

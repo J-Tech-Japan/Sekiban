@@ -25,6 +25,8 @@ REL = Path('dcb/tests/Sekiban.Dcb.TemplateValidation')
 REPO = 'J-Tech-Japan/Sekiban'
 HOST = 'J-Tech-Japan/SekibanIntentHost'
 HOST_REF = 'a' * 40
+FIRST_PREVIEW = '11.0.1-preview01'
+CORE_PACKAGE = 'Sekiban.Dcb.Core'
 TREE = 'b' * 40
 PATH_TREES = [TREE, 'd' * 40, 'e' * 40, 'f' * 40]
 CHECKS = [('dcbTestsNet9', 'run_test_dcb.yml', 'dcbTestsNet9'),
@@ -41,6 +43,14 @@ def checks_for(version):
 
 class Failure(RuntimeError):
     pass
+
+def resultboxes_allowed(source):
+    # The ResultBoxes ratchet list as compiled into the validator; fixture packages that are in it
+    # declare ResultBoxes directly, as the real packs reach it (directly or through another listed package).
+    text=(source/REL/'PackageArtifactValidator.cs').read_text()
+    block=re.search(r'ResultBoxesAllowedPackageIds =\s*\[(.*?)\];', text, re.S)
+    assert block, 'ResultBoxesAllowedPackageIds not found'
+    return re.findall(r'"(Sekiban\.Dcb[^"]+)"', block[1])
 
 def run(args, cwd, env=None):
     result = subprocess.run(args, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -173,6 +183,7 @@ class Fixture:
             self.api[f'repos/{REPO}/git/tags/{obj}']={'sha':obj,'tag':tag,'object':{'sha':self.sha,'type':'commit'},
                         'tagger':{'date':'2026-09-14T19:00:00Z' if tag.startswith('dcbTemplates') else '2026-09-14T18:00:00Z'}}
         self.ids=re.findall(r'"(Sekiban\.Dcb[^\"]+)"',(source/REL/'PackageManifest.cs').read_text())
+        self.resultboxes=resultboxes_allowed(source)
         for tag in self.tags:
             library=tag.startswith('dcb-v')
             names=[f'{id}.{version}.nupkg' for id in self.ids] if library else [f'Sekiban.Dcb.Templates.{version}.nupkg']
@@ -244,13 +255,21 @@ class Fixture:
                 else: value['head_sha']=self.sha
         self.template_record()
 
+    RUNTIME_DEPENDENCY={'Sekiban.Dcb.Postgres':'Microsoft.EntityFrameworkCore.Relational',
+        CORE_PACKAGE:'Microsoft.Extensions.Logging.Abstractions','Sekiban.Dcb.Sqlite':'Microsoft.Data.Sqlite'}
+
+    def fixture_dependencies(self,id,runtime):
+        deps=[]
+        if id in self.RUNTIME_DEPENDENCY: deps=[(self.RUNTIME_DEPENDENCY[id],runtime)]
+        if id=='Sekiban.Dcb.Orleans.AzureQueue': deps=[('Azure.Storage.Queues','12.25.0'),('Microsoft.Orleans.Streaming.AzureStorage','10.4.2')]
+        if id in self.resultboxes: deps=deps+[('ResultBoxes','0.4.1')]
+        return deps
+
     def package(self,path,id,template=False,version=None):
         version=version or self.version
         groups=''
-        for framework, relational in [('net10.0','10.0.15'),('net11.0','10.0.15')]:
-            deps=[]
-            if id=='Sekiban.Dcb.Postgres': deps=[('Microsoft.EntityFrameworkCore.Relational',relational)]
-            if id=='Sekiban.Dcb.Orleans.AzureQueue': deps=[('Azure.Storage.Queues','12.25.0'),('Microsoft.Orleans.Streaming.AzureStorage','10.4.2')]
+        for framework, runtime in [('net10.0','10.0.15'),('net11.0','11.0.0')]:
+            deps=self.fixture_dependencies(id,runtime)
             groups+=f'<group targetFramework="{framework}">'+''.join(f'<dependency id="{n}" version="{v}" />' for n,v in deps)+'</group>'
         with zipfile.ZipFile(path,'w') as archive:
             archive.writestr(f'{id}.nuspec',f'<package><metadata><id>{id}</id><version>{version}</version><dependencies>{groups}</dependencies></metadata></package>')
@@ -472,7 +491,7 @@ def preview_cases(source, root, self_test):
             print(f'PASS rejects {label}: {reason}', flush=True)
         else: raise Failure(label + ' unexpectedly passed')
 
-    for version in ['11.0.1-preview01', '11.0.1-preview09', '11.0.1-preview10', '11.0.1-preview99']:
+    for version in [FIRST_PREVIEW, '11.0.1-preview09', '11.0.1-preview10', '11.0.1-preview99']:
         f=Fixture(source, root/('preview-'+version), version)
         f.validate()
         run([f.dotnet,str(f.dll),'docs-currency','--repo-root',str(f.repo),'--expected-version',version],f.repo)
@@ -480,7 +499,7 @@ def preview_cases(source, root, self_test):
         f.record.update(stage='complete', published={'library_release_url':f'https://github.com/{REPO}/releases/tag/dcb-v{version}'})
         f.save(); f.validate('complete')
         f.record.pop('published'); f.record['stage']='prepared'; f.save()
-        if not self_test and version == '11.0.1-preview01': f.workflow('library')
+        if not self_test and version == FIRST_PREVIEW: f.workflow('library')
         print(f'PASS preview authority, reader, prepared/complete validator and main-dispatched stage check {version}', flush=True)
 
     for case,reason in [
@@ -489,7 +508,7 @@ def preview_cases(source, root, self_test):
         ('preview-fork-point', 'Prerelease merged_sha must not be an ancestor of origin/main.'),
         ('preview-main-merged-into-v11', 'Prerelease merged_sha must not be an ancestor of origin/main.'),
         ('stable-v11-only', 'git failed')]:
-        f=Fixture(source,root/case,'10.22.0' if case=='stable-v11-only' else '11.0.1-preview01')
+        f=Fixture(source,root/case,'10.22.0' if case=='stable-v11-only' else FIRST_PREVIEW)
         if case=='missing-v11': run(['git','update-ref','-d','refs/remotes/origin/dcb/v11'],f.repo)
         elif case=='preview-main-only':
             run(['git','update-ref','refs/remotes/origin/main',f.sha],f.repo)
@@ -527,9 +546,19 @@ def preview_cases(source, root, self_test):
         rejected('authority '+version,'Invalid version authority:',lambda:run(['bash',str(f.repo/REL/'read-template-version.sh'),'--repo-root',str(f.repo)],f.repo))
         rejected('stage '+version,'version must be x.y.z or x.y.z-previewNN',lambda:run(['bash','-euo','pipefail','-c',guard],f.repo,{**f.env,'INPUT_KIND':'library','INPUT_VERSION':version}))
         rejected('reproducibility '+version,'',lambda:run(['bash','-euo','pipefail','-c',repro_guard],f.repo,{**f.env,'VERSION':version}))
-    for version in ['0.0.0','11.0.1-preview01','11.0.1-preview99']:
+    for version in ['0.0.0',FIRST_PREVIEW,'11.0.1-preview99']:
         run(['bash','-euo','pipefail','-c',repro_guard],f.repo,{**f.env,'VERSION':version})
     print('PASS reproducibility dispatch stable/preview boundaries; PR selection remains stable-only',flush=True)
+
+    # The packaged-consumer currency fixture: 10.x stable keeps the published 10.23.0; 11+ stable and previews fall forward to themselves.
+    derive=str(source/REL/'derive-stale-currency-version.sh')
+    for version,stale in [('10.25.0','10.23.0'),('10.22.0','10.23.0'),('11.0.1','11.0.1-stale'),('12.3.4','12.3.4-stale'),(FIRST_PREVIEW,'11.0.1-preview00.stale'),
+                          ('11.0.1-preview10','11.0.1-preview09.stale'),('11.0.1-preview99','11.0.1-preview98.stale')]:
+        actual=run(['bash',derive,version],source).strip()
+        assert actual==stale, f'stale currency version for {version}: {actual}'
+    for version in ['11.0.1-preview00','11.0.1-rc01','11.0.1-preview1','11.0.1-preview01.stale','11.0.1-stale']:
+        rejected('stale currency '+version,'Invalid template version:',lambda v=version:run(['bash',derive,v],source))
+    print('PASS stale currency version derivation: 10.x stable 10.23.0, 11+ stable x.y.z-stale, preview x.y.z-preview(NN-1).stale',flush=True)
 
 def mutate(f,case):
     route=f'repos/{REPO}/actions/runs/100'; run_api=f.api[route]
@@ -549,7 +578,7 @@ def mutate(f,case):
         (f.repo/'docs/releases'/f.bodies['library_en_sha256']).write_text('')
         f.record['release_bodies']['library_en_sha256']=hashlib.sha256(b'').hexdigest()
     elif case=='missing-package': (f.local/f'Sekiban.Dcb.Core.{f.version}.nupkg').unlink()
-    elif case=='wrong-version-package': f.package(f.local/f'Sekiban.Dcb.Core.{f.version}.nupkg','Sekiban.Dcb.Core',version='99.0.0')
+    elif case=='wrong-version-package': f.package(f.local/f'Sekiban.Dcb.Core.{f.version}.nupkg',CORE_PACKAGE,version='99.0.0')
     elif case=='duplicate-alias': f.record['checks'][1]['name']=f.record['checks'][0]['name']
     elif case=='missing-alias': f.record['checks'].pop()
     elif case=='failed-job': f.api[route+'/attempts/2/jobs?per_page=100&page=1']['jobs'][0]['conclusion']='failure'
@@ -761,6 +790,114 @@ def later_release_cases(source, root):
         print(f'PASS historical {"20e02544 real record" if exists else "pre-SEK-G125 layout"} library {state} with dispatched tooling and separate candidate (live API fixture)',flush=True)
 
 
+def package_group_cases(source, root):
+    f = Fixture(source, root/'package-groups', VERSIONS[0])
+    feed = f.root/'library-feed'
+    feed.mkdir()
+    for id in f.ids:
+        shutil.copy2(f.local/f'{id}.{f.version}.nupkg', feed)
+    command = [f.dotnet, str(f.dll), 'packages', '--directory', str(feed), '--expected-version', f.version]
+    run(command, f.repo, f.env)
+    cases = [(CORE_PACKAGE, 'third-net9-group', 'must have exactly net10.0 and net11.0 dependency groups',
+              b'</dependencies>', b'<group targetFramework="net9.0" /></dependencies>'),
+             (CORE_PACKAGE, 'wrong-net11-version', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
+              b'version="11.0.0"', b'version="10.0.15"'),
+             ('Sekiban.Dcb.Postgres', 'postgres-rc-ef-core-on-net11', 'Microsoft.EntityFrameworkCore.Relational in net11.0 must be 11.0.0.',
+              b'version="11.0.0"', b'version="11.0.0-rc.3.26522.148"'),
+             (CORE_PACKAGE, 'rc-outside-postgres', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
+              b'version="11.0.0"', b'version="11.0.0-rc.3.26522.148"')]
+    for package_id, case, reason, before, after in cases:
+        path = feed/f'{package_id}.{f.version}.nupkg'
+        original = path.read_bytes()
+        with zipfile.ZipFile(path) as archive:
+            entries = {entry.filename: archive.read(entry) for entry in archive.infolist()}
+        name = next(name for name in entries if name.endswith('.nuspec'))
+        assert before in entries[name], case
+        entries[name] = entries[name].replace(before, after)
+        with zipfile.ZipFile(path, 'w') as archive:
+            for name, content in entries.items(): archive.writestr(name, content)
+        try:
+            run(command, f.repo, f.env)
+        except Failure as error:
+            if reason not in str(error): raise
+            print(f'PASS rejects {case}: {reason}', flush=True)
+        else:
+            raise Failure(case+' unexpectedly passed')
+        finally:
+            path.write_bytes(original)
+    resultboxes_ratchet_cases(f, feed, command)
+
+def resultboxes_ratchet_cases(f, feed, command):
+    def rewrite(package_id, before, after):
+        path = feed/f'{package_id}.{f.version}.nupkg'
+        with zipfile.ZipFile(path) as archive:
+            entries = {entry.filename: archive.read(entry) for entry in archive.infolist()}
+        name = next(name for name in entries if name.endswith('.nuspec'))
+        assert entries[name].count(before) == 2, (package_id, before)  # once per net10.0/net11.0 group
+        entries[name] = entries[name].replace(before, after)
+        with zipfile.ZipFile(path, 'w') as archive:
+            for name, content in entries.items(): archive.writestr(name, content)
+    def rejected(case, reason, args=(), also=()):
+        try:
+            run(command + list(args), f.repo, f.env)
+        except Failure as error:
+            for wanted in (reason, *also):
+                if wanted not in str(error): raise Failure(f'{case}: wrong failure (wanted {wanted}): {error}')
+            print(f'PASS rejects {case}: {reason}', flush=True)
+        else:
+            raise Failure(case+' unexpectedly passed')
+    target = 'Sekiban.Dcb.Orleans.WithResult'
+    via = 'Sekiban.Dcb.WithResult'
+    assert target in f.resultboxes and via in f.resultboxes
+    # The compiled list is the final set (the four WithResult packages); the exception-based facade is outside it.
+    outside = 'Sekiban.Dcb.WithoutResult'
+    outside_transitive = 'Sekiban.Dcb.Orleans.WithoutResult'
+    assert outside not in f.resultboxes and outside_transitive not in f.resultboxes
+    direct = b'<dependency id="ResultBoxes" version="0.4.1" />'
+    path = feed/f'{target}.{f.version}.nupkg'
+    original = path.read_bytes()
+    # The validator only lets the harness narrow the compiled list, so a narrowed list stands in for
+    # "this listed package is not in the allowed set".
+    narrowed = ['--resultboxes-allowed-subset', ','.join(id for id in f.resultboxes if id != target)]
+    try:
+        rewrite(target, direct, b'')
+        run(command + narrowed, f.repo, f.env)
+        print(f'PASS accepts {target} without ResultBoxes outside a narrowed allowed set', flush=True)
+        rejected('resultboxes-allowed-package-lost-dependency', 'no longer reaches ResultBoxes in net10.0; remove it from ResultBoxesAllowedPackageIds')
+        path.write_bytes(original)
+        rejected('resultboxes-direct-outside-allowed-set', f'{target} reaches ResultBoxes in net10.0 ({target} -> ResultBoxes) but is outside the ResultBoxes allowed set', narrowed)
+        rewrite(target, direct, f'<dependency id="{via}" version="{f.version}" />'.encode())
+        rejected('resultboxes-transitive-outside-allowed-set', f'{target} reaches ResultBoxes in net10.0 ({target} -> {via} -> ResultBoxes) but is outside the ResultBoxes allowed set', narrowed)
+        # NuGet IDs are case-insensitive; a nuspec keeps the csproj's spelling.
+        path.write_bytes(original)
+        rewrite(target, direct, b'<dependency id="resultboxes" version="0.4.1" />')
+        rejected('resultboxes-lowercase-direct-outside-allowed-set', f'{target} reaches ResultBoxes in net10.0 ({target} -> resultboxes) but is outside the ResultBoxes allowed set', narrowed)
+        path.write_bytes(original)
+        rewrite(target, direct, f'<dependency id="{via.lower()}" version="{f.version}" />'.encode())
+        rejected('resultboxes-lowercase-transitive-outside-allowed-set', f'{target} reaches ResultBoxes in net10.0 ({target} -> ', narrowed,
+                 also=['-> ResultBoxes) but is outside the ResultBoxes allowed set'])
+        rejected('resultboxes-subset-widens-list', 'may only narrow ResultBoxesAllowedPackageIds',
+                 ['--resultboxes-allowed-subset', f'{via},Sekiban.Dcb.Unlisted'])
+        rejected('resultboxes-subset-adds-withoutresult', 'may only narrow ResultBoxesAllowedPackageIds',
+                 ['--resultboxes-allowed-subset', f'{via},{outside}'])
+    finally:
+        path.write_bytes(original)
+    # Against the compiled list itself: the WithoutResult facade must not reach ResultBoxes, directly or through
+    # a WithResult package.
+    for package_id, after, reason in [
+        (outside, direct, f'{outside} reaches ResultBoxes in net10.0 ({outside} -> ResultBoxes) but is outside the ResultBoxes allowed set'),
+        (outside_transitive, f'<dependency id="{via}" version="{f.version}" />'.encode(),
+         f'{outside_transitive} reaches ResultBoxes in net10.0 ({outside_transitive} -> {via} -> ResultBoxes) but is outside the ResultBoxes allowed set'),
+    ]:
+        outside_path = feed/f'{package_id}.{f.version}.nupkg'
+        outside_original = outside_path.read_bytes()
+        try:
+            rewrite(package_id, b'</group>', after+b'</group>')
+            rejected(f'resultboxes-{package_id}-outside-final-set', reason)
+        finally:
+            outside_path.write_bytes(outside_original)
+    run(command, f.repo, f.env)
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo-root',type=Path,default=Path(__file__).resolve().parents[3])
@@ -774,6 +911,7 @@ def main():
         write_json(build_host/'global.json',{'sdk':{'version':'11.0.100','rollForward':'latestPatch','allowPrerelease':False}})
         print(run(['dotnet','build',str(source/REL/'Sekiban.Dcb.TemplateValidation.csproj'),
                    '-c','Release','--nologo','-p:NuGetAudit=false'],build_host),flush=True)
+        package_group_cases(source, root)
         preview_cases(source, root, args.self_test)
         for version in VERSIONS:
             f=Fixture(source,root/('pass-'+version),version)

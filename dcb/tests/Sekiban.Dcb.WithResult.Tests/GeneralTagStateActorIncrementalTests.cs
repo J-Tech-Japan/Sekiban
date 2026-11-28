@@ -10,6 +10,7 @@ using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Tags;
 using System.Text.Json;
 using CoreInMemoryEventStore = Sekiban.Dcb.Testing.InMemoryEventStore;
+using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Tests;
 
 /// <summary>
@@ -74,10 +75,10 @@ public class GeneralTagStateActorIncrementalTests
         var event1 = CreateEvent(new TestEvent { Value = 10 }, tag, "001");
         var event2 = CreateEvent(new IncrementEvent { Increment = 5 }, tag, "002");
 
-        await _eventStore.WriteEventsAsync(new[] { event1, event2 }, _domainTypes.EventTypes);
+        await _eventStore.WriteEventsAsync(new[] { event1, event2 }, _domainTypes.EventTypes).AsResultBoxAsync();
 
         // Set up tag consistent actor to return sortable unique ID
-        var tagConsistentActor = await _actorAccessor.GetActorAsync<ITagConsistentActorCommon>("TestTag:123");
+        var tagConsistentActor = await ResultBox.WrapTry(() => _actorAccessor.GetActorAsync<ITagConsistentActorCommon>("TestTag:123"));
         if (tagConsistentActor.IsSuccess)
         {
             // First state computation
@@ -91,7 +92,7 @@ public class GeneralTagStateActorIncrementalTests
             // Add more events
             var event3 = CreateEvent(new IncrementEvent { Increment = 7 }, tag, "003");
             var event4 = CreateEvent(new IncrementEvent { Increment = 3 }, tag, "004");
-            await _eventStore.WriteEventsAsync(new[] { event3, event4 }, _domainTypes.EventTypes);
+            await _eventStore.WriteEventsAsync(new[] { event3, event4 }, _domainTypes.EventTypes).AsResultBoxAsync();
 
             // Second state computation should use incremental update
             var state2 = await actor.GetTagStateAsync();
@@ -124,7 +125,7 @@ public class GeneralTagStateActorIncrementalTests
         var event1 = CreateEvent(new TestEvent { Value = 20 }, tag, "010");
         var event2 = CreateEvent(new IncrementEvent { Increment = 10 }, tag, "011");
 
-        await _eventStore.WriteEventsAsync(new[] { event1, event2 }, _domainTypes.EventTypes);
+        await _eventStore.WriteEventsAsync(new[] { event1, event2 }, _domainTypes.EventTypes).AsResultBoxAsync();
 
         // First state computation
         var state1 = await actor.GetTagStateAsync();
@@ -172,7 +173,7 @@ public class GeneralTagStateActorIncrementalTests
         var tag = new TestTag("789");
         var event1 = CreateEvent(new TestEvent { Value = 100 }, tag, "020");
 
-        await _eventStore.WriteEventsAsync(new[] { event1 }, _domainTypes.EventTypes);
+        await _eventStore.WriteEventsAsync(new[] { event1 }, _domainTypes.EventTypes).AsResultBoxAsync();
 
         // First call - computes state
         var state1 = await actor.GetTagStateAsync();
@@ -298,7 +299,7 @@ public class GeneralTagStateActorIncrementalTests
     {
         private readonly Dictionary<string, ITagConsistentActorCommon> _actors = new();
 
-        public Task<ResultBox<T>> GetActorAsync<T>(string actorId) where T : class
+        public Task<T> GetActorAsync<T>(string actorId) where T : class
         {
             if (typeof(T) == typeof(ITagConsistentActorCommon))
             {
@@ -331,11 +332,11 @@ public class GeneralTagStateActorIncrementalTests
 
                 if (_actors[actorId] is T actor)
                 {
-                    return Task.FromResult(ResultBox.FromValue(actor));
+                    return Task.FromResult(actor);
                 }
             }
 
-            return Task.FromResult(ResultBox.Error<T>(new NotSupportedException()));
+            return Task.FromException<T>(new NotSupportedException());
         }
 
         public Task<bool> ActorExistsAsync(string actorId) => Task.FromResult(true);
@@ -349,16 +350,15 @@ public class GeneralTagStateActorIncrementalTests
 
         public Task<string> GetTagActorIdAsync() => Task.FromResult(_actorId);
 
-        public Task<ResultBox<string>> GetLatestSortableUniqueIdAsync() =>
-            Task.FromResult(ResultBox.FromValue(_lastSortableUniqueId));
+        public Task<string> GetLatestSortableUniqueIdAsync() =>
+            Task.FromResult(_lastSortableUniqueId);
 
-        public Task<ResultBox<TagWriteReservation>> MakeReservationAsync(string? lastSortableUniqueId) =>
+        public Task<TagWriteReservation> MakeReservationAsync(string? lastSortableUniqueId) =>
             Task.FromResult(
-                ResultBox.FromValue(
                     new TagWriteReservation(
                         Guid.NewGuid().ToString(),
                         DateTime.UtcNow.AddMinutes(1).ToString("O"),
-                        _actorId)));
+                        _actorId));
 
         public Task<bool> ConfirmReservationAsync(TagWriteReservation reservation) => Task.FromResult(true);
 

@@ -187,7 +187,7 @@ assert_nuspec_dependency() {
   group="$(printf '%s' "$nuspec" | TFM="net${tfm}" perl -0ne 'while (/<group\b[^>]*targetFramework="([^"]*)"[^>]*>(.*?)<\/group>/sg) { print "$2\n" if $1 eq $ENV{TFM}; }')"
   if [[ "$group" != *'id="Microsoft.EntityFrameworkCore.Relational"'* ||
         "$group" != *"version=\"$expected_version\""* ]]; then
-    echo "${package##*/} does not declare Relational ${expected_version} in the ${tfm} nuspec group" >&2
+    echo "${package##*/} does not declare Microsoft.EntityFrameworkCore.Relational ${expected_version} in the ${tfm} nuspec group" >&2
     printf '%s\n' "$group" >&2
     exit 1
   fi
@@ -201,7 +201,7 @@ for package_name in Sekiban.Dcb.Core.Model Sekiban.Dcb.Core Sekiban.Dcb.Postgres
   assert_package "$feed/$package_name.$version.nupkg"
 done
 postgres_package="$feed/Sekiban.Dcb.Postgres.$version.nupkg"
-assert_nuspec_dependency "$postgres_package" '11.0' '10.0.15'
+assert_nuspec_dependency "$postgres_package" '11.0' '11.0.0'
 assert_nuspec_dependency "$postgres_package" '10.0' '10.0.15'
 if unzip -p "$postgres_package" '*.nuspec' | grep -q 'Microsoft.EntityFrameworkCore.Design'; then
   echo 'EF Core Design leaked into the Sekiban.Dcb.Postgres nuspec.' >&2
@@ -211,7 +211,7 @@ if unzip -p "$postgres_package" '*.nuspec' | grep -q 'targetFramework="net9.0"';
   echo 'Unexpected net9.0 dependency group.' >&2
   exit 1
 fi
-echo "nuspec: Relational 10.0.15 on net10.0 and net11.0 present; EF Core Design absent"
+echo "nuspec: Relational 10.0.15 on net10.0 and 11.0.0 on net11.0 present; EF Core Design absent"
 
 consumer_project="$repo_root/dcb/tests/Sekiban.Dcb.Postgres.PackagedConsumer/Sekiban.Dcb.Postgres.PackagedConsumer.csproj"
 
@@ -221,6 +221,12 @@ run_consumer() {
   local config="$3"
   local cache="$4"
   local tfm="$5"
+  # Npgsql.EntityFrameworkCore.PostgreSQL 11 brings Relational 11.0.0 transitively (the same
+  # version as the direct reference), so a missing direct reference stays masked at runtime. Check the direct closure as
+  # well; the net10 mutant still exercises the assembly failure.
+  if [[ "$label" == mutant && "$tfm" == net11.0 ]]; then
+    (assert_nuspec_dependency "$mutant_feed/Sekiban.Dcb.Postgres.$package_version.nupkg" '11.0' '11.0.0') || return 1
+  fi
   local output_root="$temp_root/consumer-$label-$tfm"
   local output="$output_root/Release/$tfm/Sekiban.Dcb.Postgres.PackagedConsumer.dll"
   mkdir -p "$cache" "$output_root"
@@ -275,13 +281,13 @@ for project_root in \
 done
 mutant_project="$mutant_root/dcb/src/Sekiban.Dcb.Postgres/Sekiban.Dcb.Postgres.csproj"
 before_mutant_refs="$(grep -c 'Microsoft.EntityFrameworkCore.Relational' "$mutant_project")"
-perl -0pi -e 's/^\s*<PackageReference Include="Microsoft\.EntityFrameworkCore\.Relational" Version="10\.0\.15"\/>\s*\n//mg' "$mutant_project"
+perl -0pi -e 's/^\s*<PackageReference Include="Microsoft\.EntityFrameworkCore\.Relational" Version="(?:10\.0\.15|11\.0\.0)"\/>\s*\n//mg' "$mutant_project"
 after_mutant_refs="$(grep -c 'Microsoft.EntityFrameworkCore.Relational' "$mutant_project" || true)"
-if [[ "$before_mutant_refs" != 1 || "$after_mutant_refs" != 0 ]]; then
+if [[ "$before_mutant_refs" != 2 || "$after_mutant_refs" != 0 ]]; then
   echo "Omission mutant removed an unexpected number of Relational references: before=$before_mutant_refs after=$after_mutant_refs" >&2
   exit 1
 fi
-echo 'mutant: removed only the shared direct Postgres Relational PackageReference entry'
+echo 'mutant: removed only the two direct Postgres Relational PackageReference entries'
 pack_chain_no_build "$mutant_root" "$mutant_feed" "$mutant_version" "$mutant_config"
 for package_name in Sekiban.Dcb.Core.Model Sekiban.Dcb.Core Sekiban.Dcb.Postgres; do
   assert_package "$mutant_feed/$package_name.$mutant_version.nupkg"
@@ -297,10 +303,10 @@ for tfm in net11.0 net10.0; do
   fi
   cat "$mutant_log"
   if ! grep -Eqi 'FileNotFoundException|Microsoft\.EntityFrameworkCore\.Relational' "$mutant_log"; then
-    echo "The ${tfm} omission mutant failed without the expected missing Relational assembly diagnostic." >&2
+    echo "The ${tfm} omission mutant failed without the expected missing Relational dependency diagnostic." >&2
     exit 1
   fi
-  echo "mutant $tfm: expected missing Relational assembly failure observed"
+  echo "mutant $tfm: expected missing Relational dependency failure observed"
 done
 
 echo 'G62 packaged consumer regression passed for net11.0 and net10.0.'

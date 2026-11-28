@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
+import { extractErrorMessage } from "../lib/api-error-helpers";
 
 const studentSchema = z.object({
   studentId: z.string().uuid(),
@@ -20,6 +21,7 @@ export const studentsRouter = router({
         pageNumber: z.number().default(1),
         pageSize: z.number().default(10),
         waitForSortableUniqueId: z.string().optional(),
+        // "memory" → in-memory MultiProjection; "materialized" → SQL materialized view
         queryMode: z.enum(["memory", "materialized"]).default("memory"),
       })
     )
@@ -56,8 +58,7 @@ export const studentsRouter = router({
         }),
       });
       if (!res.ok) {
-        const error = await res.text();
-        throw new Error(error || "Failed to create student");
+        throw new Error(await extractErrorMessage(res, "Failed to create student"));
       }
       return res.json();
     }),
