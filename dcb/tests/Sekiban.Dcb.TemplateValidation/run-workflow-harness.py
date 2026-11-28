@@ -25,6 +25,8 @@ REL = Path('dcb/tests/Sekiban.Dcb.TemplateValidation')
 REPO = 'J-Tech-Japan/Sekiban'
 HOST = 'J-Tech-Japan/SekibanIntentHost'
 HOST_REF = 'a' * 40
+FIRST_PREVIEW = '11.0.1-preview01'
+CORE_PACKAGE = 'Sekiban.Dcb.Core'
 TREE = 'b' * 40
 PATH_TREES = [TREE, 'd' * 40, 'e' * 40, 'f' * 40]
 CHECKS = [('dcbTestsNet9', 'run_test_dcb.yml', 'dcbTestsNet9'),
@@ -254,7 +256,7 @@ class Fixture:
         self.template_record()
 
     RUNTIME_DEPENDENCY={'Sekiban.Dcb.Postgres':'Microsoft.EntityFrameworkCore.Relational',
-        'Sekiban.Dcb.Core':'Microsoft.Extensions.Logging.Abstractions','Sekiban.Dcb.Sqlite':'Microsoft.Data.Sqlite'}
+        CORE_PACKAGE:'Microsoft.Extensions.Logging.Abstractions','Sekiban.Dcb.Sqlite':'Microsoft.Data.Sqlite'}
 
     def fixture_dependencies(self,id,runtime):
         deps=[]
@@ -489,7 +491,7 @@ def preview_cases(source, root, self_test):
             print(f'PASS rejects {label}: {reason}', flush=True)
         else: raise Failure(label + ' unexpectedly passed')
 
-    for version in ['11.0.1-preview01', '11.0.1-preview09', '11.0.1-preview10', '11.0.1-preview99']:
+    for version in [FIRST_PREVIEW, '11.0.1-preview09', '11.0.1-preview10', '11.0.1-preview99']:
         f=Fixture(source, root/('preview-'+version), version)
         f.validate()
         run([f.dotnet,str(f.dll),'docs-currency','--repo-root',str(f.repo),'--expected-version',version],f.repo)
@@ -497,7 +499,7 @@ def preview_cases(source, root, self_test):
         f.record.update(stage='complete', published={'library_release_url':f'https://github.com/{REPO}/releases/tag/dcb-v{version}'})
         f.save(); f.validate('complete')
         f.record.pop('published'); f.record['stage']='prepared'; f.save()
-        if not self_test and version == '11.0.1-preview01': f.workflow('library')
+        if not self_test and version == FIRST_PREVIEW: f.workflow('library')
         print(f'PASS preview authority, reader, prepared/complete validator and main-dispatched stage check {version}', flush=True)
 
     for case,reason in [
@@ -506,7 +508,7 @@ def preview_cases(source, root, self_test):
         ('preview-fork-point', 'Prerelease merged_sha must not be an ancestor of origin/main.'),
         ('preview-main-merged-into-v11', 'Prerelease merged_sha must not be an ancestor of origin/main.'),
         ('stable-v11-only', 'git failed')]:
-        f=Fixture(source,root/case,'10.22.0' if case=='stable-v11-only' else '11.0.1-preview01')
+        f=Fixture(source,root/case,'10.22.0' if case=='stable-v11-only' else FIRST_PREVIEW)
         if case=='missing-v11': run(['git','update-ref','-d','refs/remotes/origin/dcb/v11'],f.repo)
         elif case=='preview-main-only':
             run(['git','update-ref','refs/remotes/origin/main',f.sha],f.repo)
@@ -544,18 +546,18 @@ def preview_cases(source, root, self_test):
         rejected('authority '+version,'Invalid version authority:',lambda:run(['bash',str(f.repo/REL/'read-template-version.sh'),'--repo-root',str(f.repo)],f.repo))
         rejected('stage '+version,'version must be x.y.z or x.y.z-previewNN',lambda:run(['bash','-euo','pipefail','-c',guard],f.repo,{**f.env,'INPUT_KIND':'library','INPUT_VERSION':version}))
         rejected('reproducibility '+version,'',lambda:run(['bash','-euo','pipefail','-c',repro_guard],f.repo,{**f.env,'VERSION':version}))
-    for version in ['0.0.0','11.0.1-preview01','11.0.1-preview99']:
+    for version in ['0.0.0',FIRST_PREVIEW,'11.0.1-preview99']:
         run(['bash','-euo','pipefail','-c',repro_guard],f.repo,{**f.env,'VERSION':version})
     print('PASS reproducibility dispatch stable/preview boundaries; PR selection remains stable-only',flush=True)
 
     # The packaged-consumer currency fixture: 10.x stable keeps the published 10.23.0; 11+ stable and previews fall forward to themselves.
     derive=str(source/REL/'derive-stale-currency-version.sh')
-    for version,stale in [('10.25.0','10.23.0'),('10.22.0','10.23.0'),('11.0.1','11.0.1-stale'),('12.3.4','12.3.4-stale'),('11.0.1-preview01','11.0.1-preview00.stale'),
+    for version,stale in [('10.25.0','10.23.0'),('10.22.0','10.23.0'),('11.0.1','11.0.1-stale'),('12.3.4','12.3.4-stale'),(FIRST_PREVIEW,'11.0.1-preview00.stale'),
                           ('11.0.1-preview10','11.0.1-preview09.stale'),('11.0.1-preview99','11.0.1-preview98.stale')]:
         actual=run(['bash',derive,version],source).strip()
         assert actual==stale, f'stale currency version for {version}: {actual}'
     for version in ['11.0.1-preview00','11.0.1-rc01','11.0.1-preview1','11.0.1-preview01.stale','11.0.1-stale']:
-        rejected('stale currency '+version,'Invalid template version:',lambda:run(['bash',derive,version],source))
+        rejected('stale currency '+version,'Invalid template version:',lambda v=version:run(['bash',derive,v],source))
     print('PASS stale currency version derivation: 10.x stable 10.23.0, 11+ stable x.y.z-stale, preview x.y.z-preview(NN-1).stale',flush=True)
 
 def mutate(f,case):
@@ -576,7 +578,7 @@ def mutate(f,case):
         (f.repo/'docs/releases'/f.bodies['library_en_sha256']).write_text('')
         f.record['release_bodies']['library_en_sha256']=hashlib.sha256(b'').hexdigest()
     elif case=='missing-package': (f.local/f'Sekiban.Dcb.Core.{f.version}.nupkg').unlink()
-    elif case=='wrong-version-package': f.package(f.local/f'Sekiban.Dcb.Core.{f.version}.nupkg','Sekiban.Dcb.Core',version='99.0.0')
+    elif case=='wrong-version-package': f.package(f.local/f'Sekiban.Dcb.Core.{f.version}.nupkg',CORE_PACKAGE,version='99.0.0')
     elif case=='duplicate-alias': f.record['checks'][1]['name']=f.record['checks'][0]['name']
     elif case=='missing-alias': f.record['checks'].pop()
     elif case=='failed-job': f.api[route+'/attempts/2/jobs?per_page=100&page=1']['jobs'][0]['conclusion']='failure'
@@ -796,13 +798,13 @@ def package_group_cases(source, root):
         shutil.copy2(f.local/f'{id}.{f.version}.nupkg', feed)
     command = [f.dotnet, str(f.dll), 'packages', '--directory', str(feed), '--expected-version', f.version]
     run(command, f.repo, f.env)
-    cases = [('Sekiban.Dcb.Core', 'third-net9-group', 'must have exactly net10.0 and net11.0 dependency groups',
+    cases = [(CORE_PACKAGE, 'third-net9-group', 'must have exactly net10.0 and net11.0 dependency groups',
               b'</dependencies>', b'<group targetFramework="net9.0" /></dependencies>'),
-             ('Sekiban.Dcb.Core', 'wrong-net11-version', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
+             (CORE_PACKAGE, 'wrong-net11-version', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
               b'version="11.0.0"', b'version="10.0.15"'),
              ('Sekiban.Dcb.Postgres', 'postgres-rc-ef-core-on-net11', 'Microsoft.EntityFrameworkCore.Relational in net11.0 must be 11.0.0.',
               b'version="11.0.0"', b'version="11.0.0-rc.3.26522.148"'),
-             ('Sekiban.Dcb.Core', 'rc-outside-postgres', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
+             (CORE_PACKAGE, 'rc-outside-postgres', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
               b'version="11.0.0"', b'version="11.0.0-rc.3.26522.148"')]
     for package_id, case, reason, before, after in cases:
         path = feed/f'{package_id}.{f.version}.nupkg'
