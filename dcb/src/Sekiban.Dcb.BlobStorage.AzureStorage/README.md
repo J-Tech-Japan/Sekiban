@@ -111,7 +111,7 @@ Downloaded snapshots are retained in `localCacheDirectory` (default `<temp>/seki
 
 - .NET 10.0 or later
 - Azure Storage Account (or Azurite for local development)
-- Sekiban.Dcb package
+- Sekiban.Dcb.Core package
 
 ## Dependencies
 

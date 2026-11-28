@@ -37,10 +37,19 @@ The migration guide lists each changed signature and every behaviour change beyo
 - `Microsoft.Orleans.*` is 10.4.2 on both target frameworks (Orleans has no .NET 11 release yet; on net11.0 its net10.0 assets are used). For the Orleans 10.4.2 upgrade notes, see the 10.24.0 release notes.
 - `ResultBoxes` `0.4.1` is a dependency of the four WithResult packages only (10.25.x used 0.4.0; 0.4.1 adds a net11.0 build and has the same API). If your project references `ResultBoxes` 0.4.0 directly, as projects made from the 10.x Orleans template do, update it to 0.4.1; otherwise NuGet reports NU1605.
 
+## Coming from 10.25.0
+
+11.0.1 includes the 10.25.1 fixes. If you skipped 10.25.1, two of them may need action:
+
+- **SQL Server materialized views.** A `DateTime` value is now bound as `DATETIME2` for date and time columns. Rows already written to `DATETIME2`, `DATETIMEOFFSET` or `TIME` columns keep their earlier rounding to about 3 ms until the view is rebuilt.
+- **Event delivery statistics.** A custom `IMultiProjectionEventStatistics` implementation is called again and must be thread-safe, because catch-up can call it outside the grain scheduler. The `Event` it receives carries a placeholder payload; only `Id`, `EventType`, `SortableUniqueIdValue`, `Tags` and `EventMetadata` are meaningful.
+
+See the 10.25.1 release notes for the full list.
+
 ## Upgrading from the 11.0.1 previews
 
 - From 11.0.1-preview02: no API change and no data migration since then. Only the dependencies above changed (Entity Framework Core and Npgsql EF Core 11.0.0 GA instead of `11.0.0-rc.3`, `Npgsql` 11.0.0 instead of 10.0.3 on net11.0, `ResultBoxes` 0.4.1).
-- From 11.0.1-preview01: also apply the 11.0.1-preview02 fixes, which are the same as in 10.25.1.
+- From 11.0.1-preview01: 11.0.1 also includes the 11.0.1-preview02 fixes, which are the same as in 10.25.1 (see above).
 
 ## The 10.x line
 
