@@ -1,0 +1,79 @@
+using System.Text.Json.Serialization;
+using Sekiban.Dcb.Common;
+using Sekiban.Dcb.Domains;
+using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
+using Sekiban.Dcb.MultiProjections;
+using Sekiban.Dcb.Tags;
+using ResultBoxes;
+
+namespace Sekiban.Dcb.Tests.ExternalValueRejections
+{
+    public class ExternalValueRegistrationRejectionTests
+    {
+        [Fact]
+        public void CustomSerializationAndExplicitCoreInterfaceRejectExternalValues()
+        {
+            var registry = new SimpleMultiProjectorTypes();
+            Assert.False(registry.RegisterProjectorWithCustomSerialization<Fixtures.CustomValueProjector>().IsSuccess);
+            Assert.False(registry.RegisterProjectorWithCustomSerializationWithoutResult<Fixtures.CustomValueProjector>().IsSuccess);
+
+            Assert.Contains("RegisterProjectorWithExternalValues", Assert.Throws<InvalidOperationException>(() =>
+                ((ICoreMultiProjectorTypes)registry).RegisterProjectorWithCustomSerialization<Fixtures.CustomValueProjector>()).Message);
+            var aot = new AotMultiProjectorTypes();
+            Assert.Throws<InvalidOperationException>(() =>
+                ((ICoreMultiProjectorTypes)aot).RegisterProjectorWithCustomSerialization<Fixtures.CustomValueProjector>());
+        }
+
+        [Fact]
+        public void AssemblyScanExplicitlyRejectsCustomExternalProjector()
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                DcbDomainTypesExtensions.Simple(builder => builder.AddMultiProjectorsFromNamespace(
+                    typeof(Fixtures.CustomValueProjector).Assembly, typeof(Fixtures.CustomValueProjector).Namespace!)));
+            Assert.Contains("custom serialization", error.Message);
+        }
+
+        [Fact]
+        public void AllProtectedRegistrationHelpersRejectExternalValues()
+        {
+            var registry = new ProtectedRegistry();
+            foreach (var action in registry.RegistrationPaths())
+            {
+                Assert.Contains("RegisterProjectorWithExternalValues", Assert.Throws<InvalidOperationException>(action).Message);
+                Assert.False(registry.UsesExternalValues(Fixtures.CustomValueProjector.MultiProjectorName));
+                Assert.Empty(registry.GetAllProjectorNames());
+            }
+        }
+
+        private sealed class ProtectedRegistry : SimpleMultiProjectorTypesBase
+        {
+            public IEnumerable<Action> RegistrationPaths()
+            {
+                yield return () => RegisterCoreProjector<Fixtures.CustomValueProjector>();
+                yield return () => RegisterProjectorEntry<Fixtures.CustomValueProjector>(
+                    "external", "1", () => new Fixtures.CustomValueProjector(), (_, _, _, _, _) => new Fixtures.CustomValueProjector());
+                yield return () => RegisterCustomSerializedProjector<Fixtures.CustomValueProjector>(
+                    "external", "1", () => new Fixtures.CustomValueProjector(), (_, _, _, _, _) => new Fixtures.CustomValueProjector(),
+                    (_, _, _) => throw new NotSupportedException(), (_, _, _) => throw new NotSupportedException());
+                yield return () => RegisterCoreProjectorWithCustomSerialization<Fixtures.CustomValueProjector>();
+                yield return () => ((ICoreMultiProjectorTypes)this).RegisterProjectorWithCustomSerialization<Fixtures.CustomValueProjector>();
+            }
+        }
+    }
+}
+
+namespace Sekiban.Dcb.Tests.ExternalValueRejections.Fixtures
+{
+    public sealed record CustomValueProjector : IMultiProjectorWithExternalValues<CustomValueProjector>,
+        IMultiProjectorWithCustomSerialization<CustomValueProjector>
+    {
+        public static string MultiProjectorName => "custom-external";
+        public static string MultiProjectorVersion => "1";
+        public static CustomValueProjector GenerateInitialPayload() => new();
+        public static ResultBox<CustomValueProjector> Project(CustomValueProjector payload,
+            Event ev, List<ITag> tags, DcbDomainTypes domain, SortableUniqueId threshold, IExternalValueAccessor values) => payload;
+        public static SerializationResult Serialize(DcbDomainTypes domain, string threshold, CustomValueProjector payload) => throw new NotSupportedException();
+        public static CustomValueProjector Deserialize(DcbDomainTypes domain, string threshold, ReadOnlySpan<byte> data) => throw new NotSupportedException();
+    }
+}

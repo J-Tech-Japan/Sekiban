@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.MultiProjections;
@@ -12,7 +13,7 @@ namespace Sekiban.Dcb.Domains;
 ///     WithoutResult. It implements the exception-based <see cref="ICoreMultiProjectorTypes" />; each facade only adds
 ///     the registration methods for its own projector contract.
 /// </summary>
-public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, IStreamingMultiProjectorTypes
+public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, IStreamingMultiProjectorTypes, IExternalValueMultiProjectorTypes
 {
     private readonly ConcurrentDictionary<string, Func<IMultiProjectionPayload>> _initialPayloadGenerators = new();
     private readonly ConcurrentDictionary<string,
@@ -170,8 +171,11 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
     }
 
     /// <inheritdoc />
-    bool ICoreMultiProjectorTypes.RegisterProjectorWithCustomSerialization<T>() =>
-        RegisterCoreProjectorWithCustomSerialization<T>();
+    bool ICoreMultiProjectorTypes.RegisterProjectorWithCustomSerialization<T>()
+    {
+        ExternalValueProjectorRegistration.Reject(typeof(T));
+        return RegisterCoreProjectorWithCustomSerialization<T>();
+    }
 
     public bool SupportsStreamDeserialization(string projectorName) =>
         StreamingMultiProjectorTypesSupport.Supports(this, projectorName);
@@ -195,6 +199,16 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
     ///     function; a different type is rejected.
     /// </summary>
     protected void RegisterProjectorEntry<TProjector>(
+        string projectorName,
+        string projectorVersion,
+        Func<IMultiProjectionPayload> generateInitialPayload,
+        Func<IMultiProjectionPayload, Event, List<ITag>, DcbDomainTypes, SortableUniqueId, IMultiProjectionPayload> project)
+    {
+        ExternalValueProjectorRegistration.Reject(typeof(TProjector));
+        RegisterEntry<TProjector>(projectorName, projectorVersion, generateInitialPayload, project);
+    }
+
+    private void RegisterEntry<TProjector>(
         string projectorName,
         string projectorVersion,
         Func<IMultiProjectionPayload> generateInitialPayload,
@@ -225,12 +239,15 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
     /// <summary>
     ///     Registers a projector that implements the exception-based core projector contract.
     /// </summary>
-    protected void RegisterCoreProjector<TProjector>() where TProjector : ICoreMultiProjector<TProjector>, new() =>
+    protected void RegisterCoreProjector<TProjector>() where TProjector : ICoreMultiProjector<TProjector>, new()
+    {
+        ExternalValueProjectorRegistration.Reject(typeof(TProjector));
         RegisterProjectorEntry<TProjector>(
             TProjector.MultiProjectorName,
             TProjector.MultiProjectorVersion,
             () => TProjector.GenerateInitialPayload(),
             ProjectAs<TProjector>(TProjector.Project));
+    }
 
     /// <summary>
     ///     Registers a projector with custom serialization delegates. The entries are written directly (a second
@@ -245,6 +262,7 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
         Func<DcbDomainTypes, string, ReadOnlySpan<byte>, object> deserialize)
         where TProjector : new()
     {
+        ExternalValueProjectorRegistration.Reject(typeof(TProjector));
         _customSerializers[projectorName] = (serialize, deserialize);
         _projectorFunctions.TryAdd(projectorName, project);
         _projectorTypes[projectorName] = typeof(TProjector);
@@ -258,14 +276,17 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
     ///     Registers a projector that implements the exception-based core custom-serialization contract.
     /// </summary>
     protected virtual bool RegisterCoreProjectorWithCustomSerialization<T>()
-        where T : ICoreMultiProjectorWithCustomSerialization<T>, new() =>
-        RegisterCustomSerializedProjector<T>(
+        where T : ICoreMultiProjectorWithCustomSerialization<T>, new()
+    {
+        ExternalValueProjectorRegistration.Reject(typeof(T));
+        return RegisterCustomSerializedProjector<T>(
             T.MultiProjectorName,
             T.MultiProjectorVersion,
             () => T.GenerateInitialPayload(),
             ProjectAs<T>(T.Project),
             (domain, safeWindowThreshold, payload) => T.Serialize(domain, safeWindowThreshold, (T)payload),
             (domain, safeWindowThreshold, data) => T.Deserialize(domain, safeWindowThreshold, data));
+    }
 
     /// <summary>
     ///     Adapts a typed projector function to the registry's untyped one.
@@ -277,6 +298,28 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
             payload is TProjector typedPayload
                 ? project(typedPayload, ev, tags, domainTypes, safeWindowThreshold)
                 : throw new InvalidCastException($"Payload is not of type {typeof(TProjector).Name}");
+
+    private readonly ConcurrentDictionary<string,
+        Func<IMultiProjectionPayload, Event, List<ITag>, DcbDomainTypes, SortableUniqueId, IExternalValueAccessor, IMultiProjectionPayload>>
+        _externalProjectors = new();
+
+    public bool UsesExternalValues(string projectorName) => _externalProjectors.ContainsKey(projectorName);
+
+    public IMultiProjectionPayload ProjectWithExternalValues(
+        string projectorName, IMultiProjectionPayload payload, Event ev, List<ITag> tags,
+        DcbDomainTypes domainTypes, SortableUniqueId safeWindowThreshold, IExternalValueAccessor externalValues) =>
+        _externalProjectors.TryGetValue(projectorName, out var project)
+            ? project(payload, ev, tags, domainTypes, safeWindowThreshold, externalValues)
+            : throw new InvalidOperationException($"Projector '{projectorName}' does not use external values.");
+
+    protected void RegisterExternalValueProjector<TProjector>(
+        string projectorName, string projectorVersion, Func<IMultiProjectionPayload> generateInitialPayload,
+        Func<IMultiProjectionPayload, Event, List<ITag>, DcbDomainTypes, SortableUniqueId, IExternalValueAccessor, IMultiProjectionPayload> project)
+    {
+        RegisterEntry<TProjector>(projectorName, projectorVersion, generateInitialPayload,
+            (_, _, _, _, _) => throw new NotSupportedException($"Projector '{projectorName}' projects only with external values."));
+        _externalProjectors.TryAdd(projectorName, project);
+    }
 
     private static Exception NotFound(string multiProjectorName) =>
         new($"Multi projector '{multiProjectorName}' not found");

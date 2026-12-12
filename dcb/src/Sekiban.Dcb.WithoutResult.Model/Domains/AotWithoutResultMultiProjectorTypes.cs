@@ -1,4 +1,5 @@
 using System.IO;
+using Sekiban.Dcb.ExternalValues;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -12,7 +13,7 @@ namespace Sekiban.Dcb.Domains;
 /// <summary>
 ///     AOT-compatible implementation of ICoreMultiProjectorTypes for exception-based projectors.
 /// </summary>
-public sealed class AotWithoutResultMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamingMultiProjectorTypes
+public sealed class AotWithoutResultMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamingMultiProjectorTypes, IExternalValueMultiProjectorTypes
 {
     private static readonly bool DebugBypassProject =
         Environment.GetEnvironmentVariable("SEKIBAN_WASM_DEBUG_BYPASS_MULTI_PROJECT") == "1";
@@ -30,8 +31,16 @@ public sealed class AotWithoutResultMultiProjectorTypes : ICoreMultiProjectorTyp
     public void RegisterProjector<TProjector>(JsonTypeInfo<TProjector> typeInfo)
         where TProjector : IMultiProjector<TProjector>, new()
     {
+        ExternalValueProjectorRegistration.Reject(typeof(TProjector));
+        RegisterJsonProjector(typeInfo);
+    }
+
+    private void RegisterJsonProjector<TProjector>(JsonTypeInfo<TProjector> typeInfo)
+        where TProjector : IMultiProjector<TProjector>, new()
+    {
         string name = TProjector.MultiProjectorName;
 
+        _externalProjectors.Remove(name);
         _projectors[name] = new ProjectorRegistration(
             Project: (payload, ev, tags, domainTypes, safeWindowThreshold) =>
             {
@@ -72,6 +81,9 @@ public sealed class AotWithoutResultMultiProjectorTypes : ICoreMultiProjectorTyp
         DcbDomainTypes domainTypes,
         SortableUniqueId safeWindowThreshold)
     {
+        if (UsesExternalValues(multiProjectorName))
+            throw new NotSupportedException($"Projector '{multiProjectorName}' projects only with external values.");
+
         if (DebugBypassProject || _debugBypassProjectSwitch)
         {
             return payload;
@@ -142,8 +154,32 @@ public sealed class AotWithoutResultMultiProjectorTypes : ICoreMultiProjectorTyp
     }
 
     public bool RegisterProjectorWithCustomSerialization<T>()
-        where T : ICoreMultiProjectorWithCustomSerialization<T>, new() =>
+        where T : ICoreMultiProjectorWithCustomSerialization<T>, new()
+    {
+        ExternalValueProjectorRegistration.Reject(typeof(T));
         throw new NotSupportedException("Use RegisterProjector with JsonTypeInfo");
+    }
+
+    private readonly Dictionary<string,
+        Func<IMultiProjectionPayload, Event, List<ITag>, DcbDomainTypes, SortableUniqueId, IExternalValueAccessor, IMultiProjectionPayload>>
+        _externalProjectors = new();
+
+    public void RegisterProjectorWithExternalValues<TProjector>(JsonTypeInfo<TProjector> typeInfo)
+        where TProjector : IMultiProjectorWithExternalValues<TProjector>, new()
+    {
+        RegisterJsonProjector(typeInfo);
+        _externalProjectors[TProjector.MultiProjectorName] = (payload, ev, tags, domain, threshold, values) =>
+            TProjector.Project((TProjector)payload, ev, tags, domain, threshold, values);
+    }
+
+    public bool UsesExternalValues(string projectorName) => _externalProjectors.ContainsKey(projectorName);
+
+    public IMultiProjectionPayload ProjectWithExternalValues(
+        string projectorName, IMultiProjectionPayload payload, Event ev, List<ITag> tags,
+        DcbDomainTypes domainTypes, SortableUniqueId safeWindowThreshold, IExternalValueAccessor externalValues) =>
+        _externalProjectors.TryGetValue(projectorName, out var project)
+            ? project(payload, ev, tags, domainTypes, safeWindowThreshold, externalValues)
+            : throw new InvalidOperationException($"Projector '{projectorName}' does not use external values.");
 
     private ProjectorRegistration GetRegistration(string projectorName) =>
         _projectors.TryGetValue(projectorName, out ProjectorRegistration? reg)
