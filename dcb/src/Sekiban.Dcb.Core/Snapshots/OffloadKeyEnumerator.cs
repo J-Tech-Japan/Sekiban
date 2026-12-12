@@ -28,6 +28,16 @@ public static class OffloadKeyEnumerator
         JsonSerializerOptions? jsonOptions = null,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        await foreach (var reference in EnumerateObservedAsync(store, jsonOptions, null, ct).ConfigureAwait(false))
+            yield return reference;
+    }
+
+    internal static async IAsyncEnumerable<OffloadKeyReference> EnumerateObservedAsync(
+        IMultiProjectionStateStore store,
+        JsonSerializerOptions? jsonOptions,
+        Action<IReadOnlyList<ProjectorStateInfo>>? observe,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         var list = store.ListAllAsync(ct);
         IReadOnlyList<ProjectorStateInfo> entries;
@@ -42,6 +52,7 @@ public static class OffloadKeyEnumerator
             throw;
         }
         ct.ThrowIfCancellationRequested();
+        observe?.Invoke(entries);
         // Slot reads go through the sole checkpoint owner (SEK-G20); this read-only coordinator never mutates or adopts.
         var checkpoints = new CheckpointMutationCoordinator(store, static () => { });
         foreach (var entry in entries)

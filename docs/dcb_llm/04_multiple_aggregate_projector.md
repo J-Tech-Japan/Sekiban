@@ -139,18 +139,41 @@ A safe external GC must follow all of these rules:
 
 ### Maintenance-window snapshot blob pruning (#1253 item 3)
 
-Sekiban provides no snapshot blob delete API or coordination protocol. Use the storage provider's tools only after establishing **all** of these preconditions (container also means an S3 bucket here):
+`SnapshotPruner` in `Sekiban.Dcb.Snapshots` provides explicit listing, version retirement and blob pruning APIs. Use them only after establishing **all** of these preconditions (container also means an S3 bucket here):
 
 - Stop and drain every snapshot writer, reader and offline builder, such as `MultiProjectionStateBuilder`, that uses the container. Keep them stopped from the first reference scan through deletion and verification. The `OffloadKeyEnumerator` runs of this procedure are the only exception.
 - Enable provider soft delete or versioning, with adequate retention and a usable manual restore procedure, before pruning. Restoring a state-store backup taken before pruning brings back rows referencing deleted blobs: retain recoverable blob versions for as long as such a restore is possible.
 - Inventory every state store (database, environment and tenant deployment) and every `ServiceId` that has **ever** written to the container, whatever prefix was configured. One `OffloadKeyEnumerator` enumeration scans only the supplied store in its service scope; keys carry no ServiceId or tenant. Seekable writes from `df24f127` until the prefix fix were un-prefixed regardless of the configured prefix.
 - Establish a complete, consistent reference view. Take the first scan only after writers are stopped and drained and eventually consistent listings have converged. DynamoDB `ListAllAsync` uses `Scan` without `ConsistentRead`; a missed row produces no `Undecodable`. Repeated scans and blob age alone do not prove completeness. If convergence or inventory coverage cannot be established, **delete nothing**, including un-prefixed keys.
 
-1. For every store and ServiceId in the inventory, run `OffloadKeyEnumerator.EnumerateAsync` with that application's `JsonSerializerOptions` and take the union of referenced keys, including all versions and tombstoned rows. Any `Undecodable` or failed enumeration aborts pruning.
-2. List blobs with the provider's tools and positively identify snapshots: allow only keys ending in `.bin` under a **known projector name**, including row blobs under `{projector}/{version}`. Cover `{prefix}/{projector}/...` and earlier un-prefixed `{projector}/...` shapes for all inventoried prefixes. This allow list leaves cold-event objects and unrelated blobs alone. Segmented cold-event paths are `control/{serviceId}/manifest.json`, `control/{serviceId}/checkpoint.json`, `control/{leaseId}/lease.json` and `segments/{serviceId}/{from}_{to}{extension}`, relative to the cold storage root. With no prefix or scope these are the object keys; a prefix and/or format scope prepends that root. The separate database-object implementation uses `{prefix}/{databaseFile}` or `{databaseFile}` without a prefix. Do not treat these layouts as snapshot candidates.
-3. Candidates are the allowed snapshot listing minus the reference union, restricted to blobs last modified before a grace interval longer than the longest possible upload-to-commit operation. Upload precedes row commit; with writers stopped, the interval also covers orphans from failed commits. Last-modified measures blob age, **not** time since it became unreferenced.
-4. Immediately before deletion, enumerate the entire reference universe again, abort on any failure or `Undecodable`, and subtract the new union from the candidates. Delete only the remainder with provider tools. If the provider supports conditional deletion against the ETag observed at listing time, use it as an extra guard.
-5. After deletion, enumerate again and check **storage itself**: every referenced key must exist in the provider's storage listing. Abort verification on enumeration failure or `Undecodable`; manually restore any missing key using provider soft delete or versioning within its retention period, and verify again before resuming applications. A cached blob can hide its absence in storage, so an application running without errors is not this check.
+After a personal-data deletion:
+
+1. Call `SnapshotPruner.ListSnapshotsAsync(store, jsonOptions, ct)` for each store. Inspect `LastSortableUniqueId` and `EventsProcessed` for each current version and confirm its snapshot position is after the deletion event. `References` contains row/envelope keys and providers. An `Undecodable` entry includes details; inconsistent rows seen by only one of the two reads carry no keys. Resolve these observations before proceeding.
+2. Only after **every node running a retired version has stopped**, call `DeleteRetiredProjectorVersionsAsync(store, currentVersions, ct)`, where `currentVersions` maps projector names to their current version. Other projector names are untouched. Retirement removes the version's record/slot; restarting a retired node would recreate it. Its blobs become unreferenced.
+3. Call `DeleteUnreferencedBlobsAsync` with every store and ServiceId, inspect the candidates with `DryRun = true`, then run deletion and check the verification result:
+
+```csharp
+var result = await SnapshotPruner.DeleteUnreferencedBlobsAsync(new SnapshotBlobPruneRequest
+{
+    Stores = new[] { new SnapshotPruneStore(store, jsonOptions) }, // Include every inventoried store/ServiceId.
+    Accessor = maintenanceAccessor, // Azure/S3 accessor implementing IBlobStorageSnapshotMaintenance.
+    KnownProjectorNames = new[] { "MyProjector" },
+    GracePeriod = TimeSpan.FromDays(1), // Choose for the application's timing bounds.
+    WritersStopped = true,
+    DryRun = true
+}, ct);
+// Inspect result.Outcome, Reason, Candidates, DeletedKeys and MissingKeys.
+```
+
+Use a positive grace period longer than the longest possible upload-to-commit operation and **well above the expected clock skew between application and storage**. Last-modified measures blob age, not time since it became unreferenced.
+
+The pruner targets the Azure and S3 `.bin` key shapes: `{prefix}/{name}/{file}.bin` and `{prefix}/{name}/{version}/{file}.bin`, plus their unprefixed equivalents. The existing in-memory accessor's sanitized, extensionless keys are never candidates. `ListingPrefixes` defaults to the accessor's `KeyPrefix` and the unprefixed root; supply all historical prefixes when needed. Prefixes and known projector names match whole path segments. Any full-key directory segment exactly equal to `control` or `segments` excludes the key, regardless of listing prefixes. Projectors named `control` or `segments` are therefore never pruned. Non-`.bin` objects and unknown projectors are also excluded. Keys are evaluated once across overlapping listings.
+
+The API unions `OffloadKeyEnumerator` references over the complete inventory, including retired versions and tombstones. Any `Undecodable` or enumeration failure aborts before deletion. It subtracts references and young blobs, re-enumerates immediately before deleting, and protects any newly referenced key. Before any deletion it also aborts if a referenced key for this provider (or a null provider) is absent from a whole-container listing, detecting normalization mismatches. Azure deletes with the listing ETag as an If-Match condition. S3 intentionally ignores that condition for portability across bucket types and emulators; LocalStack integration tests assert that a stale supplied ETag still deletes. S3 uses HEAD before DELETE to determine whether the object existed. Stopped writers remain essential.
+
+Verification re-enumerates and uses a **fresh whole-container storage listing**, including references outside candidate prefixes, only for this accessor's provider or null-provider references. It never reads through the local cache. `DryRun` performs this verification too. On `VerificationFailed`, keep applications stopped, restore every missing key from provider soft delete or versioning within retention, and verify again before resuming. Inspect `Aborted` reasons as well; missing keys before deletion also require restoration.
+
+Deleting a key removes only this node's local cache file, best effort with a logged failure. Clear other nodes' cache directories as an operator. **Erasure of personal data completes only when provider soft-delete/version retention has expired (or the retained versions are purged) and other nodes' cache directories have been cleared.**
 
 **Why the stop-and-drain requirement matters.** A running writer can re-upload byte-identical content to a candidate key between the check and deletion; this race cannot occur while writers remain stopped. A running reader may hold a row pointing to a blob that a later write replaces, leaving it unreferenced in both scans but still needed by that reader.
 
@@ -158,7 +181,7 @@ Sekiban provides no snapshot blob delete API or coordination protocol. Use the s
 
 ### Local snapshot read cache
 
-Both Azure and S3 accessors retain downloaded blobs under `localCacheDirectory`, defaulting to `<temp>/sekiban-snapshot-cache`. `SnapshotLocalCachePath.Build` uses `<root>/<sha256(provider + namespace)>/<sha256(key)>.bin`; the namespace includes the container URI or bucket and the prefix. An existing cache file is returned without contacting storage; a missing cache file is downloaded again. The accessors clean up temporary download files (`.tmp`) only: nothing removes completed cache files. Disk use grows with the number of distinct blobs read, so operators should size or clear the directory. Cache hits do not establish that a referenced blob still exists in storage; pruning verification must use provider tools.
+Both Azure and S3 accessors retain downloaded blobs under `localCacheDirectory`, defaulting to `<temp>/sekiban-snapshot-cache`. `SnapshotLocalCachePath.Build` uses `<root>/<sha256(provider + namespace)>/<sha256(key)>.bin`; the namespace includes the container URI or bucket and the prefix. An existing cache file is returned without contacting storage; a missing cache file is downloaded again. The accessors clean up temporary download files (`.tmp`), and explicit maintenance deletion removes the matching completed cache file on this node. Disk use grows with the number of distinct blobs read, so operators should size or clear the directory. Cache hits do not establish that a referenced blob still exists in storage; pruning verification uses fresh provider listings.
 
 ### Streaming restore for offloaded snapshots
 

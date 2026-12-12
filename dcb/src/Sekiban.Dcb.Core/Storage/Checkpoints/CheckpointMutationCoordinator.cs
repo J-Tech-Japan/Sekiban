@@ -208,6 +208,16 @@ internal sealed class CheckpointMutationCoordinator
     }
 
     /// <summary>
+    ///     Offline maintenance used only by <see cref="Sekiban.Dcb.Snapshots.SnapshotPruner" /> to retire a projector
+    ///     version. Deletes the record outright on every store: a tombstone retains the payload and offload reference,
+    ///     preventing the retired version's blobs from being pruned. Must only be called after every node running that
+    ///     version has stopped; a restarted node would recreate the slot from absence.
+    /// </summary>
+    public Task<bool> DeleteRetiredVersionAsync(
+        string projectorName, string projectorVersion, CancellationToken cancellationToken = default) =>
+        _store.DeleteAsync(projectorName, projectorVersion, cancellationToken);
+
+    /// <summary>
     ///     The STATELESS one-shot persist for the CLI/offline build (<c>MultiProjectionStateBuilder</c>): it reads the
     ///     current slot fresh and persists through the CAS (tombstone -> rebuilt commit; active -> exact-token CAS; absent
     ///     -> expected-absence create) so it cannot re-contaminate a shared row outside the tombstone protocol. Non-capable
