@@ -147,7 +147,13 @@ public sealed class S3BlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor
                 BucketName = _bucketName, Prefix = keyPrefix, ContinuationToken = token
             }, cancellationToken).ConfigureAwait(false);
             foreach (var blob in response.S3Objects ?? [])
-                yield return new(blob.Key, new DateTimeOffset(DateTime.SpecifyKind(blob.LastModified!.Value, DateTimeKind.Utc)), blob.ETag);
+            {
+                var modified = blob.LastModified!.Value;
+                var utc = modified.Kind == DateTimeKind.Local
+                    ? modified.ToUniversalTime()
+                    : DateTime.SpecifyKind(modified, DateTimeKind.Utc);
+                yield return new(blob.Key, new DateTimeOffset(utc), blob.ETag);
+            }
             token = response.IsTruncated == true ? response.NextContinuationToken : null;
         } while (token is not null);
     }

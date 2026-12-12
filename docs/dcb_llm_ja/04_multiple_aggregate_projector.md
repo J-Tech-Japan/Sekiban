@@ -166,7 +166,7 @@ var result = await SnapshotPruner.DeleteUnreferencedBlobsAsync(new SnapshotBlobP
 
 猶予期間は正数で、最長の upload-to-commit 処理より長く、**アプリケーションとストレージ間で想定する時計ずれを十分に上回る期間**にしてください。最終更新時刻は Blob の年齢であり、未参照になってからの時間ではありません。
 
-対象は Azure/S3 の `.bin` キー形式 `{prefix}/{name}/{file}.bin`、`{prefix}/{name}/{version}/{file}.bin` とプレフィックスなしの同形式です。既存の in-memory accessor が作る、名前を sanitize した拡張子なしキーは候補になりません。`ListingPrefixes` の既定は accessor の `KeyPrefix` とルートです。必要に応じ過去の全プレフィックスを渡してください。プレフィックスと projector 名はパスのセグメント単位で一致させ、キーは重複評価しません。cold-event の `control/`・`segments/`、`.bin` 以外、未知の projector は対象外です。
+対象は Azure/S3 の `.bin` キー形式 `{prefix}/{name}/{file}.bin`、`{prefix}/{name}/{version}/{file}.bin` とプレフィックスなしの同形式です。既存の in-memory accessor が作る、名前を sanitize した拡張子なしキーは候補になりません。`ListingPrefixes` の既定は accessor の `KeyPrefix` とルートです。必要に応じ過去の全プレフィックスを渡してください。プレフィックスと projector 名はパスのセグメント単位で一致させ、キーは重複評価しません。ListingPrefixes に関係なく、完全なキーのディレクトリセグメントに `control` または `segments` と完全一致するものがあれば対象外です。そのため、`control` または `segments` という名前の projector は削除されません。`.bin` 以外、未知の projector も対象外です。
 
 全 inventory の `OffloadKeyEnumerator` 参照（全バージョン・tombstone を含む）の和集合を取り、`Undecodable` または列挙失敗で削除前に中止します。参照と若い Blob を除外し、削除直前に参照を再列挙して新しい参照も保護します。削除前にはコンテナ全体の一覧で、この provider または provider が null の参照キーの存在を確認し、キー正規化の不一致や欠落があれば中止します。Azure は一覧の ETag を If-Match 条件に使います。S3 は bucket 種別・emulator 間の互換性のため条件を意図的に無視します。LocalStack 統合テストで古い ETag を渡しても削除されることを確認します。S3 は DELETE 前の HEAD で存在を判定します。writer の停止が必須です。
 

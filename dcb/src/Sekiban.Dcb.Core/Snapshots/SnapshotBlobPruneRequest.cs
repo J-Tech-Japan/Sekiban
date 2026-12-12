@@ -11,6 +11,7 @@ public sealed class SnapshotBlobPruneRequest
 {
     public required IReadOnlyList<SnapshotPruneStore> Stores { get; init; }
     public required IBlobStorageSnapshotMaintenance Accessor { get; init; }
+    /// <summary>Known projector names. Projectors named control or segments are never pruned, regardless of listing prefixes.</summary>
     public required IReadOnlyCollection<string> KnownProjectorNames { get; init; }
     /// <summary>Null selects the accessor prefix and the unprefixed root. Prefixes end at path segment boundaries.</summary>
     public IReadOnlyList<string?>? ListingPrefixes { get; init; }

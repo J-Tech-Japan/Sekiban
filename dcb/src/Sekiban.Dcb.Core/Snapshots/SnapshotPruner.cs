@@ -46,17 +46,22 @@ public static class SnapshotPruner
         return deleted;
     }
 
+    /// <summary>
+    /// Deletes unreferenced snapshot blobs. Full keys containing a directory segment exactly equal to
+    /// control or segments are always excluded, so projectors with either name are never pruned.
+    /// </summary>
     public static async Task<SnapshotBlobPruneResult> DeleteUnreferencedBlobsAsync(
         SnapshotBlobPruneRequest request, CancellationToken cancellationToken = default)
     {
         if (!request.WritersStopped) throw new InvalidOperationException("Stop writers, readers and builders before pruning.");
         if (request.GracePeriod <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(request.GracePeriod));
+        if (request.Stores.Count == 0) throw new ArgumentException("Include at least one state store in the inventory.", nameof(request.Stores));
         var candidates = new List<SnapshotBlobListing>();
         var deleted = new List<string>();
         SnapshotBlobPruneResult Result(SnapshotBlobPruneOutcome outcome, string? reason = null,
             IReadOnlyList<string>? missing = null) => new(outcome, reason, candidates.ToArray(), deleted.ToArray(), missing ?? []);
         var verifying = false;
-        var deleting = false;
+        string? deletionFailure = null;
         try
         {
             var references = await ReferencesAsync(request.Stores, cancellationToken).ConfigureAwait(false);
@@ -74,6 +79,7 @@ public static class SnapshotPruner
             var referencedKeys = references.Select(r => r.OffloadKey!).ToHashSet(StringComparer.Ordinal);
             foreach (var blob in listed.Values)
             {
+                if (blob.Key.Split('/').SkipLast(1).Any(segment => segment is "control" or "segments")) continue;
                 // Prefer a nonempty prefix even when the key is also returned by a root listing.
                 var prefix = prefixes.Where(p => p.Length > 0 && blob.Key.StartsWith(p + "/", StringComparison.Ordinal))
                     .OrderByDescending(p => p.Length).FirstOrDefault();
@@ -90,29 +96,38 @@ public static class SnapshotPruner
             candidates.RemoveAll(b => referencedKeys.Contains(b.Key));
             if (!request.DryRun)
             {
-                deleting = true;
-                foreach (var blob in candidates)
-                    if (await request.Accessor.DeleteAsync(blob.Key, blob.ETag, cancellationToken).ConfigureAwait(false))
-                        deleted.Add(blob.Key);
+                try
+                {
+                    foreach (var blob in candidates)
+                        if (await request.Accessor.DeleteAsync(blob.Key, blob.ETag, cancellationToken).ConfigureAwait(false))
+                            deleted.Add(blob.Key);
+                }
+                catch (Exception ex)
+                {
+                    deletionFailure = $"Deletion failed: {ex.Message}";
+                }
             }
             verifying = true;
             var final = await ReferencesAsync(request.Stores, cancellationToken).ConfigureAwait(false);
             existing = await ExistingAsync(request.Accessor, cancellationToken).ConfigureAwait(false);
             missing = Missing(final, request.Accessor.ProviderName, existing);
-            if (missing.Length != 0) return Result(SnapshotBlobPruneOutcome.VerificationFailed, "Restore missing keys before resuming applications.", missing);
+            if (missing.Length != 0) return Result(SnapshotBlobPruneOutcome.VerificationFailed,
+                deletionFailure is null ? "Restore missing keys before resuming applications." :
+                    $"{deletionFailure} Restore missing keys before resuming applications.", missing);
+            if (deletionFailure is not null) return Result(SnapshotBlobPruneOutcome.VerificationFailed,
+                $"{deletionFailure} Verification completed: no referenced keys missing.");
             return Result(request.DryRun ? SnapshotBlobPruneOutcome.DryRun : SnapshotBlobPruneOutcome.Completed);
         }
         catch (Exception ex)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Once deletion starts, any failure requires inspection and restoration before applications resume.
-            return Result(verifying || deleting ? SnapshotBlobPruneOutcome.VerificationFailed : SnapshotBlobPruneOutcome.Aborted, ex.Message);
+            if (!verifying) cancellationToken.ThrowIfCancellationRequested();
+            return Result(verifying ? SnapshotBlobPruneOutcome.VerificationFailed : SnapshotBlobPruneOutcome.Aborted,
+                verifying ? $"{deletionFailure} Verification did not run: {ex.Message}".TrimStart() : ex.Message);
         }
     }
 
     private static bool Allowed(string relative, IReadOnlyCollection<string> names)
     {
-        if (relative.StartsWith("control/", StringComparison.Ordinal) || relative.StartsWith("segments/", StringComparison.Ordinal)) return false;
         foreach (var name in names)
         {
             if (string.IsNullOrEmpty(name) || name.Split('/').Any(string.IsNullOrEmpty) ||

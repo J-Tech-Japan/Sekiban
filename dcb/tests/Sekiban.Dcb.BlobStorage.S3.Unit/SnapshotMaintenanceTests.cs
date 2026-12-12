@@ -27,7 +27,7 @@ public sealed class SnapshotMaintenanceTests(LocalStackFixture fixture) : IAsync
         var key = await accessor.WriteAsync(new MemoryStream([1]), "p/1");
         var legacy = await Accessor(null).WriteAsync(new MemoryStream([2]), "p");
         var filtered = await List(accessor, "snap/"); Assert.Equal(key, Assert.Single(filtered).Key);
-        Assert.NotEmpty(filtered[0].ETag); Assert.True(filtered[0].LastModifiedUtc <= DateTimeOffset.UtcNow);
+        Assert.NotEmpty(filtered[0].ETag); Assert.NotEqual(default, filtered[0].LastModifiedUtc);
         var all = await List(accessor, null); Assert.Equal(2, all.Count); Assert.Contains(all, b => b.Key == legacy);
     }
 
@@ -63,6 +63,10 @@ public sealed class SnapshotMaintenanceTests(LocalStackFixture fixture) : IAsync
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new SerializableMultiProjectionStateEnvelope(true, null,
             new SerializableMultiProjectionStateOffloaded(current, accessor.ProviderName, "T", "p", "2", "s", Guid.Empty, 1, true, true, 1)));
         await store.UpsertFromStreamAsync(new("p", "2", "T", "s", 1, false, null, null, bytes.Length, bytes.Length, "w", DateTime.UtcNow, DateTime.UtcNow, "t", null), new MemoryStream(bytes), int.MaxValue);
+        // Wait past the emulator's timestamps so host/emulator clock skew cannot keep orphans young.
+        var latestModified = (await List(accessor, null)).Max(blob => blob.LastModifiedUtc);
+        var wait = latestModified.AddSeconds(1) - DateTimeOffset.UtcNow;
+        if (wait > TimeSpan.Zero) await Task.Delay(wait);
         var result = await SnapshotPruner.DeleteUnreferencedBlobsAsync(new()
         { Stores = [new(store)], Accessor = accessor, KnownProjectorNames = ["p"], GracePeriod = TimeSpan.FromTicks(1), WritersStopped = true });
         Assert.Equal(SnapshotBlobPruneOutcome.Completed, result.Outcome);

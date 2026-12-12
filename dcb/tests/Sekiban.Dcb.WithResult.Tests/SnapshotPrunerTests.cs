@@ -82,6 +82,55 @@ public class SnapshotPrunerTests
         Assert.Equal(result.DeletedKeys.Count, blob.Deletes.Distinct().Count());
     }
 
+    [Theory]
+    [InlineData("segments", "segments/p/0001_0002.bin")]
+    [InlineData("control", "control/p/0001_0002.bin")]
+    [InlineData("archive/control", "archive/control/p/0001_0002.bin")]
+    [InlineData("archive/segments", "archive/segments/p/0001_0002.bin")]
+    public async Task Reserved_directories_in_full_key_are_never_candidates(string prefix, string key)
+    {
+        var blob = new Blob(); blob.Add(key); blob.Add("p/safe.bin");
+        var result = await SnapshotPruner.DeleteUnreferencedBlobsAsync(new()
+        { Accessor = blob, Stores = [new(new Store())], KnownProjectorNames = ["p", "control", "segments"],
+            ListingPrefixes = [prefix, null], GracePeriod = TimeSpan.FromHours(1), WritersStopped = true });
+        Assert.Equal(SnapshotBlobPruneOutcome.Completed, result.Outcome);
+        Assert.Equal("p/safe.bin", Assert.Single(result.Candidates).Key);
+        Assert.Equal("p/safe.bin", Assert.Single(result.DeletedKeys));
+        Assert.Contains(key, blob.Objects.Keys);
+    }
+
+    [Fact]
+    public async Task Empty_store_inventory_is_rejected()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => SnapshotPruner.DeleteUnreferencedBlobsAsync(new()
+        { Accessor = new Blob(), Stores = [], KnownProjectorNames = ["p"],
+            GracePeriod = TimeSpan.FromHours(1), WritersStopped = true }));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Delete_failure_preserves_deleted_keys_and_still_verifies(bool missing, bool verificationFails)
+    {
+        var blob = new Blob { FailDeleteAt = 2 };
+        blob.Add("p/first.bin"); blob.Add("p/second.bin"); blob.Add("outside/current.bin");
+        var store = new Store(); await Save(store, "outside/current.bin");
+        var wrapper = new ChangingStore(store)
+        {
+            FailAt = verificationFails ? 3 : 0,
+            BeforeList = n => { if (n == 3 && missing) blob.Objects.Remove("outside/current.bin"); return Task.CompletedTask; }
+        };
+        var result = await SnapshotPruner.DeleteUnreferencedBlobsAsync(Request(blob, wrapper));
+        Assert.Equal(SnapshotBlobPruneOutcome.VerificationFailed, result.Outcome);
+        Assert.Equal("p/first.bin", Assert.Single(result.DeletedKeys));
+        Assert.Contains("p/second.bin", blob.Objects.Keys);
+        Assert.Contains("Deletion failed: Delete failed", result.Reason);
+        if (verificationFails) Assert.Contains("Verification did not run: Enumeration failed", result.Reason);
+        else if (missing) Assert.Equal("outside/current.bin", Assert.Single(result.MissingKeys));
+        else Assert.Contains("Verification completed: no referenced keys missing", result.Reason);
+    }
+
     [Fact]
     public async Task Reference_added_before_second_scan_saves_candidate()
     {
@@ -216,6 +265,7 @@ public class SnapshotPrunerTests
         public string? KeyPrefix => "snap";
         public Dictionary<string, SnapshotBlobListing> Objects { get; } = new(StringComparer.Ordinal);
         public List<string> Deletes { get; } = [];
+        public int FailDeleteAt { get; init; }
         public void Add(string key, DateTimeOffset? time = null) => Objects[key] = new(key, time ?? DateTimeOffset.UtcNow.AddDays(-2), Guid.NewGuid().ToString());
         public async Task<string> WriteAsync(Stream data, string projectorName, CancellationToken cancellationToken = default)
         { var hash = Convert.ToHexString(await SHA256.HashDataAsync(data, cancellationToken)).ToLowerInvariant(); var key = $"{KeyPrefix}/{projectorName}/{hash}.bin"; Add(key); return key; }
@@ -223,7 +273,7 @@ public class SnapshotPrunerTests
         public async IAsyncEnumerable<SnapshotBlobListing> ListAsync(string? keyPrefix, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         { await Task.CompletedTask; foreach (var entry in Objects.Values.ToArray()) { cancellationToken.ThrowIfCancellationRequested(); if (keyPrefix is null || entry.Key.StartsWith(keyPrefix, StringComparison.Ordinal)) yield return entry; } }
         public Task<bool> DeleteAsync(string key, string? ifMatchETag, CancellationToken cancellationToken = default)
-        { Assert.Equal(Objects[key].ETag, ifMatchETag); Deletes.Add(key); return Task.FromResult(Objects.Remove(key)); }
+        { if (Deletes.Count + 1 == FailDeleteAt) throw new IOException("Delete failed"); Assert.Equal(Objects[key].ETag, ifMatchETag); Deletes.Add(key); return Task.FromResult(Objects.Remove(key)); }
     }
 
     private sealed class ChangingStore(Store inner) : IMultiProjectionStateStore
