@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
@@ -11,7 +12,7 @@ namespace Sekiban.Dcb.MultiProjections;
 ///     to work with the ISafeAndUnsafeStateAccessor interface by managing safe and unsafe states internally.
 /// </summary>
 public class DualStateProjectionWrapper<T>
-    : ISafeAndUnsafeStateAccessor<T>, IMultiProjectionPayload, IDualStateAccessor, IDualStateRebuildSignals
+    : ISafeAndUnsafeStateAccessor<T>, IMultiProjectionPayload, IDualStateAccessor, IDualStateRebuildSignals, IExternalValueEventProcessor
     where T : IMultiProjectionPayload
 {
     // Keep track of safe events until the next persisted safe snapshot boundary. The key is the complete stable
@@ -23,6 +24,33 @@ public class DualStateProjectionWrapper<T>
 
     // Buffer for events within SafeWindow (using Dictionary to handle duplicates)
     private readonly Dictionary<Guid, Event> _bufferedEvents = new();
+
+    private readonly bool _usesExternalValues;
+    private readonly Dictionary<Guid, ResolvedEventValues>? _eventValues;
+    internal int RetainedExternalValueEventCount => _eventValues?.Count ?? 0;
+
+    void IExternalValueEventProcessor.ProcessEventWithValues(Event ev, SortableUniqueId threshold,
+        DcbDomainTypes domain, IReadOnlyDictionary<ExternalValueRef, ExternalValue> values)
+    {
+        if (!_processedEventIds.Contains(ev.Id))
+            _eventValues!.Add(ev.Id, new ResolvedEventValues(values));
+        ProcessEvent(ev, threshold, domain);
+        // Release only after the entire synchronous fold/reconcile succeeded, never during rollback.
+        ReleaseIncrementalValues();
+    }
+
+    private void ReleaseIncrementalValues()
+    {
+        if (!_useIncrementalSafePromotion || _rebuildRequired || _eventValues is null) return;
+        foreach (var id in _eventValues.Keys.Where(id => !_bufferedEvents.ContainsKey(id)).ToArray())
+            _eventValues.Remove(id);
+    }
+
+    private IMultiProjectionPayload Project(string name, IMultiProjectionPayload payload, Event ev,
+        List<ITag> tags, DcbDomainTypes domain, SortableUniqueId threshold) => _usesExternalValues
+        ? ((IExternalValueMultiProjectorTypes)_types).ProjectWithExternalValues(
+            name, payload, ev, tags, domain, threshold, _eventValues![ev.Id])
+        : _types.Project(name, payload, ev, tags, domain, threshold);
 
     private readonly string _projectorName;
     private readonly ICoreMultiProjectorTypes _types;
@@ -151,6 +179,8 @@ public class DualStateProjectionWrapper<T>
         _safeProjector = initialProjector;
         _projectorName = projectorName;
         _types = types;
+        _usesExternalValues = types is IExternalValueMultiProjectorTypes external && external.UsesExternalValues(projectorName);
+        _eventValues = _usesExternalValues ? new() : null;
         _isolatesProjectionInput = typeof(IMutatesProjectionInput).IsAssignableFrom(typeof(T))
             || initialProjector is IMutatesProjectionInput;
         if (_isolatesProjectionInput && domainTypes is null)
@@ -203,6 +233,8 @@ public class DualStateProjectionWrapper<T>
         _safeProjector = safeProjector;
         _projectorName = projectorName;
         _types = types;
+        _usesExternalValues = types is IExternalValueMultiProjectorTypes external && external.UsesExternalValues(projectorName);
+        _eventValues = _usesExternalValues ? new() : null;
         _isolatesProjectionInput = typeof(IMutatesProjectionInput).IsAssignableFrom(typeof(T))
             || safeProjector is IMutatesProjectionInput
             || unsafeProjector is IMutatesProjectionInput;
@@ -244,6 +276,7 @@ public class DualStateProjectionWrapper<T>
     {
         RememberConsumptionContext(safeWindowThreshold, domainTypes);
         ProcessBufferedEvents(safeWindowThreshold, domainTypes);
+        ReleaseIncrementalValues();
         return new SafeProjection<T>(_safeProjector, _safeLastSortableUniqueId, _safeVersion);
     }
 
@@ -401,6 +434,7 @@ public class DualStateProjectionWrapper<T>
     {
         RememberConsumptionContext(safeWindowThreshold, domainTypes);
         ProcessBufferedEvents(safeWindowThreshold, domainTypes);
+        ReleaseIncrementalValues();
     }
 
     void IDualStateAccessor.CompactSafeHistory()
@@ -416,6 +450,7 @@ public class DualStateProjectionWrapper<T>
         _allSafeEvents.Clear();
         RebuildProcessedEventIdsFromBufferedEvents();
         _useIncrementalSafePromotion = true;
+        ReleaseIncrementalValues();
     }
 
     private void ProcessBufferedEvents(SortableUniqueId safeWindowThreshold, DcbDomainTypes domainTypes,
@@ -635,7 +670,7 @@ public class DualStateProjectionWrapper<T>
 
     private void ProjectSafeInOrder(Event evt, DcbDomainTypes domainTypes)
     {
-        var safeProjected = _types.Project(
+        var safeProjected = Project(
             _projectorName,
             _safeProjector,
             evt,
@@ -652,7 +687,7 @@ public class DualStateProjectionWrapper<T>
     private void ProjectUnsafeInOrder(Event evt, SortableUniqueId safeWindowThreshold, DcbDomainTypes domainTypes)
     {
         VerifySafeStateUnchanged(domainTypes, "before unsafe fold");
-        var served = _types.Project(
+        var served = Project(
             _projectorName,
             _unsafeProjector,
             evt,
@@ -771,7 +806,7 @@ public class DualStateProjectionWrapper<T>
                 IMultiProjectionPayload projected;
                 try
                 {
-                    projected = _types.Project(
+                    projected = Project(
                         _projectorName,
                         served,
                         ev,
@@ -877,7 +912,7 @@ public class DualStateProjectionWrapper<T>
             IMultiProjectionPayload projected;
             try
             {
-                projected = _types.Project(
+                projected = Project(
                     _projectorName,
                     newSafeProjector,
                     ev,

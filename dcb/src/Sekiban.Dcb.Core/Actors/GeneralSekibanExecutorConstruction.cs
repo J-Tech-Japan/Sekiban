@@ -70,6 +70,22 @@ internal sealed record InMemoryExecutorConstruction(
             store, accessor, domain, fence, gate, new InMemoryMultiProjectionEventPublisher(accessor),
             user, serviceId, generator, seed));
     }
+    internal static InMemoryExecutorConstruction WithExternalValues(
+        Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry registry,
+        DcbDomainTypes domain, IEventStore store, TagConsistencyFenceOptions fence,
+        ExecutorSizeGateOptions? gate, IExecutedUserProvider? user, IServiceIdProvider? serviceId,
+        ISortableUniqueIdGenerator? generator = null, SortableUniqueIdSeedCoordinator? seed = null)
+    {
+        ArgumentNullException.ThrowIfNull(domain);
+        ArgumentNullException.ThrowIfNull(store);
+        var accessor = new InMemoryObjectAccessor(registry, store, domain);
+        return new(domain, store, accessor, GeneralSekibanExecutorConstruction.WithFence(
+            store, accessor, domain, fence, gate, new InMemoryMultiProjectionEventPublisher(accessor), user,
+            serviceId ?? new DefaultServiceIdProvider(),
+            generator ?? ProcessSharedSortableUniqueIdServices.Generator,
+            seed ?? ProcessSharedSortableUniqueIdServices.SeedCoordinator));
+    }
+
 }
 
 #pragma warning restore CS0618

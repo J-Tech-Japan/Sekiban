@@ -26,33 +26,59 @@ public class InMemoryMultiProjectionEventPublisher : IEventPublisher
         IReadOnlyCollection<(Event Event, IReadOnlyCollection<ITag> Tags)> events,
         CancellationToken cancellationToken = default)
     {
+        if (_objectAccessor.HasExternalValueRegistry)
+            return PublishWithExternalValuesAsync(events, cancellationToken);
+        if (events == null || events.Count == 0) return Task.CompletedTask;
+        var actors = _objectAccessor.GetMultiProjectionActorsSnapshot();
+        if (actors.Count == 0) return Task.CompletedTask;
+        var batch = events.Select(tuple => tuple.Event).ToList();
+        foreach (var actor in actors)
+        {
+            try { actor.AddEventsAsync(batch, true, EventSource.Stream).GetAwaiter().GetResult(); }
+            catch { /* Historical best-effort behavior for ordinary projectors. */ }
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task PublishWithExternalValuesAsync(
+        IReadOnlyCollection<(Event Event, IReadOnlyCollection<ITag> Tags)> events,
+        CancellationToken cancellationToken = default)
+    {
         if (events == null || events.Count == 0)
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        var actors = _objectAccessor.GetMultiProjectionActorsSnapshot();
+        var eventBatch = events.Select(tuple => tuple.Event).ToList();
+        var actors = _objectAccessor.SnapshotAndQueue(eventBatch);
         if (actors.Count == 0)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         // Process synchronously to keep tests deterministic and avoid fire-and-forget failures.
-        var eventBatch = events.Select(tuple => tuple.Event).ToList();
-        foreach (var actor in actors)
+        foreach (var pair in actors)
         {
+            var actor = pair.Value;
             try
             {
+                if (actor.UsesExternalValues)
+                {
+                    await actor.AddEventsAsync(eventBatch, finishedCatchUp: true, EventSource.Stream).ConfigureAwait(false);
+                    if (actor.RebuildRequired) _objectAccessor.RemoveActor(pair.Key, actor);
+                    continue;
+                }
                 actor.AddEventsAsync(eventBatch, finishedCatchUp: true, EventSource.Stream)
                     .GetAwaiter()
                     .GetResult();
             }
             catch
             {
-                // In-memory publisher is best-effort; swallow exceptions to match fire-and-forget behavior.
+                if (actor.UsesExternalValues) _objectAccessor.RemoveActor(pair.Key, actor);
+                // Ordinary projectors retain their historical best-effort behavior.
             }
         }
 
-        return Task.CompletedTask;
+        return;
     }
 }

@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using System.Text;
 using System.Text.Json;
 using Sekiban.Dcb.Actors;
@@ -18,6 +19,12 @@ namespace Sekiban.Dcb.MultiProjections;
 /// </summary>
 public class MultiProjectionStateBuilder
 {
+    private readonly IExternalValueProviderRegistry? _registry;
+    public MultiProjectionStateBuilder(IExternalValueProviderRegistry registry, DcbDomainTypes domainTypes,
+        IEventStore eventStore, IMultiProjectionStateStore stateStore, IBlobStorageSnapshotAccessor? blobAccessor = null,
+        ILogger<MultiProjectionStateBuilder>? logger = null)
+        : this(domainTypes, eventStore, stateStore, blobAccessor, logger) => _registry = registry;
+
     private readonly DcbDomainTypes _domainTypes;
     private readonly IEventStore _eventStore;
     private readonly IMultiProjectionStateStore _stateStore;
@@ -122,7 +129,7 @@ public class MultiProjectionStateBuilder
             var actor = new GeneralMultiProjectionActor(
                 _domainTypes,
                 projectorName,
-                new GeneralMultiProjectionActorOptions { SafeWindowMs = options.SafeWindowMs },
+                new GeneralMultiProjectionActorOptions { SafeWindowMs = options.SafeWindowMs, ExternalValueProviders = _registry },
                 _logger);
 
             // Restore from existing state if available
@@ -385,6 +392,11 @@ public class MultiProjectionStateBuilder
             }
 
             await actor.AddSerializableEventsAsync(safeEvents, finishedCatchUp: false);
+            if (actor.UsesExternalValues)
+            {
+                actor.MaintainExternalValues();
+                if (actor.RebuildRequired) throw new InvalidOperationException("Projection rebuild required during build.");
+            }
             processed += safeEvents.Count;
 
             _logger.LogDebug(

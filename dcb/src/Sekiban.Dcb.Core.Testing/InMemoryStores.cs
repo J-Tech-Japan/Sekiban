@@ -51,6 +51,9 @@ public class InMemoryMultiProjectionStateStore : Sekiban.Dcb.InMemory.InMemoryMu
 /// </summary>
 public class InMemoryObjectAccessor : Sekiban.Dcb.InMemory.InMemoryObjectAccessor
 {
+    public InMemoryObjectAccessor(Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry registry,
+        IEventStore eventStore, DcbDomainTypes domainTypes) : base(registry, eventStore, domainTypes) { }
+
     /// <summary>Creates the accessor over a store and a domain.</summary>
     public InMemoryObjectAccessor(IEventStore eventStore, DcbDomainTypes domainTypes) : base(eventStore, domainTypes)
     {

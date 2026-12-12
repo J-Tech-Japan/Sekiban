@@ -48,6 +48,8 @@ public class NativeProjectionActorHost : IProjectionActorHost, IRebuildSignaling
         GeneralMultiProjectionActorOptions? options,
         ILogger? logger)
     {
+        if (domainTypes.MultiProjectorTypes is Sekiban.Dcb.Domains.IExternalValueMultiProjectorTypes external && external.UsesExternalValues(projectorName))
+            throw new NotSupportedException($"Projector '{projectorName}': the Orleans runtime for external values is not available in this version.");
         _domainTypes = domainTypes;
         _projectorName = projectorName;
         var resolvedLogger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;

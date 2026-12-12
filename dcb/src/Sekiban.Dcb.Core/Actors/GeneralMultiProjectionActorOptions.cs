@@ -6,6 +6,14 @@ namespace Sekiban.Dcb.Actors;
 public class GeneralMultiProjectionActorOptions
 {
     /// <summary>
+    /// Providers for value-using projectors. Retained values are released only by promotion and compaction;
+    /// custom hosts must compact their actors. Providers should enforce their own timeouts: a hung provider
+    /// stalls in-memory commands. Strict-wait queries holding an evicted actor wait until their timeout,
+    /// since that instance no longer receives publications.
+    /// </summary>
+    public Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry? ExternalValueProviders { get; set; }
+
+    /// <summary>
     ///     Bounds the first-query gate wait after admission on a generic activation, in milliseconds.
     ///     Zero or negative preserves blocking catch-up. Does not bound activation or request queuing.
     /// </summary>

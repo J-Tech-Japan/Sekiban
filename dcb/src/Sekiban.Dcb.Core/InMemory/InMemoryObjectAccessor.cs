@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Capabilities;
 using Sekiban.Dcb.Domains;
@@ -13,7 +14,7 @@ namespace Sekiban.Dcb.InMemory;
 /// </summary>
 [Obsolete(
     "Moved to Sekiban.Dcb.Core.Testing (namespace Sekiban.Dcb.Testing). This type is volatile/in-process and is for tests only; it lives in a production package for historical reasons, which is how it reached production once. Behaviour is unchanged and it will not be removed before the next major version.")]
-public class InMemoryObjectAccessor : IActorObjectAccessor, IServiceProvider, IExecutorRuntimeDescriptorProvider
+public class InMemoryObjectAccessor : IActorObjectAccessor, IServiceProvider, IExecutorRuntimeDescriptorProvider, IDisposable, IAsyncDisposable
 {
     /// <summary>
     ///     Actors are objects in a dictionary in this process. No cluster, no placement, no coordination with anything
@@ -26,6 +27,181 @@ public class InMemoryObjectAccessor : IActorObjectAccessor, IServiceProvider, IE
     private readonly object _creationLock = new();
     private readonly DcbDomainTypes _domainTypes;
     private readonly IEventStore _eventStore;
+    private readonly Dictionary<string, Creation> _creating = new(StringComparer.Ordinal);
+    private readonly IExternalValueProviderRegistry? _registry;
+    private Timer? _maintenance;
+    private bool _disposed;
+    /// <summary>Interval for idle external-value promotion and compaction; set before creating an actor.</summary>
+    public TimeSpan MaintenanceInterval { get; set; } = TimeSpan.FromMinutes(1);
+    /// <summary>Options used by external-value actors; configure before requesting actors.</summary>
+    public GeneralMultiProjectionActorOptions ExternalValueActorOptions { get; } = new();
+
+    public InMemoryObjectAccessor(IExternalValueProviderRegistry registry, IEventStore eventStore, DcbDomainTypes domainTypes)
+        : this(eventStore, domainTypes)
+    {
+        _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        ExternalValueActorOptions.ExternalValueProviders = registry;
+    }
+
+    internal bool HasExternalValueRegistry => _registry is not null;
+
+    private bool IsExternalActor<T>(string id) =>
+        (typeof(T) == typeof(GeneralMultiProjectionActor) || typeof(GeneralMultiProjectionActor).IsAssignableFrom(typeof(T))) &&
+        _domainTypes.MultiProjectorTypes is IExternalValueMultiProjectorTypes types && types.UsesExternalValues(id);
+
+    private sealed class Creation
+    {
+        internal readonly TaskCompletionSource<GeneralMultiProjectionActor> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly Queue<IReadOnlyList<Event>> Queue = new();
+    }
+
+    private async Task<T> GetExternalActorAsync<T>(string id) where T : class
+    {
+        while (true)
+        {
+            GeneralMultiProjectionActor? cached = null;
+            Creation? entry = null;
+            var start = false;
+            lock (_creationLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_actors.TryGetValue(id, out var value)) cached = (GeneralMultiProjectionActor)value;
+                else if (!_creating.TryGetValue(id, out entry))
+                {
+                    entry = new Creation();
+                    _creating.Add(id, entry);
+                    start = true;
+                }
+            }
+            if (cached is not null)
+            {
+                if (cached.RebuildRequired || cached.ExternalValueReloadRequired || cached.IsFaulted)
+                {
+                    RemoveActor(id, cached);
+                    continue;
+                }
+                return (T)(object)cached;
+            }
+            if (start) _ = CompleteCreationAsync(id, entry!);
+            return (T)(object)await entry!.Completion.Task.ConfigureAwait(false);
+        }
+    }
+
+    private async Task CompleteCreationAsync(string id, Creation entry)
+    {
+        try
+        {
+            ExternalValueActorOptions.ExternalValueProviders = _registry;
+            var actor = new GeneralMultiProjectionActor(_domainTypes, id, ExternalValueActorOptions);
+            lock (_creationLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                StartMaintenance();
+            }
+            var events = (await _eventStore.ReadAllSerializableEventsAsync().ConfigureAwait(false)).ToList();
+            if (events.Count > 0) await actor.AddSerializableEventsAsync(events, true).ConfigureAwait(false);
+            if (actor.RebuildRequired) throw new InvalidOperationException("Projection rebuild required during catch-up.");
+            while (true)
+            {
+                IReadOnlyList<Event>? batch;
+                lock (_creationLock)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    // Empty-check and publication are atomic with the publisher's snapshot/enqueue operation.
+                    if (entry.Queue.Count == 0)
+                    {
+                        _actors[id] = actor;
+                        _creating.Remove(id);
+                        entry.Completion.SetResult(actor);
+                        return;
+                    }
+                    batch = entry.Queue.Dequeue();
+                }
+                await actor.AddEventsAsync(batch, true, EventSource.Stream).ConfigureAwait(false);
+                if (actor.RebuildRequired) throw new InvalidOperationException("Projection rebuild required during catch-up.");
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_creationLock)
+            {
+                if (_creating.TryGetValue(id, out var current) && ReferenceEquals(current, entry)) _creating.Remove(id);
+            }
+            entry.Completion.TrySetException(ex);
+        }
+    }
+
+    internal IReadOnlyList<KeyValuePair<string, GeneralMultiProjectionActor>> SnapshotAndQueue(IReadOnlyList<Event> batch)
+    {
+        lock (_creationLock)
+        {
+            foreach (var entry in _creating.Values) entry.Queue.Enqueue(batch);
+            return GetKeyedMultiProjectionActorsSnapshot();
+        }
+    }
+
+    internal IReadOnlyList<KeyValuePair<string, GeneralMultiProjectionActor>> GetKeyedMultiProjectionActorsSnapshot() =>
+        _actors.Where(pair => pair.Value is GeneralMultiProjectionActor)
+            .Select(pair => new KeyValuePair<string, GeneralMultiProjectionActor>(pair.Key, (GeneralMultiProjectionActor)pair.Value)).ToList();
+
+    internal bool RemoveActor(string key, GeneralMultiProjectionActor actor) =>
+        ((ICollection<KeyValuePair<string, object>>)_actors).Remove(new(key, actor));
+
+    private sealed class MaintenanceState(InMemoryObjectAccessor owner)
+    {
+        internal readonly WeakReference<InMemoryObjectAccessor> Owner = new(owner);
+        internal Timer? Timer;
+        internal int Running;
+    }
+
+    // Called only under _creationLock. The timer state keeps no strong reference to this accessor.
+    private void StartMaintenance()
+    {
+        if (_maintenance is not null) return;
+        var state = new MaintenanceState(this);
+        var timer = new Timer(static value =>
+        {
+            var state = (MaintenanceState)value!;
+            if (!state.Owner.TryGetTarget(out var owner)) { state.Timer?.Dispose(); return; }
+            if (Interlocked.Exchange(ref state.Running, 1) != 0) return;
+            try { owner.MaintainActors(); }
+            finally { Volatile.Write(ref state.Running, 0); }
+        }, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        state.Timer = timer;
+        _maintenance = timer;
+        timer.Change(MaintenanceInterval, MaintenanceInterval);
+    }
+
+    private void MaintainActors()
+    {
+        foreach (var pair in GetKeyedMultiProjectionActorsSnapshot())
+        {
+            if (!pair.Value.UsesExternalValues) continue;
+            try
+            {
+                pair.Value.MaintainExternalValues();
+                if (pair.Value.RebuildRequired) RemoveActor(pair.Key, pair.Value);
+            }
+            catch { RemoveActor(pair.Key, pair.Value); }
+        }
+    }
+
+    public void Dispose()
+    {
+        Timer? timer;
+        lock (_creationLock) { _disposed = true; timer = _maintenance; }
+        // Drain callbacks outside the creation lock so no maintenance can run after Dispose returns.
+        if (timer is not null) timer.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        GC.SuppressFinalize(this);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Timer? timer;
+        lock (_creationLock) { _disposed = true; timer = _maintenance; }
+        if (timer is not null) await timer.DisposeAsync().ConfigureAwait(false);
+        GC.SuppressFinalize(this);
+    }
 
     /// <summary>
     ///     Gets the count of currently cached actors
@@ -81,6 +257,7 @@ public class InMemoryObjectAccessor : IActorObjectAccessor, IServiceProvider, IE
             return Task.FromException<T>(new ArgumentException("Actor ID cannot be null or empty", nameof(actorId)));
         }
 
+        if (IsExternalActor<T>(actorId)) return GetExternalActorAsync<T>(actorId);
         try
         {
             // Check if actor already exists
