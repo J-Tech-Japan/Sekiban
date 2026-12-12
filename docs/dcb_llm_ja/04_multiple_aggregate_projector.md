@@ -138,18 +138,41 @@ await foreach (var reference in OffloadKeyEnumerator.EnumerateAsync(
 
 ### メンテナンスウィンドウでのスナップショット Blob 削除 (#1253 item 3)
 
-Sekiban はスナップショット Blob の削除 API や協調プロトコルを提供しません。以下の前提条件を**すべて**満たしてから、ストレージプロバイダーのツールを使用してください（ここでのコンテナには S3 bucket も含みます）。
+`Sekiban.Dcb.Snapshots` の `SnapshotPruner` は一覧取得、旧バージョンの廃止、Blob 削除の API を提供します。以下の前提条件を**すべて**満たしてから使用してください（ここでのコンテナには S3 bucket も含みます）。
 
 - コンテナを使うすべてのスナップショット writer、reader、`MultiProjectionStateBuilder` などの offline builder を停止し、進行中の処理を完了させてください。最初の参照走査から削除・検証の完了まで停止を維持します。この手順で実行する `OffloadKeyEnumerator` だけが例外です。
 - 削除前に、十分な保持期間と実行可能な手動復元手順を備えたプロバイダーの soft delete または versioning を有効にしてください。削除前の state store backup を復元すると、削除済み Blob を参照する行が戻ります。そのような復元が可能な間は、復元可能な Blob version を保持してください。
 - 設定されたプレフィックスに関係なく、コンテナに**過去一度でも**書き込んだすべての state store（database、environment、tenant deployment）とすべての `ServiceId` を把握してください。`OffloadKeyEnumerator` の一度の列挙は、渡された一つのストアをその service scope で走査するだけです。キーには ServiceId や tenant が含まれません。`df24f127` からプレフィックス修正までの seekable write は、設定されたプレフィックスに関係なくプレフィックスなしでした。
 - 完全で整合性のある参照ビューを確立してください。最初の走査は writer を停止・drain し、結果整合性の一覧が収束した後に行います。DynamoDB の `ListAllAsync` は `ConsistentRead` なしの `Scan` を使い、見落とした行は `Undecodable` を生成しません。繰り返しの走査と Blob の年齢だけでは完全性を証明できません。収束や inventory の網羅性を確立できない場合、プレフィックスなしのキーも含めて**何も削除しないでください**。
 
-1. inventory 内のすべてのストアと ServiceId について、そのアプリケーションの `JsonSerializerOptions` で `OffloadKeyEnumerator.EnumerateAsync` を実行し、全バージョン・tombstone 行を含む参照キーの和集合を取ります。`Undecodable` または列挙の失敗が一つでもあれば削除を中止します。
-2. プロバイダーのツールで Blob を一覧取得し、スナップショットを積極的に識別します。**既知の projector 名**の配下で `.bin` に終わるキーだけを許可し、行 Blob の `{projector}/{version}` 配下も含めます。把握したすべてのプレフィックスについて、`{prefix}/{projector}/...` と以前のプレフィックスなしの `{projector}/...` の両方を対象にします。この許可リストは cold-event オブジェクトと無関係な Blob を削除対象にしません。segmented cold-event のパスは cold storage root からの相対パスで、`control/{serviceId}/manifest.json`、`control/{serviceId}/checkpoint.json`、`control/{leaseId}/lease.json`、`segments/{serviceId}/{from}_{to}{extension}` です。プレフィックスも scope もなければこれがオブジェクトキーです。プレフィックスや format scope があればそのルートが先頭に付きます。別の database-object 実装は `{prefix}/{databaseFile}`、プレフィックスなしなら `{databaseFile}` を使います。これらの配置をスナップショット候補として扱わないでください。
-3. 候補は、許可したスナップショット一覧から参照キーの和集合を引き、最長の upload-to-commit 処理より長い猶予期間の開始前に最終更新された Blob に限定します。アップロードは行のコミットに先行し、writer 停止中は、失敗したコミットが残した孤立 Blob もこの期間で候補に含まれます。最終更新時刻は Blob の年齢であり、**参照されなくなってからの時間ではありません**。
-4. 削除の直前に参照対象全体を再列挙し、失敗または `Undecodable` があれば中止し、新しい和集合を候補から引きます。残ったものだけをプロバイダーのツールで削除します。プロバイダーが一覧取得時の ETag を条件とする削除をサポートしていれば、追加の保護として使ってください。
-5. 削除後に再列挙し、**ストレージ自体**を確認します。すべての参照キーがプロバイダーのストレージ一覧に存在する必要があります。列挙の失敗または `Undecodable` があれば検証を中止します。欠落したキーは保持期間内にプロバイダーの soft delete または versioning から手動で復元し、アプリケーションを再開する前に再検証してください。キャッシュ済み Blob はストレージ側の欠落を隠すため、アプリケーションがエラーなく動くことはこの確認の代わりになりません。
+個人データ削除後の手順:
+
+1. 各ストアで `SnapshotPruner.ListSnapshotsAsync(store, jsonOptions, ct)` を呼び、現行バージョンの `LastSortableUniqueId` と `EventsProcessed` を確認します。保存位置が削除イベントより後であることを確認してください。`References` は行・envelope のキーと provider を含みます。`Undecodable` には詳細が入り、2 回の一覧読み取りの片方にしか現れない行はキーなしで報告されます。問題を解消してから進めてください。
+2. **廃止バージョンを実行する全ノードが停止した後でのみ** `DeleteRetiredProjectorVersionsAsync(store, currentVersions, ct)` を実行します。`currentVersions` は projector 名と現行バージョンの辞書です。辞書にない projector は変更されません。廃止はバージョンのレコード/slot を削除し、古いノードを再起動すると再作成されます。その Blob は未参照になります。
+3. 全ストア・全 ServiceId を渡して `DeleteUnreferencedBlobsAsync` を呼びます。まず `DryRun = true` で候補を確認し、その後削除を実行して検証結果を確認してください。
+
+```csharp
+var result = await SnapshotPruner.DeleteUnreferencedBlobsAsync(new SnapshotBlobPruneRequest
+{
+    Stores = new[] { new SnapshotPruneStore(store, jsonOptions) }, // Include every inventoried store/ServiceId.
+    Accessor = maintenanceAccessor, // Azure/S3 accessor implementing IBlobStorageSnapshotMaintenance.
+    KnownProjectorNames = new[] { "MyProjector" },
+    GracePeriod = TimeSpan.FromDays(1), // Choose for the application's timing bounds.
+    WritersStopped = true,
+    DryRun = true
+}, ct);
+// Inspect result.Outcome, Reason, Candidates, DeletedKeys and MissingKeys.
+```
+
+猶予期間は正数で、最長の upload-to-commit 処理より長く、**アプリケーションとストレージ間で想定する時計ずれを十分に上回る期間**にしてください。最終更新時刻は Blob の年齢であり、未参照になってからの時間ではありません。
+
+対象は Azure/S3 の `.bin` キー形式 `{prefix}/{name}/{file}.bin`、`{prefix}/{name}/{version}/{file}.bin` とプレフィックスなしの同形式です。既存の in-memory accessor が作る、名前を sanitize した拡張子なしキーは候補になりません。`ListingPrefixes` の既定は accessor の `KeyPrefix` とルートです。必要に応じ過去の全プレフィックスを渡してください。プレフィックスと projector 名はパスのセグメント単位で一致させ、キーは重複評価しません。cold-event の `control/`・`segments/`、`.bin` 以外、未知の projector は対象外です。
+
+全 inventory の `OffloadKeyEnumerator` 参照（全バージョン・tombstone を含む）の和集合を取り、`Undecodable` または列挙失敗で削除前に中止します。参照と若い Blob を除外し、削除直前に参照を再列挙して新しい参照も保護します。削除前にはコンテナ全体の一覧で、この provider または provider が null の参照キーの存在を確認し、キー正規化の不一致や欠落があれば中止します。Azure は一覧の ETag を If-Match 条件に使います。S3 は bucket 種別・emulator 間の互換性のため条件を意図的に無視します。LocalStack 統合テストで古い ETag を渡しても削除されることを確認します。S3 は DELETE 前の HEAD で存在を判定します。writer の停止が必須です。
+
+検証は参照を再列挙し、候補プレフィックス外も含め**新しいコンテナ全体のストレージ一覧**で、この provider または null-provider の全参照キーを確認します。ローカルキャッシュ経由では読みません。`DryRun` でも検証します。`VerificationFailed` の場合は停止を維持し、保持期間内に soft delete/versioning から欠落キーを復元し、再検証後に再開してください。`Aborted` の理由も確認し、削除前に見つかった欠落キーも復元してください。
+
+キー削除時のキャッシュ削除はこのノードのファイルだけで、失敗はログに記録されます。他ノードのキャッシュディレクトリは運用者が消去してください。**個人データの消去が完了するのは、provider の soft delete/version 保持期間が終了するか保持バージョンを完全削除し、他ノードのキャッシュディレクトリも消去した後です。**
 
 **停止・drain が必要な理由。** 動作中の writer は確認と削除の間に候補キーへ byte-identical な内容を再アップロードできます。writer の停止中はこの競合は起きません。動作中の reader は、後続の書き込みで置き換わった Blob を指す行を保持している可能性があります。その Blob は両方の走査で未参照でも、その reader には必要です。
 
@@ -157,7 +180,7 @@ Sekiban はスナップショット Blob の削除 API や協調プロトコル�
 
 ### スナップショットのローカル読み取りキャッシュ
 
-Azure と S3 の両アクセサは、ダウンロードした Blob を `localCacheDirectory`（既定 `<temp>/sekiban-snapshot-cache`）に保持します。`SnapshotLocalCachePath.Build` は `<root>/<sha256(provider + namespace)>/<sha256(key)>.bin` を使い、namespace にはコンテナ URI または bucket とプレフィックスが含まれます。キャッシュファイルがあればストレージに問い合わせず返し、なければ再ダウンロードします。アクセサが削除するのは一時ダウンロードファイル（`.tmp`）だけで、完成したキャッシュファイルを削除する処理はありません。異なる Blob を読む数に応じてディスク使用量が増えるため、運用者はディレクトリの容量を確保するか内容を削除してください。キャッシュヒットは参照 Blob がストレージに存在する証明ではなく、削除後の検証にはプロバイダーのツールが必要です。
+Azure と S3 の両アクセサは、ダウンロードした Blob を `localCacheDirectory`（既定 `<temp>/sekiban-snapshot-cache`）に保持します。`SnapshotLocalCachePath.Build` は `<root>/<sha256(provider + namespace)>/<sha256(key)>.bin` を使い、namespace にはコンテナ URI または bucket とプレフィックスが含まれます。キャッシュファイルがあればストレージに問い合わせず返し、なければ再ダウンロードします。アクセサは一時ダウンロードファイル（`.tmp`）を削除し、明示的な maintenance 削除ではこのノードの対応する完成キャッシュファイルも削除します。異なる Blob を読む数に応じてディスク使用量が増えるため、運用者はディレクトリの容量を確保するか内容を削除してください。キャッシュヒットは参照 Blob がストレージに存在する証明ではなく、削除後の検証はプロバイダーから新しい一覧を取得します。
 
 ### 退避済みスナップショットのストリーミング復元
 

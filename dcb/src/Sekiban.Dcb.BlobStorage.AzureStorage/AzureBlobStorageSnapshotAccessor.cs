@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Azure;
 using Azure.Core;
 using Azure.Storage.Blobs;
@@ -12,7 +13,7 @@ namespace Sekiban.Dcb.BlobStorage.AzureStorage;
 ///     Azure Blob Storage implementation of IBlobStorageSnapshotAccessor.
 ///     Includes SDK-level retry configuration for resilience during transient failures.
 /// </summary>
-public sealed class AzureBlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor
+public sealed class AzureBlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor, IBlobStorageSnapshotMaintenance
 {
     private const string DefaultLocalCacheFolderName = "sekiban-snapshot-cache";
     private readonly BlobContainerClient _container;
@@ -22,6 +23,8 @@ public sealed class AzureBlobStorageSnapshotAccessor : IBlobStorageSnapshotAcces
     private readonly string _localCacheDirectory;
     private readonly string _cacheNamespace;
     private volatile bool _containerEnsured;
+
+    public string? KeyPrefix => _prefix.TrimEnd('/');
 
     public string ProviderName => "AzureBlobStorage";
 
@@ -188,6 +191,28 @@ public sealed class AzureBlobStorageSnapshotAccessor : IBlobStorageSnapshotAcces
             _logger.LogError(ex, "Blob OpenRead failed: {Key}, Status: {Status}", key, ex.Status);
             throw;
         }
+    }
+
+    public async IAsyncEnumerable<SnapshotBlobListing> ListAsync(string? keyPrefix,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        await foreach (var blob in _container.GetBlobsAsync(BlobTraits.None, BlobStates.None, prefix: keyPrefix, cancellationToken: cancellationToken).ConfigureAwait(false))
+            yield return new(blob.Name, blob.Properties.LastModified!.Value, blob.Properties.ETag!.Value.ToString());
+    }
+
+    public async Task<bool> DeleteAsync(string key, string? ifMatchETag, CancellationToken cancellationToken = default)
+    {
+        var response = await _container.GetBlobClient(key).DeleteIfExistsAsync(
+            conditions: ifMatchETag is null ? null : new BlobRequestConditions { IfMatch = new ETag(ifMatchETag) },
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        DeleteLocalCache(key);
+        return response.Value;
+    }
+
+    private void DeleteLocalCache(string key)
+    {
+        try { File.Delete(BuildCachePath(key)); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Could not remove snapshot cache file for {Key}", key); }
     }
 
     private string BuildKey(string projectorName, string name)

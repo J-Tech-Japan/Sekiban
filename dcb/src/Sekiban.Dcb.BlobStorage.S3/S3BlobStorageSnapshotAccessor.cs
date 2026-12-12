@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Logging;
@@ -9,7 +10,7 @@ namespace Sekiban.Dcb.BlobStorage.S3;
 /// <summary>
 ///     AWS S3 implementation of IBlobStorageSnapshotAccessor.
 /// </summary>
-public sealed class S3BlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor
+public sealed class S3BlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor, IBlobStorageSnapshotMaintenance
 {
     private const string DefaultLocalCacheFolderName = "sekiban-snapshot-cache";
     private readonly IAmazonS3 _s3Client;
@@ -19,6 +20,8 @@ public sealed class S3BlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor
     private readonly ILogger<S3BlobStorageSnapshotAccessor> _logger;
     private readonly string _localCacheDirectory;
     private readonly string _cacheNamespace;
+
+    public string? KeyPrefix => _prefix.TrimEnd('/');
 
     public string ProviderName => "AwsS3";
 
@@ -131,6 +134,53 @@ public sealed class S3BlobStorageSnapshotAccessor : IBlobStorageSnapshotAccessor
                 _bucketName, key, ex.StatusCode);
             throw;
         }
+    }
+
+    public async IAsyncEnumerable<SnapshotBlobListing> ListAsync(string? keyPrefix,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        string? token = null;
+        do
+        {
+            var response = await _s3Client.ListObjectsV2Async(new ListObjectsV2Request
+            {
+                BucketName = _bucketName, Prefix = keyPrefix, ContinuationToken = token
+            }, cancellationToken).ConfigureAwait(false);
+            foreach (var blob in response.S3Objects ?? [])
+                yield return new(blob.Key, new DateTimeOffset(DateTime.SpecifyKind(blob.LastModified!.Value, DateTimeKind.Utc)), blob.ETag);
+            token = response.IsTruncated == true ? response.NextContinuationToken : null;
+        } while (token is not null);
+    }
+
+    /// <summary>S3 conditional deletion is intentionally not used; stop all container users before pruning.</summary>
+    public async Task<bool> DeleteAsync(string key, string? ifMatchETag, CancellationToken cancellationToken = default)
+    {
+        // LocalStack is the integration-test emulator. The accessor deliberately omits If-Match for portability
+        // across S3 bucket types and emulators; a stale supplied ETag still deletes the object in LocalStack.
+        try
+        {
+            await _s3Client.GetObjectMetadataAsync(new GetObjectMetadataRequest
+            {
+                BucketName = _bucketName, Key = key
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            DeleteLocalCache(key);
+            return false;
+        }
+        await _s3Client.DeleteObjectAsync(new DeleteObjectRequest
+        {
+            BucketName = _bucketName, Key = key
+        }, cancellationToken).ConfigureAwait(false);
+        DeleteLocalCache(key);
+        return true;
+    }
+
+    private void DeleteLocalCache(string key)
+    {
+        try { File.Delete(BuildCachePath(key)); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Could not remove snapshot cache file for {Key}", key); }
     }
 
     private string BuildKey(string projectorName, string name)
