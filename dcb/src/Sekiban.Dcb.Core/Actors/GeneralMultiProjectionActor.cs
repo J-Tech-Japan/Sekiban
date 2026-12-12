@@ -80,6 +80,11 @@ public class GeneralMultiProjectionActor
         GeneralMultiProjectionActorOptions? options = null,
         ILogger? logger = null)
     {
+        // The next unit replaces this guard with external-value runtime support.
+        if (domainTypes.MultiProjectorTypes is IExternalValueMultiProjectorTypes externalTypes &&
+            externalTypes.UsesExternalValues(projectorName))
+            throw new NotSupportedException($"Projector '{projectorName}': the external-value runtime is not available in this version.");
+
         _types = domainTypes.MultiProjectorTypes;
         _domain = domainTypes;
         _jsonOptions = domainTypes.JsonSerializerOptions;

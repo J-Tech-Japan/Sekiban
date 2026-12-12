@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -12,7 +13,7 @@ namespace Sekiban.Dcb.Domains;
 ///     AOT-compatible implementation of ICoreMultiProjectorTypes.
 ///     Uses JsonTypeInfo for serialization instead of reflection.
 /// </summary>
-public sealed class AotMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamingMultiProjectorTypes
+public sealed class AotMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamingMultiProjectorTypes, IExternalValueMultiProjectorTypes
 {
     private static volatile bool _debugBypassProject;
     private readonly Dictionary<string, ProjectorRegistration> _projectors = new();
@@ -36,8 +37,16 @@ public sealed class AotMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamin
     public void RegisterProjector<TProjector>(JsonTypeInfo<TProjector> typeInfo)
         where TProjector : ICoreMultiProjector<TProjector>, new()
     {
+        ExternalValueProjectorRegistration.Reject(typeof(TProjector));
+        RegisterJsonProjector(typeInfo);
+    }
+
+    private void RegisterJsonProjector<TProjector>(JsonTypeInfo<TProjector> typeInfo)
+        where TProjector : ICoreMultiProjector<TProjector>, new()
+    {
         var name = TProjector.MultiProjectorName;
 
+        _externalProjectors.Remove(name);
         _projectors[name] = new ProjectorRegistration(
             Project: (payload, ev, tags, domainTypes, safeWindowThreshold) =>
             {
@@ -82,6 +91,9 @@ public sealed class AotMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamin
         DcbDomainTypes domainTypes,
         SortableUniqueId safeWindowThreshold)
     {
+        if (UsesExternalValues(multiProjectorName))
+            throw new NotSupportedException($"Projector '{multiProjectorName}' projects only with external values.");
+
         if (DebugBypassProject || _debugBypassProjectSwitch)
         {
             return payload;
@@ -165,8 +177,33 @@ public sealed class AotMultiProjectorTypes : ICoreMultiProjectorTypes, IStreamin
     ///     Not supported in AOT mode. Use RegisterProjector with JsonTypeInfo instead.
     /// </summary>
     public bool RegisterProjectorWithCustomSerialization<T>()
-        where T : ICoreMultiProjectorWithCustomSerialization<T>, new() =>
+        where T : ICoreMultiProjectorWithCustomSerialization<T>, new()
+    {
+        ExternalValueProjectorRegistration.Reject(typeof(T));
         throw new NotSupportedException("Use RegisterProjector with JsonTypeInfo");
+    }
+
+    private readonly Dictionary<string,
+        Func<IMultiProjectionPayload, Event, List<ITag>, DcbDomainTypes, SortableUniqueId, IExternalValueAccessor, IMultiProjectionPayload>>
+        _externalProjectors = new();
+
+    public void RegisterProjectorWithExternalValues<TProjector>(JsonTypeInfo<TProjector> typeInfo)
+        where TProjector : ICoreMultiProjectorWithExternalValues<TProjector>, new()
+    {
+        ExternalValueProjectorRegistration.RejectCustomSerialization(typeof(TProjector));
+        RegisterJsonProjector(typeInfo);
+        _externalProjectors[TProjector.MultiProjectorName] = (payload, ev, tags, domain, threshold, values) =>
+            TProjector.Project((TProjector)payload, ev, tags, domain, threshold, values);
+    }
+
+    public bool UsesExternalValues(string projectorName) => _externalProjectors.ContainsKey(projectorName);
+
+    public IMultiProjectionPayload ProjectWithExternalValues(
+        string projectorName, IMultiProjectionPayload payload, Event ev, List<ITag> tags,
+        DcbDomainTypes domainTypes, SortableUniqueId safeWindowThreshold, IExternalValueAccessor externalValues) =>
+        _externalProjectors.TryGetValue(projectorName, out var project)
+            ? project(payload, ev, tags, domainTypes, safeWindowThreshold, externalValues)
+            : throw new InvalidOperationException($"Projector '{projectorName}' does not use external values.");
 
     private ProjectorRegistration GetRegistration(string projectorName) =>
         _projectors.TryGetValue(projectorName, out var reg)

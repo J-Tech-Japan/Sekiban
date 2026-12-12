@@ -36,4 +36,12 @@ public class SimpleMultiProjectorTypes : SimpleMultiProjectorTypesBase, IMultiPr
     public ResultBox<bool> RegisterProjectorWithCustomSerializationWithoutResult<T>()
         where T : ICoreMultiProjectorWithCustomSerialization<T>, new() =>
         ResultBox.WrapTry(RegisterCoreProjectorWithCustomSerialization<T>);
+
+    public void RegisterProjectorWithExternalValues<TProjector>()
+        where TProjector : IMultiProjectorWithExternalValues<TProjector>, new() =>
+        RegisterExternalValueProjector<TProjector>(
+            TProjector.MultiProjectorName, TProjector.MultiProjectorVersion,
+            () => TProjector.GenerateInitialPayload(),
+            (payload, ev, tags, domainTypes, threshold, values) =>
+                ResultBoxBridge.Unwrap(TProjector.Project((TProjector)payload, ev, tags, domainTypes, threshold, values)));
 }

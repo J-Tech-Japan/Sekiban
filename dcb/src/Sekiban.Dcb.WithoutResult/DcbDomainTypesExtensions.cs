@@ -251,6 +251,13 @@ public static class DcbDomainTypesBuilderAssemblyExtensions
         string? namespacePrefix)
     {
         var candidates = FilterTypes(assembly, namespacePrefix).ToList();
+        var invalidCustomExternal = candidates.FirstOrDefault(type => HasPublicParameterlessConstructor(type) &&
+            Sekiban.Dcb.ExternalValues.ExternalValueProjectorRegistration.UsesExternalValues(type) &&
+            (ImplementsOpenGenericInterface(type, typeof(IMultiProjectorWithCustomSerialization<>)) ||
+             ImplementsOpenGenericInterface(type, typeof(ICoreMultiProjectorWithCustomSerialization<>))));
+        if (invalidCustomExternal is not null)
+            throw new InvalidOperationException($"Projector '{invalidCustomExternal.Name}' uses external values; custom serialization with external values is not supported.");
+
         var customProjectors = candidates
             .Where(type =>
                 HasPublicParameterlessConstructor(type) &&
@@ -282,7 +289,15 @@ public static class DcbDomainTypesBuilderAssemblyExtensions
             }
         }
 
-        var customSet = customProjectors.ToHashSet();
+        var externalProjectors = candidates.Where(type =>
+            HasPublicParameterlessConstructor(type) &&
+            ImplementsOpenGenericInterface(type, typeof(IMultiProjectorWithExternalValues<>))).ToList();
+        foreach (var type in externalProjectors)
+        {
+            InvokeGenericRegistration(builder.MultiProjectorTypes, "RegisterProjectorWithExternalValues", type, 0, null);
+        }
+
+        var customSet = customProjectors.Concat(externalProjectors).ToHashSet();
         var projectors = candidates
             .Where(type =>
                 HasPublicParameterlessConstructor(type) &&
@@ -295,7 +310,7 @@ public static class DcbDomainTypesBuilderAssemblyExtensions
             InvokeGenericRegistration(builder.MultiProjectorTypes, "RegisterProjector", type, 0, null);
         }
 
-        return customProjectors.Count + projectors.Count;
+        return customProjectors.Count + externalProjectors.Count + projectors.Count;
     }
 
     private static int RegisterListQueryTypes(

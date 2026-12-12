@@ -45,4 +45,12 @@ internal class SimpleMultiProjectorTypes : SimpleMultiProjectorTypesBase
         RegisterCoreProjector<T>();
         return base.RegisterCoreProjectorWithCustomSerialization<T>();
     }
+
+    public void RegisterProjectorWithExternalValues<TProjector>()
+        where TProjector : ICoreMultiProjectorWithExternalValues<TProjector>, new() =>
+        RegisterExternalValueProjector<TProjector>(
+            TProjector.MultiProjectorName, TProjector.MultiProjectorVersion,
+            () => TProjector.GenerateInitialPayload(),
+            (payload, ev, tags, domainTypes, threshold, values) =>
+                TProjector.Project((TProjector)payload, ev, tags, domainTypes, threshold, values));
 }

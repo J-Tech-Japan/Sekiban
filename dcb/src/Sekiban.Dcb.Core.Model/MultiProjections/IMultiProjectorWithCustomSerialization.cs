@@ -8,7 +8,7 @@ namespace Sekiban.Dcb.MultiProjections;
 ///     This interface extends ICoreMultiProjector<TSelf> to include all projection capabilities.
 /// </summary>
 /// <typeparam name="TSelf">The implementing type itself (CRTP pattern)</typeparam>
-public interface ICoreMultiProjectorWithCustomSerialization<TSelf> : ICoreMultiProjector<TSelf>
+public interface ICoreMultiProjectorWithCustomSerialization<TSelf> : ICoreMultiProjector<TSelf>, Sekiban.Dcb.ExternalValues.ICustomSerializedProjector
     where TSelf : ICoreMultiProjectorWithCustomSerialization<TSelf>
 {
     /// <summary>

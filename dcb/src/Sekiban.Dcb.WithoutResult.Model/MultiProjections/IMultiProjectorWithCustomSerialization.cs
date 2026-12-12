@@ -8,7 +8,7 @@ namespace Sekiban.Dcb.MultiProjections;
 ///     Throws exceptions on errors instead of returning ResultBox.
 /// </summary>
 /// <typeparam name="TSelf">The implementing type itself (CRTP pattern)</typeparam>
-public interface IMultiProjectorWithCustomSerialization<TSelf> : IMultiProjector<TSelf>
+public interface IMultiProjectorWithCustomSerialization<TSelf> : IMultiProjector<TSelf>, Sekiban.Dcb.ExternalValues.ICustomSerializedProjector
     where TSelf : IMultiProjectorWithCustomSerialization<TSelf>
 {
     /// <summary>
