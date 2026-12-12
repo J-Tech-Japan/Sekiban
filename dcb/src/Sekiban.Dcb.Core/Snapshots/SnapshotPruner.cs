@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Sekiban.Dcb.MultiProjections;
 using Sekiban.Dcb.Storage;
+using Sekiban.Dcb.Storage.Checkpoints;
 
 namespace Sekiban.Dcb.Snapshots;
 
@@ -39,9 +40,10 @@ public static class SnapshotPruner
         CancellationToken cancellationToken = default)
     {
         var deleted = new List<SnapshotVersion>();
+        var checkpoints = new CheckpointMutationCoordinator(store, static () => { });
         foreach (var row in await store.ListAllAsync(cancellationToken).ConfigureAwait(false))
             if (currentVersions.TryGetValue(row.ProjectorName, out var current) && current != row.ProjectorVersion &&
-                await store.DeleteAsync(row.ProjectorName, row.ProjectorVersion, cancellationToken).ConfigureAwait(false))
+                await checkpoints.DeleteRetiredVersionAsync(row.ProjectorName, row.ProjectorVersion, cancellationToken).ConfigureAwait(false))
                 deleted.Add(new(row.ProjectorName, row.ProjectorVersion));
         return deleted;
     }
