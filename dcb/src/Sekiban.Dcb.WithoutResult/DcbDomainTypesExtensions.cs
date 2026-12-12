@@ -251,13 +251,12 @@ public static class DcbDomainTypesBuilderAssemblyExtensions
         string? namespacePrefix)
     {
         var candidates = FilterTypes(assembly, namespacePrefix).ToList();
-        foreach (var type in candidates.Where(type => HasPublicParameterlessConstructor(type) &&
+        var invalidCustomExternal = candidates.FirstOrDefault(type => HasPublicParameterlessConstructor(type) &&
             Sekiban.Dcb.ExternalValues.ExternalValueProjectorRegistration.UsesExternalValues(type) &&
             (ImplementsOpenGenericInterface(type, typeof(IMultiProjectorWithCustomSerialization<>)) ||
-             ImplementsOpenGenericInterface(type, typeof(ICoreMultiProjectorWithCustomSerialization<>)))))
-        {
-            throw new InvalidOperationException($"Projector '{type.Name}' uses external values; custom serialization with external values is not supported.");
-        }
+             ImplementsOpenGenericInterface(type, typeof(ICoreMultiProjectorWithCustomSerialization<>))));
+        if (invalidCustomExternal is not null)
+            throw new InvalidOperationException($"Projector '{invalidCustomExternal.Name}' uses external values; custom serialization with external values is not supported.");
 
         var customProjectors = candidates
             .Where(type =>
