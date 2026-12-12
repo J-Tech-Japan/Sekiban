@@ -10,7 +10,7 @@ public static class ExternalValueServiceCollectionExtensions
     {
         ArgumentException.ThrowIfNullOrEmpty(providerName);
         ArgumentNullException.ThrowIfNull(getAsync);
-        if (services.Any(descriptor => descriptor.ServiceType == typeof(IExternalValueProvider) &&
+        if (services.Any(descriptor => !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IExternalValueProvider) &&
             descriptor.ImplementationInstance is DelegateProvider provider && provider.ProviderName == providerName))
             throw new InvalidOperationException($"External value provider '{providerName}' is already registered.");
         services.AddSingleton<IExternalValueProvider>(new DelegateProvider(providerName, getAsync));

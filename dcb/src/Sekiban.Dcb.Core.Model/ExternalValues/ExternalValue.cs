@@ -1,8 +1,10 @@
 using System.Text;
+using System.Text.Json.Serialization;
 namespace Sekiban.Dcb.ExternalValues;
 
 public readonly record struct ExternalValueRef
 {
+    [JsonConstructor]
     public ExternalValueRef(string ProviderName, string Id)
     {
         ArgumentException.ThrowIfNullOrEmpty(ProviderName);

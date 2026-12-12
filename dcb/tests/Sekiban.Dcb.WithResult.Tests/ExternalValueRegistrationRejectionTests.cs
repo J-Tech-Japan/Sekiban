@@ -9,8 +9,49 @@ using ResultBoxes;
 
 namespace Sekiban.Dcb.Tests.ExternalValueRejections
 {
+    [JsonSerializable(typeof(Fixtures.CustomValueProjector))]
+    [JsonSerializable(typeof(Fixtures.CoreCustomValueProjector))]
+    internal partial class RejectionJsonContext : JsonSerializerContext;
+
     public class ExternalValueRegistrationRejectionTests
     {
+        [Fact]
+        public void DedicatedRegistrationRejectsCustomSerializationBeforeMutation()
+        {
+            var simple = new SimpleMultiProjectorTypes();
+            var aot = new AotMultiProjectorTypes();
+            foreach (var register in new Action[]
+            {
+                () => simple.RegisterProjectorWithExternalValues<Fixtures.CustomValueProjector>(),
+                () => aot.RegisterProjectorWithExternalValues(RejectionJsonContext.Default.CustomValueProjector)
+            })
+            {
+                Assert.Contains("custom serialization", Assert.Throws<InvalidOperationException>(register).Message);
+                Assert.Empty(simple.GetAllProjectorNames());
+                Assert.Empty(aot.GetAllProjectorNames());
+                Assert.False(simple.UsesExternalValues(Fixtures.CustomValueProjector.MultiProjectorName));
+                Assert.False(aot.UsesExternalValues(Fixtures.CustomValueProjector.MultiProjectorName));
+            }
+        }
+
+        [Fact]
+        public void CoreDedicatedRegistrationRejectsCustomSerializationBeforeMutation()
+        {
+            var coreType = typeof(SimpleMultiProjectorTypesBase).Assembly.GetType("Sekiban.Dcb.Domains.SimpleMultiProjectorTypes")!;
+            var simple = (ICoreMultiProjectorTypes)Activator.CreateInstance(coreType, nonPublic: true)!;
+            var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => coreType.GetMethod("RegisterProjectorWithExternalValues")!
+                .MakeGenericMethod(typeof(Fixtures.CoreCustomValueProjector)).Invoke(simple, null));
+            Assert.Contains("custom serialization", Assert.IsType<InvalidOperationException>(error.InnerException).Message);
+            Assert.Empty(simple.GetAllProjectorNames());
+            Assert.False(((IExternalValueMultiProjectorTypes)simple).UsesExternalValues(Fixtures.CoreCustomValueProjector.MultiProjectorName));
+
+            var aot = new AotMultiProjectorTypes();
+            Assert.Contains("custom serialization", Assert.Throws<InvalidOperationException>(() =>
+                aot.RegisterProjectorWithExternalValues(RejectionJsonContext.Default.CoreCustomValueProjector)).Message);
+            Assert.Empty(aot.GetAllProjectorNames());
+            Assert.False(aot.UsesExternalValues(Fixtures.CoreCustomValueProjector.MultiProjectorName));
+        }
+
         [Fact]
         public void CustomSerializationAndExplicitCoreInterfaceRejectExternalValues()
         {
@@ -65,6 +106,18 @@ namespace Sekiban.Dcb.Tests.ExternalValueRejections
 
 namespace Sekiban.Dcb.Tests.ExternalValueRejections.Fixtures
 {
+    public sealed record CoreCustomValueProjector : ICoreMultiProjectorWithExternalValues<CoreCustomValueProjector>,
+        ICoreMultiProjectorWithCustomSerialization<CoreCustomValueProjector>
+    {
+        public static string MultiProjectorName => "core-custom-external";
+        public static string MultiProjectorVersion => "1";
+        public static CoreCustomValueProjector GenerateInitialPayload() => new();
+        public static CoreCustomValueProjector Project(CoreCustomValueProjector payload, Event ev, List<ITag> tags,
+            DcbDomainTypes domain, SortableUniqueId threshold, IExternalValueAccessor values) => payload;
+        public static SerializationResult Serialize(DcbDomainTypes domain, string threshold, CoreCustomValueProjector payload) => throw new NotSupportedException();
+        public static CoreCustomValueProjector Deserialize(DcbDomainTypes domain, string threshold, ReadOnlySpan<byte> data) => throw new NotSupportedException();
+    }
+
     public sealed record CustomValueProjector : IMultiProjectorWithExternalValues<CustomValueProjector>,
         IMultiProjectorWithCustomSerialization<CustomValueProjector>
     {

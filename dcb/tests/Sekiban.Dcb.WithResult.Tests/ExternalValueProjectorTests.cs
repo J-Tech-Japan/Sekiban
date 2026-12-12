@@ -13,6 +13,7 @@ namespace Sekiban.Dcb.Tests.ExternalValues;
 
 using ResultBoxes;
 
+[Collection("External value global bypass")]
 public class ExternalValueProjectorTests
 {
     public sealed record ValueProjector(int Count = 0) : IMultiProjectorWithExternalValues<ValueProjector>
@@ -69,9 +70,10 @@ public class ExternalValueProjectorTests
         var registry = new AotMultiProjectorTypes();
         registry.RegisterProjectorWithExternalValues(ExternalValueTestJsonContext.Default.ValueProjector);
         Assert.Throws<InvalidOperationException>(() => registry.RegisterProjector(ExternalValueTestJsonContext.Default.ValueProjector));
+        var originalBypass = AotMultiProjectorTypes.GetDebugBypassProject();
         AotMultiProjectorTypes.SetDebugBypassProject(true);
         try { CheckRegistry(registry); }
-        finally { AotMultiProjectorTypes.SetDebugBypassProject(false); }
+        finally { AotMultiProjectorTypes.SetDebugBypassProject(originalBypass); }
     }
 
     private static void CheckRegistry(ICoreMultiProjectorTypes registry)
@@ -153,3 +155,6 @@ public class ExternalValueProjectorTests
 [JsonSerializable(typeof(ExternalValueProjectorTests.ValueProjector))]
 [JsonSerializable(typeof(ExternalValueProjectorTests.CoreValueProjector))]
 internal partial class ExternalValueTestJsonContext : JsonSerializerContext;
+
+[CollectionDefinition("External value global bypass", DisableParallelization = true)]
+public sealed class ExternalValueGlobalBypassCollection;

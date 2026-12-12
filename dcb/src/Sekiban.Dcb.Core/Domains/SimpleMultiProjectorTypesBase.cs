@@ -316,6 +316,7 @@ public abstract class SimpleMultiProjectorTypesBase : ICoreMultiProjectorTypes, 
         string projectorName, string projectorVersion, Func<IMultiProjectionPayload> generateInitialPayload,
         Func<IMultiProjectionPayload, Event, List<ITag>, DcbDomainTypes, SortableUniqueId, IExternalValueAccessor, IMultiProjectionPayload> project)
     {
+        ExternalValueProjectorRegistration.RejectCustomSerialization(typeof(TProjector));
         RegisterEntry<TProjector>(projectorName, projectorVersion, generateInitialPayload,
             (_, _, _, _, _) => throw new NotSupportedException($"Projector '{projectorName}' projects only with external values."));
         _externalProjectors.TryAdd(projectorName, project);

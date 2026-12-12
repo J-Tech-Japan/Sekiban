@@ -167,6 +167,7 @@ public sealed class AotWithoutResultMultiProjectorTypes : ICoreMultiProjectorTyp
     public void RegisterProjectorWithExternalValues<TProjector>(JsonTypeInfo<TProjector> typeInfo)
         where TProjector : IMultiProjectorWithExternalValues<TProjector>, new()
     {
+        ExternalValueProjectorRegistration.RejectCustomSerialization(typeof(TProjector));
         RegisterJsonProjector(typeInfo);
         _externalProjectors[TProjector.MultiProjectorName] = (payload, ev, tags, domain, threshold, values) =>
             TProjector.Project((TProjector)payload, ev, tags, domain, threshold, values);

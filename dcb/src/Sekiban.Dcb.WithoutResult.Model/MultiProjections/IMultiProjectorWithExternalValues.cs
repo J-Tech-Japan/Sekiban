@@ -7,7 +7,7 @@ namespace Sekiban.Dcb.MultiProjections;
 /// <summary>
 /// Projects an event using its declared external values. The five-argument projection path is unsupported.
 /// </summary>
-public interface IMultiProjectorWithExternalValues<T> : IMultiProjector<T>
+public interface IMultiProjectorWithExternalValues<T> : IMultiProjector<T>, Sekiban.Dcb.ExternalValues.IExternalValueProjector
     where T : IMultiProjectorWithExternalValues<T>
 {
     static abstract T Project(

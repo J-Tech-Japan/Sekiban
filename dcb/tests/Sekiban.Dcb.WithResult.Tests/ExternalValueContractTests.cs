@@ -10,6 +10,43 @@ namespace Sekiban.Dcb.Tests.ExternalValueContracts;
 public class ExternalValueContractTests
 {
     [Fact]
+    public void ReferencesAndEventPayloadRoundTripWithReflectionAndGeneratedMetadata()
+    {
+        var reference = new ExternalValueRef("provider", "日本語/id");
+        var options = new JsonSerializerOptions
+        {
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+        };
+        Assert.Equal(reference, JsonSerializer.Deserialize<ExternalValueRef>(JsonSerializer.Serialize(reference, options), options));
+        Assert.Equal(reference, JsonSerializer.Deserialize(JsonSerializer.Serialize(reference, ContractJsonContext.Default.ExternalValueRef),
+            ContractJsonContext.Default.ExternalValueRef));
+
+        var payload = new ReferencesDeclared([reference, new ExternalValueRef("other", "second")]);
+        var reflected = JsonSerializer.Deserialize<ReferencesDeclared>(JsonSerializer.Serialize(payload, options), options)!;
+        var generated = JsonSerializer.Deserialize(JsonSerializer.Serialize(payload, ContractJsonContext.Default.ReferencesDeclared),
+            ContractJsonContext.Default.ReferencesDeclared)!;
+        Assert.Equal(payload.References, reflected.References);
+        Assert.Equal(payload.References, generated.References);
+    }
+
+    [Fact]
+    public void DelegateRegistrationSkipsKeyedProviderDescriptors()
+    {
+        var services = new ServiceCollection();
+        var keyed = new TypedProvider();
+        services.AddKeyedSingleton<IExternalValueProvider>("keyed", keyed);
+        services.AddSekibanDcbExternalValueProvider("delegate", (_, _) => ValueTask.FromResult(ExternalValue.Absent));
+        using var container = services.BuildServiceProvider();
+        Assert.Same(keyed, container.GetRequiredKeyedService<IExternalValueProvider>("keyed"));
+        var registry = container.GetRequiredService<IExternalValueProviderRegistry>();
+        Assert.Equal(new[] { "delegate" }, registry.ProviderNames);
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddSekibanDcbExternalValueProvider("delegate", (_, _) => ValueTask.FromResult(ExternalValue.Absent)));
+    }
+
+    public sealed record ReferencesDeclared(List<ExternalValueRef> References) : Sekiban.Dcb.Events.IEventPayload;
+
+    [Fact]
     public void ValuesValidateRefsAndDistinguishEmptyFromAbsent()
     {
         Assert.Throws<ArgumentException>(() => new ExternalValueRef("", "id"));
@@ -142,5 +179,7 @@ public class ExternalValueContractTests
     }
 }
 
+[JsonSerializable(typeof(ExternalValueRef))]
+[JsonSerializable(typeof(ExternalValueContractTests.ReferencesDeclared))]
 [JsonSerializable(typeof(ExternalValueContractTests.JsonValue))]
 internal partial class ContractJsonContext : JsonSerializerContext;

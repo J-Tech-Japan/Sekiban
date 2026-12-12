@@ -8,8 +8,35 @@ using Sekiban.Dcb.Tags;
 
 namespace Sekiban.Dcb.Tests.ExternalValueRejections
 {
+    [JsonSerializable(typeof(Fixtures.CustomValueProjector))]
+    [JsonSerializable(typeof(Fixtures.FacadeCustomValueProjector))]
+    internal partial class RejectionJsonContext : JsonSerializerContext;
+
     public class ExternalValueRegistrationRejectionTests
     {
+        [Fact]
+        public void DedicatedRegistrationRejectsCustomSerializationBeforeMutation()
+        {
+            var simple = new SimpleMultiProjectorTypes();
+            var aot = new AotWithoutResultMultiProjectorTypes();
+            foreach (var register in new Action[]
+            {
+                () => simple.RegisterProjectorWithExternalValues<Fixtures.CustomValueProjector>(),
+                () => aot.RegisterProjectorWithExternalValues(RejectionJsonContext.Default.CustomValueProjector),
+                () => simple.RegisterProjectorWithExternalValues<Fixtures.FacadeCustomValueProjector>(),
+                () => aot.RegisterProjectorWithExternalValues(RejectionJsonContext.Default.FacadeCustomValueProjector)
+            })
+            {
+                Assert.Contains("custom serialization", Assert.Throws<InvalidOperationException>(register).Message);
+                Assert.False(simple.UsesExternalValues(Fixtures.FacadeCustomValueProjector.MultiProjectorName));
+                Assert.False(aot.UsesExternalValues(Fixtures.FacadeCustomValueProjector.MultiProjectorName));
+                Assert.Empty(simple.GetAllProjectorNames());
+                Assert.Empty(aot.GetAllProjectorNames());
+                Assert.False(simple.UsesExternalValues(Fixtures.CustomValueProjector.MultiProjectorName));
+                Assert.False(aot.UsesExternalValues(Fixtures.CustomValueProjector.MultiProjectorName));
+            }
+        }
+
         [Fact]
         public void CustomSerializationAndExplicitCoreInterfaceRejectExternalValues()
         {
@@ -63,6 +90,18 @@ namespace Sekiban.Dcb.Tests.ExternalValueRejections
 
 namespace Sekiban.Dcb.Tests.ExternalValueRejections.Fixtures
 {
+    public sealed record FacadeCustomValueProjector : IMultiProjectorWithExternalValues<FacadeCustomValueProjector>,
+        IMultiProjectorWithCustomSerialization<FacadeCustomValueProjector>
+    {
+        public static string MultiProjectorName => "facade-custom-external";
+        public static string MultiProjectorVersion => "1";
+        public static FacadeCustomValueProjector GenerateInitialPayload() => new();
+        public static FacadeCustomValueProjector Project(FacadeCustomValueProjector payload, Event ev, List<ITag> tags,
+            DcbDomainTypes domain, SortableUniqueId threshold, IExternalValueAccessor values) => payload;
+        public static SerializationResult Serialize(DcbDomainTypes domain, string threshold, FacadeCustomValueProjector payload) => throw new NotSupportedException();
+        public static FacadeCustomValueProjector Deserialize(DcbDomainTypes domain, string threshold, ReadOnlySpan<byte> data) => throw new NotSupportedException();
+    }
+
     public sealed record CustomValueProjector : IMultiProjectorWithExternalValues<CustomValueProjector>,
         IMultiProjectorWithCustomSerialization<CustomValueProjector>, ICoreMultiProjectorWithExternalValues<CustomValueProjector>, ICoreMultiProjectorWithCustomSerialization<CustomValueProjector>
     {
