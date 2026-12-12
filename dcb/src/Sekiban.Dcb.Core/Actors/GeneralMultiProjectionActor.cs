@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
@@ -80,21 +81,35 @@ public class GeneralMultiProjectionActor
         GeneralMultiProjectionActorOptions? options = null,
         ILogger? logger = null)
     {
-        // The next unit replaces this guard with external-value runtime support.
-        if (domainTypes.MultiProjectorTypes is IExternalValueMultiProjectorTypes externalTypes &&
-            externalTypes.UsesExternalValues(projectorName))
-            throw new NotSupportedException($"Projector '{projectorName}': the external-value runtime is not available in this version.");
-
         _types = domainTypes.MultiProjectorTypes;
         _domain = domainTypes;
         _jsonOptions = domainTypes.JsonSerializerOptions;
         _projectorName = projectorName;
         _options = options ?? new GeneralMultiProjectionActorOptions();
         _logger = logger ?? NullLogger.Instance;
+        _usesExternalValues = _types is IExternalValueMultiProjectorTypes external && external.UsesExternalValues(projectorName);
+        if (_usesExternalValues)
+        {
+            if (_options.ExternalValueProviders is null)
+                throw new InvalidOperationException($"Projector '{projectorName}': set ExternalValueProviders on actor options.");
+            var initial = _types.GenerateInitialPayload(projectorName);
+            if (initial is IDualStateAccessor || initial.GetType().GetInterfaces().Any(i =>
+                    i.IsGenericType && i.GetGenericTypeDefinition() == typeof(ISafeAndUnsafeStateAccessor<>)))
+                throw new NotSupportedException($"Projector '{projectorName}': external values do not support IDualStateAccessor or ISafeAndUnsafeStateAccessor payloads.");
+            if (initial is IMutatesProjectionInput)
+                throw new NotSupportedException($"Projector '{projectorName}': external values do not support IMutatesProjectionInput; return new payload instances.");
+            _applyGate = new(1, 1);
+            _stateGate = new(1, 1);
+        }
     }
 
     public async Task AddEventsAsync(IReadOnlyList<Event> events, bool finishedCatchUp = true, EventSource source = EventSource.Unknown)
     {
+        if (_usesExternalValues)
+        {
+            await ApplyExternalBatchAsync(events, null, finishedCatchUp, source).ConfigureAwait(false);
+            return;
+        }
         ThrowIfFaulted();
         ThrowIfSnapshotRestoreUnavailable();
 
@@ -126,6 +141,11 @@ public class GeneralMultiProjectionActor
 
     public async Task AddSerializableEventsAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp = true)
     {
+        if (_usesExternalValues)
+        {
+            await ApplyExternalBatchAsync(null, events, finishedCatchUp, EventSource.Unknown).ConfigureAwait(false);
+            return;
+        }
         ThrowIfFaulted();
         ThrowIfSnapshotRestoreUnavailable();
         InitializeProjectorsIfNeeded();
@@ -166,16 +186,25 @@ public class GeneralMultiProjectionActor
     }
 
     /// <summary>The fold fault this projection is stuck on, or null when it is healthy or merely catching up.</summary>
-    public ProjectionFaultDescriptor? CurrentFault => _fault;
+    public ProjectionFaultDescriptor? CurrentFault => _usesExternalValues ? WithState(() => _fault) : _fault;
 
     /// <summary>True when a per-event fold has failed and the projection has not been rebuilt since.</summary>
-    public bool IsFaulted => _fault is not null;
+    public bool IsFaulted => _usesExternalValues ? WithState(() => _fault is not null) : _fault is not null;
 
     /// <summary>
     ///     Re-establishes a fault that was persisted across a restart, so a freshly-activated grain cannot answer a
     ///     query successfully before its known fault has been re-established.
     /// </summary>
-    public void RestoreFault(ProjectionFaultDescriptor fault) => _fault = fault;
+    public void RestoreFault(ProjectionFaultDescriptor fault)
+    {
+        if (_usesExternalValues) RestoreFaultWithExternalValues(fault);
+        else RestoreFaultCore(fault);
+    }
+
+    private void RestoreFaultWithExternalValues(ProjectionFaultDescriptor fault) =>
+        WithState(() => { _externalStateGeneration++; RestoreFaultCore(fault); });
+
+    private void RestoreFaultCore(ProjectionFaultDescriptor fault) => _fault = fault;
 
     /// <summary>
     ///     Clears the fault for a deliberate rebuild. The caller is responsible for replaying from a clean state; if
@@ -183,14 +212,29 @@ public class GeneralMultiProjectionActor
     ///     short of constructing a new actor — an ordinary successful apply never clears it, because a faulted
     ///     projection rejects applies.
     /// </summary>
-    public void ClearFaultForRebuild() => _fault = null;
+    public void ClearFaultForRebuild()
+    {
+        if (_usesExternalValues) WithState(() => { _externalStateGeneration++; ClearFaultForRebuildCore(); });
+        else ClearFaultForRebuildCore();
+    }
+
+    private void ClearFaultForRebuildCore() => _fault = null;
 
     /// <summary>
     ///     Gets the current state. A state that cannot be served (a restore in progress, a projection fault, a failed
     ///     safe-state promotion) faults the returned task; it is never returned as a value.
     /// </summary>
-    public Task<MultiProjectionState> GetStateAsync(bool canGetUnsafeState = true)
+    public Task<MultiProjectionState> GetStateAsync(bool canGetUnsafeState = true) =>
+        _usesExternalValues
+            ? GetStateAsyncWithExternalValues(canGetUnsafeState)
+            : GetStateAsyncCore(canGetUnsafeState);
+
+    private Task<MultiProjectionState> GetStateAsyncWithExternalValues(bool canGetUnsafeState = true) =>
+        WithStateAsync(() => GetStateAsyncCore(canGetUnsafeState), persist: false, read: true);
+
+    private Task<MultiProjectionState> GetStateAsyncCore(bool canGetUnsafeState = true)
     {
+        if (_usesExternalValues && RebuildRequiredCore) throw new InvalidOperationException("Projection rebuild required.");
         var restoreBlocker = GetSnapshotRestoreBlocker();
         if (restoreBlocker is not null)
         {
@@ -207,7 +251,9 @@ public class GeneralMultiProjectionActor
 
         InitializeProjectorsIfNeeded();
 
-        return GetStateFromSingleAccessorAsync(canGetUnsafeState);
+        var result = GetStateFromSingleAccessorAsync(canGetUnsafeState);
+        if (_usesExternalValues && RebuildRequiredCore) throw new InvalidOperationException("Projection rebuild required.");
+        return result;
     }
 
     private SekibanProjectionFaultException CreateFaultException(ProjectionFaultDescriptor fault)
@@ -260,7 +306,15 @@ public class GeneralMultiProjectionActor
     private InvalidOperationException CreateRestoreInProgressException() =>
         new($"Snapshot restore is still in progress for projector '{_projectorName}'.");
 
-    public async Task<ProjectionHeadStatus> GetProjectionHeadStatusAsync()
+    public Task<ProjectionHeadStatus> GetProjectionHeadStatusAsync() =>
+        _usesExternalValues
+            ? GetProjectionHeadStatusAsyncWithExternalValues()
+            : GetProjectionHeadStatusAsyncCore();
+
+    private Task<ProjectionHeadStatus> GetProjectionHeadStatusAsyncWithExternalValues() =>
+        WithStateAsync(() => GetProjectionHeadStatusAsyncCore(), persist: false, read: true);
+
+    private async Task<ProjectionHeadStatus> GetProjectionHeadStatusAsyncCore()
     {
         ThrowIfSnapshotRestoreUnavailable();
         InitializeProjectorsIfNeeded();
@@ -276,7 +330,7 @@ public class GeneralMultiProjectionActor
             // before propagating the original failure to the caller.
             try
             {
-                dualAccessor.PromoteBufferedEvents(safeWindowThreshold, _domain);
+                if (!_usesExternalValues || _reloadRequired is null) dualAccessor.PromoteBufferedEvents(safeWindowThreshold, _domain);
             }
             catch (Exception exception)
             {
@@ -293,8 +347,8 @@ public class GeneralMultiProjectionActor
             return CreateProjectionHeadStatus(projectorVersion, current, consistent);
         }
 
-        var currentState = await GetStateAsync(canGetUnsafeState: true);
-        var consistentState = await GetStateAsync(canGetUnsafeState: false);
+        var currentState = await GetStateAsyncCore(canGetUnsafeState: true);
+        var consistentState = await GetStateAsyncCore(canGetUnsafeState: false);
 
         return CreateProjectionHeadStatus(
             projectorVersion,
@@ -303,10 +357,26 @@ public class GeneralMultiProjectionActor
     }
 
     public Task SetCurrentState(SerializableMultiProjectionState state) =>
+        _usesExternalValues
+            ? SetCurrentStateWithExternalValues(state)
+            : SetCurrentStateCore(state);
+
+    private Task SetCurrentStateWithExternalValues(SerializableMultiProjectionState state) =>
+        WithStateAsync(() => SetCurrentStateCore(state));
+
+    private Task SetCurrentStateCore(SerializableMultiProjectionState state) =>
         SetCurrentStateCoreAsync(state, payloadStream: null, CancellationToken.None, validateProjectorVersion: true);
 
     // Compatibility restore: ignore projector version mismatch and restore snapshot payload as-is.
     public Task SetCurrentStateIgnoringVersion(SerializableMultiProjectionState state) =>
+        _usesExternalValues
+            ? SetCurrentStateIgnoringVersionWithExternalValues(state)
+            : SetCurrentStateIgnoringVersionCore(state);
+
+    private Task SetCurrentStateIgnoringVersionWithExternalValues(SerializableMultiProjectionState state) =>
+        WithStateAsync(() => SetCurrentStateIgnoringVersionCore(state));
+
+    private Task SetCurrentStateIgnoringVersionCore(SerializableMultiProjectionState state) =>
         SetCurrentStateCoreAsync(state, payloadStream: null, CancellationToken.None, validateProjectorVersion: false);
 
     /// <summary>
@@ -315,6 +385,18 @@ public class GeneralMultiProjectionActor
     ///     or tracking metadata is published.
     /// </summary>
     public Task SetResolvedSnapshotAsync(
+        ResolvedSnapshotRestore snapshot,
+        CancellationToken cancellationToken = default) =>
+        _usesExternalValues
+            ? SetResolvedSnapshotAsyncWithExternalValues(snapshot, cancellationToken)
+            : SetResolvedSnapshotAsyncCore(snapshot, cancellationToken);
+
+    private Task SetResolvedSnapshotAsyncWithExternalValues(
+        ResolvedSnapshotRestore snapshot,
+        CancellationToken cancellationToken = default) =>
+        WithStateAsync(() => SetResolvedSnapshotAsyncCore(snapshot, cancellationToken));
+
+    private Task SetResolvedSnapshotAsyncCore(
         ResolvedSnapshotRestore snapshot,
         CancellationToken cancellationToken = default)
     {
@@ -333,6 +415,7 @@ public class GeneralMultiProjectionActor
         bool validateProjectorVersion)
     {
         ThrowIfSnapshotRestoreInProgress();
+        if (_usesExternalValues) _externalStateGeneration++;
         // A fresh actor has no published payload or tracking metadata that could be served stale. Keep its long-standing
         // version-mismatch behavior: the failed initial restore leaves it available for a normal empty-state rebuild.
         // Once an accessor exists, however, every failed replacement restore must quarantine the prior checkpoint.
@@ -552,7 +635,15 @@ public class GeneralMultiProjectionActor
         }
     }
 
-    public async Task<SerializedMultiProjectionStatePayload> BuildSerializedStatePayloadAsync(bool canGetUnsafeState)
+    public Task<SerializedMultiProjectionStatePayload> BuildSerializedStatePayloadAsync(bool canGetUnsafeState) =>
+        _usesExternalValues
+            ? BuildSerializedStatePayloadAsyncWithExternalValues(canGetUnsafeState)
+            : BuildSerializedStatePayloadAsyncCore(canGetUnsafeState);
+
+    private Task<SerializedMultiProjectionStatePayload> BuildSerializedStatePayloadAsyncWithExternalValues(bool canGetUnsafeState) =>
+        WithStateAsync(() => BuildSerializedStatePayloadAsyncCore(canGetUnsafeState), persist: true, read: true);
+
+    private async Task<SerializedMultiProjectionStatePayload> BuildSerializedStatePayloadAsyncCore(bool canGetUnsafeState)
     {
         var restoreBlocker = GetSnapshotRestoreBlocker();
         if (restoreBlocker is not null)
@@ -561,7 +652,7 @@ public class GeneralMultiProjectionActor
         }
 
         InitializeProjectorsIfNeeded();
-        var multiProjectionState = await GetStateAsync(canGetUnsafeState);
+        var multiProjectionState = await GetStateAsyncCore(canGetUnsafeState);
         var payload = multiProjectionState.Payload;
         var projectorVersion = _types.GetProjectorVersion(_projectorName);
 
@@ -591,13 +682,29 @@ public class GeneralMultiProjectionActor
     /// <summary>
     ///     Returns a snapshot envelope, optionally offloading the payload when an accessor and threshold are provided.
     /// </summary>
-    public async Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeAsync(
+    public Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeAsync(
+        bool canGetUnsafeState = true,
+        IBlobStorageSnapshotAccessor? blobAccessor = null,
+        int offloadThresholdBytes = int.MaxValue,
+        CancellationToken cancellationToken = default) =>
+        _usesExternalValues
+            ? BuildSnapshotEnvelopeAsyncWithExternalValues(canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken)
+            : BuildSnapshotEnvelopeAsyncCore(canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken);
+
+    private Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeAsyncWithExternalValues(
+        bool canGetUnsafeState = true,
+        IBlobStorageSnapshotAccessor? blobAccessor = null,
+        int offloadThresholdBytes = int.MaxValue,
+        CancellationToken cancellationToken = default) =>
+        WithStateAsync(() => BuildSnapshotEnvelopeAsyncCore(canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken), persist: true, read: true);
+
+    private async Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeAsyncCore(
         bool canGetUnsafeState = true,
         IBlobStorageSnapshotAccessor? blobAccessor = null,
         int offloadThresholdBytes = int.MaxValue,
         CancellationToken cancellationToken = default)
     {
-        var payload = await BuildSerializedStatePayloadAsync(canGetUnsafeState);
+        var payload = await BuildSerializedStatePayloadAsyncCore(canGetUnsafeState);
         if (blobAccessor is not null &&
             offloadThresholdBytes > 0 &&
             payload.PayloadBytes.LongLength > offloadThresholdBytes)
@@ -630,7 +737,25 @@ public class GeneralMultiProjectionActor
     ///     inline payloads are, by definition, below the offload threshold.
     ///     If no buffer provider is supplied the method falls back to <see cref="BuildSnapshotEnvelopeAsync" />.
     /// </summary>
-    public async Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeStreamFirstAsync(
+    public Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeStreamFirstAsync(
+        ISnapshotPayloadBufferProvider? payloadBufferProvider,
+        bool canGetUnsafeState = true,
+        IBlobStorageSnapshotAccessor? blobAccessor = null,
+        int offloadThresholdBytes = int.MaxValue,
+        CancellationToken cancellationToken = default) =>
+        _usesExternalValues
+            ? BuildSnapshotEnvelopeStreamFirstAsyncWithExternalValues(payloadBufferProvider, canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken)
+            : BuildSnapshotEnvelopeStreamFirstAsyncCore(payloadBufferProvider, canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken);
+
+    private Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeStreamFirstAsyncWithExternalValues(
+        ISnapshotPayloadBufferProvider? payloadBufferProvider,
+        bool canGetUnsafeState = true,
+        IBlobStorageSnapshotAccessor? blobAccessor = null,
+        int offloadThresholdBytes = int.MaxValue,
+        CancellationToken cancellationToken = default) =>
+        WithStateAsync(() => BuildSnapshotEnvelopeStreamFirstAsyncCore(payloadBufferProvider, canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken), persist: true, read: true);
+
+    private async Task<SerializableMultiProjectionStateEnvelope> BuildSnapshotEnvelopeStreamFirstAsyncCore(
         ISnapshotPayloadBufferProvider? payloadBufferProvider,
         bool canGetUnsafeState = true,
         IBlobStorageSnapshotAccessor? blobAccessor = null,
@@ -646,7 +771,7 @@ public class GeneralMultiProjectionActor
         // Without a spill buffer we cannot stream-first; fall back to the legacy path.
         if (payloadBufferProvider is null)
         {
-            return await BuildSnapshotEnvelopeAsync(
+            return await BuildSnapshotEnvelopeAsyncCore(
                 canGetUnsafeState,
                 blobAccessor,
                 offloadThresholdBytes,
@@ -655,7 +780,7 @@ public class GeneralMultiProjectionActor
 
         InitializeProjectorsIfNeeded();
 
-        var multiProjectionState = await GetStateAsync(canGetUnsafeState);
+        var multiProjectionState = await GetStateAsyncCore(canGetUnsafeState);
         var payload = multiProjectionState.Payload;
         var payloadType = payload.GetType();
         var payloadTypeName = payloadType.FullName ?? payloadType.Name;
@@ -783,15 +908,39 @@ public class GeneralMultiProjectionActor
     public Task<SerializableMultiProjectionStateEnvelope> GetSnapshotAsync(
         bool canGetUnsafeState = true,
         CancellationToken cancellationToken = default) =>
-        BuildSnapshotEnvelopeAsync(canGetUnsafeState, null, int.MaxValue, cancellationToken);
+        _usesExternalValues
+            ? GetSnapshotAsyncWithExternalValues(canGetUnsafeState, cancellationToken)
+            : GetSnapshotAsyncCore(canGetUnsafeState, cancellationToken);
+
+    private Task<SerializableMultiProjectionStateEnvelope> GetSnapshotAsyncWithExternalValues(
+        bool canGetUnsafeState = true,
+        CancellationToken cancellationToken = default) =>
+        WithStateAsync(() => GetSnapshotAsyncCore(canGetUnsafeState, cancellationToken), persist: true, read: true);
+
+    private Task<SerializableMultiProjectionStateEnvelope> GetSnapshotAsyncCore(
+        bool canGetUnsafeState = true,
+        CancellationToken cancellationToken = default) =>
+        BuildSnapshotEnvelopeAsyncCore(canGetUnsafeState, null, int.MaxValue, cancellationToken);
 
     private async Task<SerializableMultiProjectionState> BuildSerializableStateAsync(bool canGetUnsafeState) =>
-        (await BuildSerializedStatePayloadAsync(canGetUnsafeState)).ToInlineState();
+        (await BuildSerializedStatePayloadAsyncCore(canGetUnsafeState)).ToInlineState();
 
     /// <summary>
     ///     Restores this actor from a snapshot envelope containing an inline payload.
     /// </summary>
-    public async Task SetSnapshotAsync(SerializableMultiProjectionStateEnvelope envelope, CancellationToken cancellationToken = default)
+    public Task SetSnapshotAsync(
+        SerializableMultiProjectionStateEnvelope envelope,
+        CancellationToken cancellationToken = default) =>
+        _usesExternalValues
+            ? SetSnapshotAsyncWithExternalValues(envelope, cancellationToken)
+            : SetSnapshotAsyncCore(envelope, cancellationToken);
+
+    private Task SetSnapshotAsyncWithExternalValues(
+        SerializableMultiProjectionStateEnvelope envelope,
+        CancellationToken cancellationToken = default) =>
+        WithStateAsync(() => SetSnapshotAsyncCore(envelope, cancellationToken));
+
+    private async Task SetSnapshotAsyncCore(SerializableMultiProjectionStateEnvelope envelope, CancellationToken cancellationToken = default)
     {
         if (envelope.IsOffloaded)
         {
@@ -814,7 +963,23 @@ public class GeneralMultiProjectionActor
     ///     and returns the data needed for persistence (JSON and safe position).
     ///     Size limit is controlled by GeneralMultiProjectionActorOptions.MaxSnapshotSerializedSizeBytes (<=0 to disable).
     /// </summary>
-    public async Task<SnapshotPersistenceData> BuildSnapshotForPersistenceAsync(
+    public Task<SnapshotPersistenceData> BuildSnapshotForPersistenceAsync(
+        bool canGetUnsafeState = false,
+        IBlobStorageSnapshotAccessor? blobAccessor = null,
+        int offloadThresholdBytes = int.MaxValue,
+        CancellationToken cancellationToken = default) =>
+        _usesExternalValues
+            ? BuildSnapshotForPersistenceAsyncWithExternalValues(canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken)
+            : BuildSnapshotForPersistenceAsyncCore(canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken);
+
+    private Task<SnapshotPersistenceData> BuildSnapshotForPersistenceAsyncWithExternalValues(
+        bool canGetUnsafeState = false,
+        IBlobStorageSnapshotAccessor? blobAccessor = null,
+        int offloadThresholdBytes = int.MaxValue,
+        CancellationToken cancellationToken = default) =>
+        WithStateAsync(() => BuildSnapshotForPersistenceAsyncCore(canGetUnsafeState, blobAccessor, offloadThresholdBytes, cancellationToken), persist: true, read: true);
+
+    private async Task<SnapshotPersistenceData> BuildSnapshotForPersistenceAsyncCore(
         bool canGetUnsafeState = false,
         IBlobStorageSnapshotAccessor? blobAccessor = null,
         int offloadThresholdBytes = int.MaxValue,
@@ -830,8 +995,8 @@ public class GeneralMultiProjectionActor
         // snapshot from the old payload would allow persistence and later compaction to discard the retained repair input.
         // ForcePromoteBufferedEvents has already recorded deferred replay provenance through the actor's normal
         // first-observed-fault path; its exception propagates as the same instance, neither wrapped nor captured again.
-        ForcePromoteBufferedEvents();
-        var envelope = await BuildSnapshotEnvelopeAsync(
+        ForcePromoteBufferedEventsCore();
+        var envelope = await BuildSnapshotEnvelopeAsyncCore(
             canGetUnsafeState,
             blobAccessor,
             offloadThresholdBytes,
@@ -854,12 +1019,20 @@ public class GeneralMultiProjectionActor
         }
 
         // Safe position for hosts to persist
-        var safePosition = await GetSafeLastSortableUniqueIdAsync();
+        var safePosition = await GetSafeLastSortableUniqueIdAsyncCore();
         var json = Encoding.UTF8.GetString(jsonStream.GetBuffer(), 0, (int)size);
         return new SnapshotPersistenceData(json, (int)size, safePosition);
     }
 
-    public async Task<bool> IsSortableUniqueIdReceived(string sortableUniqueId)
+    public Task<bool> IsSortableUniqueIdReceived(string sortableUniqueId) =>
+        _usesExternalValues
+            ? IsSortableUniqueIdReceivedWithExternalValues(sortableUniqueId)
+            : IsSortableUniqueIdReceivedCore(sortableUniqueId);
+
+    private Task<bool> IsSortableUniqueIdReceivedWithExternalValues(string sortableUniqueId) =>
+        WithStateAsync(() => IsSortableUniqueIdReceivedCore(sortableUniqueId), persist: false, read: true);
+
+    private async Task<bool> IsSortableUniqueIdReceivedCore(string sortableUniqueId)
     {
         if (string.IsNullOrEmpty(sortableUniqueId))
         {
@@ -882,7 +1055,15 @@ public class GeneralMultiProjectionActor
     /// <summary>
     ///     Gets the last safe (persisted) sortable unique id. Used by hosts to persist SafeLastPosition.
     /// </summary>
-    public async Task<string> GetSafeLastSortableUniqueIdAsync()
+    public Task<string> GetSafeLastSortableUniqueIdAsync() =>
+        _usesExternalValues
+            ? GetSafeLastSortableUniqueIdAsyncWithExternalValues()
+            : GetSafeLastSortableUniqueIdAsyncCore();
+
+    private Task<string> GetSafeLastSortableUniqueIdAsyncWithExternalValues() =>
+        WithStateAsync(() => GetSafeLastSortableUniqueIdAsyncCore(), persist: false, read: true);
+
+    private async Task<string> GetSafeLastSortableUniqueIdAsyncCore()
     {
         ThrowIfSnapshotRestoreUnavailable();
         InitializeProjectorsIfNeeded();
@@ -901,7 +1082,7 @@ public class GeneralMultiProjectionActor
     // GetStateAsync still propagates.
     private async Task<MultiProjectionState?> TryGetStateAsync(bool canGetUnsafeState)
     {
-        var stateRead = GetStateAsync(canGetUnsafeState);
+        var stateRead = GetStateAsyncCore(canGetUnsafeState);
         try
         {
             return await stateRead;
@@ -920,14 +1101,17 @@ public class GeneralMultiProjectionActor
         }
     }
 
-    private void ApplyEventToSingleState(Event ev, SortableUniqueId safeWindowThreshold)
+    private void ApplyEventToSingleState(Event ev, SortableUniqueId safeWindowThreshold, IReadOnlyDictionary<ExternalValueRef, ExternalValue>? values = null)
     {
         if (_singleStateAccessor is IDualStateAccessor dualAccessor)
         {
             // Use IDualStateAccessor for type-safe event processing without reflection
             try
             {
-                dualAccessor = dualAccessor.ProcessEventAs(ev, safeWindowThreshold, _domain);
+                if (values is not null)
+                    ((IExternalValueEventProcessor)dualAccessor).ProcessEventWithValues(ev, safeWindowThreshold, _domain, values);
+                else
+                    dualAccessor = dualAccessor.ProcessEventAs(ev, safeWindowThreshold, _domain);
 
                 // Update tracking
                 _unsafeLastEventId = ev.Id;
@@ -1109,6 +1293,12 @@ public class GeneralMultiProjectionActor
 
     public void ForcePromoteBufferedEvents()
     {
+        if (_usesExternalValues) WithState(() => { ThrowIfReloadRequired(); ForcePromoteBufferedEventsCore(); });
+        else ForcePromoteBufferedEventsCore();
+    }
+
+    private void ForcePromoteBufferedEventsCore()
+    {
         ThrowIfSnapshotRestoreUnavailable();
         if (_singleStateAccessor is IDualStateAccessor dualAccessor)
         {
@@ -1146,6 +1336,12 @@ public class GeneralMultiProjectionActor
 
     public void CompactSafeHistory()
     {
+        if (_usesExternalValues) WithState(() => { ThrowIfReloadRequired(); CompactSafeHistoryCore(); });
+        else CompactSafeHistoryCore();
+    }
+
+    private void CompactSafeHistoryCore()
+    {
         ThrowIfSnapshotRestoreUnavailable();
         if (_singleStateAccessor is IDualStateAccessor dualAccessor)
         {
@@ -1166,8 +1362,10 @@ public class GeneralMultiProjectionActor
     ///     with a full ordered rebuild from the authoritative event store — NOT the G14 fault path. Visible to the Orleans
     ///     host via InternalsVisibleTo; not part of the public surface.
     /// </summary>
-    internal bool RebuildRequired =>
-        _singleStateAccessor is IDualStateRebuildSignals signals && signals.RebuildRequired;
+    internal bool RebuildRequired => _usesExternalValues
+        ? WithState(() => RebuildRequiredCore)
+        : RebuildRequiredCore;
+    private bool RebuildRequiredCore => _singleStateAccessor is IDualStateRebuildSignals signals && signals.RebuildRequired;
 
     /// <summary>SEK-G20: the offending event id behind <see cref="RebuildRequired" /> (null if none). Internal seam.</summary>
     internal string? RebuildOffendingEventId =>
@@ -1187,6 +1385,12 @@ public class GeneralMultiProjectionActor
         _singleStateAccessor is IDualStateRebuildSignals signals ? signals.RebuildSignaledAtUtc : null;
 
     public void ForcePromoteAllBufferedEvents()
+    {
+        if (_usesExternalValues) WithState(() => { ThrowIfReloadRequired(); ForcePromoteAllBufferedEventsCore(); });
+        else ForcePromoteAllBufferedEventsCore();
+    }
+
+    private void ForcePromoteAllBufferedEventsCore()
     {
         ThrowIfSnapshotRestoreUnavailable();
         if (_singleStateAccessor is IDualStateAccessor dualAccessor)
@@ -1256,7 +1460,7 @@ public class GeneralMultiProjectionActor
                 // Promote buffered events before reading unsafe state
                 try
                 {
-                    dualAccessor.PromoteBufferedEvents(safeWindowThreshold, _domain);
+                    if (!_usesExternalValues || _reloadRequired is null) dualAccessor.PromoteBufferedEvents(safeWindowThreshold, _domain);
                 }
                 catch (Exception exception)
                 {
@@ -1291,7 +1495,7 @@ public class GeneralMultiProjectionActor
                 // Promote buffered events and get safe state
                 try
                 {
-                    dualAccessor.PromoteBufferedEvents(safeWindowThreshold, _domain);
+                    if (!_usesExternalValues || _reloadRequired is null) dualAccessor.PromoteBufferedEvents(safeWindowThreshold, _domain);
                 }
                 catch (Exception exception)
                 {
@@ -1371,7 +1575,15 @@ public class GeneralMultiProjectionActor
     /// <summary>
     ///     Get the unsafe state which includes all events including those within SafeWindow
     /// </summary>
-    public Task<MultiProjectionState> GetUnsafeStateAsync()
+    public Task<MultiProjectionState> GetUnsafeStateAsync() =>
+        _usesExternalValues
+            ? GetUnsafeStateAsyncWithExternalValues()
+            : GetUnsafeStateAsyncCore();
+
+    private Task<MultiProjectionState> GetUnsafeStateAsyncWithExternalValues() =>
+        WithStateAsync(() => GetUnsafeStateAsyncCore(), persist: false, read: true);
+
+    private Task<MultiProjectionState> GetUnsafeStateAsyncCore()
     {
         var restoreBlocker = GetSnapshotRestoreBlocker();
         if (restoreBlocker is not null)
@@ -1382,7 +1594,7 @@ public class GeneralMultiProjectionActor
         InitializeProjectorsIfNeeded();
 
         // Always get unsafe state
-        return GetStateAsync(canGetUnsafeState: true);
+        return GetStateAsyncCore(canGetUnsafeState: true);
     }
 
     private void InitializeProjectorsIfNeeded()
@@ -1446,7 +1658,12 @@ public class GeneralMultiProjectionActor
     ///     Public helper to obtain current safe window threshold without triggering state mutation.
     ///     (Primarily used to supply query context metadata.)
     /// </summary>
-    public SortableUniqueId PeekCurrentSafeWindowThreshold()
+    public SortableUniqueId PeekCurrentSafeWindowThreshold() =>
+        _usesExternalValues
+            ? WithState(() => PeekCurrentSafeWindowThresholdCore())
+            : PeekCurrentSafeWindowThresholdCore();
+
+    private SortableUniqueId PeekCurrentSafeWindowThresholdCore()
     {
         ThrowIfSnapshotRestoreUnavailable();
         return GetSafeWindowThreshold();
@@ -1529,4 +1746,172 @@ public class GeneralMultiProjectionActor
             state.Version,
             ProjectionHeadStatusUtilities.NormalizeSortableUniqueId(state.LastSortableUniqueId));
 
+
+    // Public state entries branch before constructing external-only delegates, preserving the ordinary path's allocations.
+    private readonly bool _usesExternalValues;
+    // SemaphoreSlim never allocates a wait handle here; gates live for the lifetime of this actor.
+    private readonly SemaphoreSlim? _applyGate;
+    private readonly SemaphoreSlim? _stateGate;
+    private ExternalValueUnavailableException? _reloadRequired;
+    private long _externalStateGeneration;
+    internal bool UsesExternalValues => _usesExternalValues;
+    internal bool ExternalValueReloadRequired => _usesExternalValues && WithState(() => _reloadRequired is not null);
+
+    private TState WithState<TState>(Func<TState> action)
+    {
+        _stateGate!.Wait();
+        try { return action(); }
+        finally { _stateGate.Release(); }
+    }
+    private void WithState(Action action)
+    {
+        _stateGate!.Wait();
+        try { action(); }
+        finally { _stateGate.Release(); }
+    }
+    // Snapshot/restore cores can await. Take the gate asynchronously and hold it across those awaits;
+    // every internal call uses an unlocked core, so synchronous Wait entries never re-enter this gate.
+    // Force an uncaptured continuation even for an immediately available gate. Async snapshot cores (and
+    // blob/stream implementations they invoke) then cannot capture a caller's synchronization context while
+    // a synchronous entry on that context is waiting for this gate.
+    private async Task<TState> WithStateAsync<TState>(Func<Task<TState>> action, bool persist, bool read)
+    {
+        await _stateGate!.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        try
+        {
+            if (persist) ThrowIfReloadRequired();
+            if (read && RebuildRequiredCore) throw new InvalidOperationException("Projection rebuild required.");
+            var result = await action().ConfigureAwait(false);
+            if (read && RebuildRequiredCore) throw new InvalidOperationException("Projection rebuild required.");
+            return result;
+        }
+        finally { _stateGate.Release(); }
+    }
+    private async Task WithStateAsync(Func<Task> action)
+    {
+        await _stateGate!.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        try { await action().ConfigureAwait(false); }
+        finally { _stateGate.Release(); }
+    }
+    private void ThrowIfReloadRequired()
+    {
+        if (_reloadRequired is not null) throw _reloadRequired;
+    }
+
+    private async Task ApplyExternalBatchAsync(IReadOnlyList<Event>? events,
+        IReadOnlyList<SerializableEvent>? serializableEvents, bool finishedCatchUp, EventSource source)
+    {
+        await _applyGate!.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            List<Event> ordered;
+            SerializableEvent? poison = null;
+            Exception? poisonError = null;
+            IMultiProjectionPayload? wrapper;
+            long stateGeneration;
+            await _stateGate!.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                ThrowIfReloadRequired();
+                ThrowIfFaulted();
+                ThrowIfSnapshotRestoreUnavailable();
+                InitializeProjectorsIfNeeded();
+                wrapper = _singleStateAccessor;
+                stateGeneration = _externalStateGeneration;
+                if (events is not null)
+                    ordered = events.GroupBy(e => e.Id).Select(g => g.First())
+                        .OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal).ToList();
+                else
+                {
+                    ordered = new();
+                    foreach (var se in EnumerateOrderedDistinctSerializableEvents(serializableEvents!))
+                    {
+                        try
+                        {
+                            var payload = _domain.EventTypes.DeserializeEventPayload(se.EventPayloadName,
+                                Encoding.UTF8.GetString(se.Payload)) ?? throw new InvalidOperationException($"Unknown event type: {se.EventPayloadName}");
+                            ordered.Add(new Event(payload, se.SortableUniqueIdValue, se.EventPayloadName,
+                                se.Id, se.EventMetadata, se.Tags));
+                        }
+                        catch (Exception ex) { poison = se; poisonError = ex; break; }
+                    }
+                }
+            }
+            finally { _stateGate.Release(); }
+
+            var refsByEvent = ordered.ToDictionary(e => e.Id, e => e.Payload is IReferencesExternalValues refs
+                ? refs.GetExternalValueRefs().Distinct().ToArray() : Array.Empty<ExternalValueRef>());
+            var groups = refsByEvent.Values.SelectMany(r => r).Distinct().GroupBy(r => r.ProviderName).ToArray();
+            var resolved = new Dictionary<ExternalValueRef, ExternalValue>();
+            // Resolve configurations before any I/O. Unknown providers are terminal configuration faults.
+            var providers = new Dictionary<string, IExternalValueProvider>(StringComparer.Ordinal);
+            foreach (var group in groups)
+            {
+                if (!_options.ExternalValueProviders!.TryGet(group.Key, out var provider))
+                {
+                    var error = new InvalidOperationException($"External value provider '{group.Key}' is not registered.");
+                    WithState(() => CaptureFaultAndRethrow(ordered.First(e => refsByEvent[e.Id].Any(r => r.ProviderName == group.Key)), error));
+                    throw error;
+                }
+                providers.Add(group.Key, provider);
+            }
+            foreach (var group in groups)
+            {
+                var reference = group.First();
+                try
+                {
+                    var values = await providers[group.Key].GetManyAsync(group.Select(r => r.Id).ToArray(), CancellationToken.None)
+                        .ConfigureAwait(false);
+                    foreach (var r in group)
+                    {
+                        if (!values.TryGetValue(r.Id, out var value))
+                            throw new ExternalValueUnavailableException(r, new KeyNotFoundException($"Provider '{r.ProviderName}' omitted id '{r.Id}'."));
+                        resolved.Add(r, value);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    var unavailable = ex as ExternalValueUnavailableException ?? new ExternalValueUnavailableException(reference, ex);
+                    WithState(() => _reloadRequired ??= unavailable);
+                    throw unavailable;
+                }
+            }
+
+            await _stateGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                ThrowIfReloadRequired();
+                if (_fault is not null || GetSnapshotRestoreBlocker() is not null ||
+                    stateGeneration != _externalStateGeneration || !ReferenceEquals(wrapper, _singleStateAccessor))
+                {
+                    // No-ref batches can still race with a restore. Use a projector-local diagnostic reference.
+                    var reference = groups.SelectMany(g => g).FirstOrDefault();
+                    if (string.IsNullOrEmpty(reference.ProviderName)) reference = new ExternalValueRef(_projectorName, "state");
+                    _reloadRequired = new ExternalValueUnavailableException(reference,
+                        new InvalidOperationException("Projection state changed during external value preparation."));
+                    throw _reloadRequired;
+                }
+                _isCatchedUp = finishedCatchUp;
+                if (_options.EnableDynamicSafeWindow && source == EventSource.Stream && ordered.Count > 0)
+                    UpdateObservedLag(ordered);
+                var threshold = GetSafeWindowThreshold();
+                foreach (var ev in ordered)
+                {
+                    var values = refsByEvent[ev.Id].ToDictionary(r => r, r => resolved[r]);
+                    ApplyEventToSingleState(ev, threshold, values);
+                }
+                if (poison is not null) CaptureSerializableFaultAndRethrow(poison, poisonError!);
+            }
+            finally { _stateGate.Release(); }
+        }
+        finally { _applyGate.Release(); }
+    }
+
+    internal void MaintainExternalValues() => WithState(() =>
+    {
+        ThrowIfReloadRequired();
+        ThrowIfFaulted();
+        ForcePromoteBufferedEventsCore();
+        CompactSafeHistoryCore();
+    });
 }

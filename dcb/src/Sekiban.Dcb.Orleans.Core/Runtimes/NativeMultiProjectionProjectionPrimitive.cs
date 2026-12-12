@@ -26,6 +26,8 @@ public sealed class NativeMultiProjectionProjectionPrimitive : IMultiProjectionP
         GeneralMultiProjectionActorOptions? options = null,
         ILogger? logger = null)
     {
+        if (_domainTypes.MultiProjectorTypes is Sekiban.Dcb.Domains.IExternalValueMultiProjectorTypes external && external.UsesExternalValues(projectorName))
+            throw new NotSupportedException($"Projector '{projectorName}': the Orleans runtime for external values is not available in this version.");
         return CreateNativeAccumulator(projectorName, projectorVersion, options, logger);
     }
 

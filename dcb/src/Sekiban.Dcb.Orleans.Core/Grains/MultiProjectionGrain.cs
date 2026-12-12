@@ -324,7 +324,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             LargeSnapshotGcThresholdBytes = baseOptions.LargeSnapshotGcThresholdBytes,
             UseStreamingSnapshotIO = baseOptions.UseStreamingSnapshotIO,
             VerifySafeStateIsolation = baseOptions.VerifySafeStateIsolation,
-            ProjectorPersistenceOverrides = baseOptions.ProjectorPersistenceOverrides
+            ProjectorPersistenceOverrides = baseOptions.ProjectorPersistenceOverrides,
+            ExternalValueProviders = baseOptions.ExternalValueProviders
         };
 
     private sealed record CatchUpPersistDecision(

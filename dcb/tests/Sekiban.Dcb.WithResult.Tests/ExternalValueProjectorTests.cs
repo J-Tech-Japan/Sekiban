@@ -99,9 +99,9 @@ public class ExternalValueProjectorTests
         var domain = DcbDomainTypesExtensions.Simple(builder =>
             builder.AddMultiProjectorsFromNamespace(typeof(ValueProjector).Assembly, typeof(ValueProjector).Namespace!));
         Assert.True(((IExternalValueMultiProjectorTypes)domain.MultiProjectorTypes).UsesExternalValues(ValueProjector.MultiProjectorName));
-        var error = Assert.Throws<NotSupportedException>(() => new GeneralMultiProjectionActor(domain, ValueProjector.MultiProjectorName));
+        var error = Assert.Throws<InvalidOperationException>(() => new GeneralMultiProjectionActor(domain, ValueProjector.MultiProjectorName));
         Assert.Contains(ValueProjector.MultiProjectorName, error.Message);
-        Assert.Contains("runtime is not available", error.Message);
+        Assert.Contains("ExternalValueProviders", error.Message);
         Assert.NotNull(new GeneralMultiProjectionActor(domain, OrdinaryProjector.MultiProjectorName));
     }
 

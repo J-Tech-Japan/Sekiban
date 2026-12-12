@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using ResultBoxes;
 using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Commands;
@@ -20,7 +21,7 @@ namespace Sekiban.Dcb.InMemory;
 /// </summary>
 [Obsolete(
     "Moved to Sekiban.Dcb.WithResult.Testing (namespace Sekiban.Dcb.Testing). This type is volatile/in-process and is for tests only; it lives in a production package for historical reasons, which is how it reached production once. Behaviour is unchanged and it will not be removed before the next major version.")]
-public class InMemoryDcbExecutor : ISekibanExecutor, ISerializedSekibanDcbExecutor, IExecutorRuntimeDescriptorProvider
+public class InMemoryDcbExecutor : ISekibanExecutor, ISerializedSekibanDcbExecutor, IExecutorRuntimeDescriptorProvider, IDisposable, IAsyncDisposable
 {
     /// <summary>
     ///     In-process actors, this process only. A production host that resolves this executor is a production host
@@ -172,4 +173,69 @@ public class InMemoryDcbExecutor : ISekibanExecutor, ISerializedSekibanDcbExecut
         SerializedCommitRequest request,
         CancellationToken cancellationToken) =>
         ((ISerializedSekibanDcbExecutor)_inner).CommitSerializableEventsAsync(request, cancellationToken);
+
+    public InMemoryDcbExecutor(IExternalValueProviderRegistry registry, DcbDomainTypes domainTypes, IEventStore eventStore)
+        : this(registry, domainTypes, eventStore, null)
+    {
+    }
+
+    public InMemoryDcbExecutor(IExternalValueProviderRegistry registry,
+        DcbDomainTypes domainTypes,
+        IEventStore eventStore,
+        IExecutedUserProvider? executedUserProvider = null)
+    {
+        _domainTypes = domainTypes ?? throw new ArgumentNullException(nameof(domainTypes));
+        _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
+        _accessor = new InMemoryObjectAccessor(registry, _eventStore, _domainTypes);
+        var eventPublisher = new InMemoryMultiProjectionEventPublisher(_accessor);
+        _inner = new GeneralSekibanExecutor(_eventStore, _accessor, _domainTypes, eventPublisher, executedUserProvider);
+    }
+
+    public InMemoryDcbExecutor(IExternalValueProviderRegistry registry,
+        DcbDomainTypes domainTypes, IEventStore eventStore, TagConsistencyFenceOptions tagConsistencyFenceOptions,
+        ExecutorSizeGateOptions? executorSizeGateOptions = null, IExecutedUserProvider? executedUserProvider = null,
+        IServiceIdProvider? serviceIdProvider = null)
+        : this(InMemoryExecutorConstruction.WithExternalValues(registry, domainTypes, eventStore, tagConsistencyFenceOptions,
+            executorSizeGateOptions, executedUserProvider, serviceIdProvider))
+    {
+    }
+
+    public InMemoryDcbExecutor(IExternalValueProviderRegistry registry,
+        DcbDomainTypes domainTypes, IEventStore eventStore, IExecutedUserProvider? executedUserProvider,
+        ISortableUniqueIdGenerator sortableUniqueIdGenerator, SortableUniqueIdSeedCoordinator sortableUniqueIdSeedCoordinator,
+        IServiceIdProvider serviceIdProvider, TagConsistencyFenceOptions tagConsistencyFenceOptions,
+        ExecutorSizeGateOptions? executorSizeGateOptions = null)
+        : this(InMemoryExecutorConstruction.WithExternalValues(registry, domainTypes, eventStore, tagConsistencyFenceOptions,
+            executorSizeGateOptions, executedUserProvider, serviceIdProvider,
+            sortableUniqueIdGenerator, sortableUniqueIdSeedCoordinator))
+    {
+    }
+
+    public InMemoryDcbExecutor(IExternalValueProviderRegistry registry,
+        DcbDomainTypes domainTypes,
+        IEventStore eventStore,
+        IExecutedUserProvider? executedUserProvider,
+        ISortableUniqueIdGenerator sortableUniqueIdGenerator,
+        SortableUniqueIdSeedCoordinator sortableUniqueIdSeedCoordinator,
+        IServiceIdProvider serviceIdProvider)
+    {
+        _domainTypes = domainTypes ?? throw new ArgumentNullException(nameof(domainTypes));
+        _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
+        _accessor = new InMemoryObjectAccessor(registry, _eventStore, _domainTypes);
+        var eventPublisher = new InMemoryMultiProjectionEventPublisher(_accessor);
+        _inner = new GeneralSekibanExecutor(
+            _eventStore,
+            _accessor,
+            _domainTypes,
+            eventPublisher,
+            executedUserProvider,
+            sortableUniqueIdGenerator,
+            sortableUniqueIdSeedCoordinator,
+            serviceIdProvider);
+    }
+
+    public InMemoryDcbExecutor(IExternalValueProviderRegistry registry, DcbDomainTypes domainTypes) : this(registry, domainTypes, new InMemoryExecutorEventStore()) { }
+
+    public void Dispose() { _accessor.Dispose(); GC.SuppressFinalize(this); }
+    public async ValueTask DisposeAsync() { await _accessor.DisposeAsync().ConfigureAwait(false); GC.SuppressFinalize(this); }
 }

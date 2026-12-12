@@ -88,7 +88,12 @@ public class MultiProjectionGrainActorOptionsTests
         Assert.True(hostOptions.VerifySafeStateIsolation);
     }
 
-    private static object CreateDifferentValue(PropertyInfo property, object? initialValue) => initialValue switch
+    private static object CreateDifferentValue(PropertyInfo property, object? initialValue) =>
+        property.PropertyType == typeof(Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry)
+            ? new StubExternalValueProviderRegistry()
+            : CreateDifferentScalarValue(property, initialValue);
+
+    private static object CreateDifferentScalarValue(PropertyInfo property, object? initialValue) => initialValue switch
     {
         bool value => !value,
         int value => value + 1,
@@ -102,4 +107,16 @@ public class MultiProjectionGrainActorOptionsTests
         _ => throw new InvalidOperationException(
             $"Add a non-default value generator for option {property.Name} ({property.PropertyType}).")
     };
+
+    private sealed class StubExternalValueProviderRegistry : Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry
+    {
+        public IReadOnlyCollection<string> ProviderNames { get; } = [];
+        public bool TryGet(string providerName, out Sekiban.Dcb.ExternalValues.IExternalValueProvider provider)
+        {
+            provider = null!;
+            return false;
+        }
+        public Sekiban.Dcb.ExternalValues.IExternalValueProvider Get(string providerName) =>
+            throw new KeyNotFoundException(providerName);
+    }
 }
