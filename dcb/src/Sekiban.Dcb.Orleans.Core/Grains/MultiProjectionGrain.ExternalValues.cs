@@ -21,6 +21,9 @@ public partial class MultiProjectionGrain
     private bool _externalRebuild;
     private bool _needDurableRebuild;
     private string? _failedMinimum;
+    private Guid _failedMinimumId;
+    internal const int MaxConsecutiveRestoreFailures = 3;
+    private int _restoreFailures;
     private string? _durableSnapshotPosition;
     private ExternalValueUnavailableException? _unavailable;
     private IDisposable? _reloadTimer;
@@ -37,11 +40,42 @@ public partial class MultiProjectionGrain
         !string.IsNullOrEmpty(position) && !string.IsNullOrEmpty(_durableSnapshotPosition) &&
         string.CompareOrdinal(position, _durableSnapshotPosition) <= 0;
 
+    // Check under the gate even when a restore cleared the latch while this delivery waited.
+    private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events)
+    {
+        if (!ReloadBlocked)
+        {
+            if (string.IsNullOrEmpty(_durableSnapshotPosition) || !events.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
+            _reloadInProgress = true;
+            _catchUpTimer?.Dispose();
+            _catchUpTimer = null;
+            _catchUpProgress.IsActive = false;
+        }
+        await ObserveFailedDeliveryAsync(events);
+        ScheduleReload();
+        return true;
+    }
+
+    private void ClearExternalReload()
+    {
+        _reloadTimer?.Dispose();
+        _reloadTimer = null;
+        _reloadInProgress = false;
+        _needDurableRebuild = false;
+        _failedMinimum = null;
+        _failedMinimumId = default;
+        _unavailable = null;
+        _restoreFailures = 0;
+    }
+
     private async Task ObserveFailedDeliveryAsync(IEnumerable<SerializableEvent> events)
     {
         foreach (var ev in events)
             if (_failedMinimum is null || string.CompareOrdinal(ev.SortableUniqueIdValue, _failedMinimum) < 0)
+            {
                 _failedMinimum = ev.SortableUniqueIdValue;
+                _failedMinimumId = ev.Id;
+            }
 
         if (!_externalRebuild && BehindSnapshot(_failedMinimum))
         {
@@ -93,9 +127,7 @@ public partial class MultiProjectionGrain
                     ScheduleReload();
                     return;
                 }
-                _reloadInProgress = false;
-                _failedMinimum = null;
-                _unavailable = null;
+                ClearExternalReload();
             }
             catch (Exception ex)
             {
@@ -138,6 +170,7 @@ public partial class MultiProjectionGrain
             await _multiProjectionStateStore.GetLatestForVersionAsync(name, version, CancellationToken.None);
         if (record != null)
         {
+            if (_durableSnapshotPosition != record.LastSortableUniqueId) _restoreFailures = 0;
             _durableSnapshotPosition = record.LastSortableUniqueId;
             if (BehindSnapshot(_failedMinimum))
             {
@@ -145,10 +178,21 @@ public partial class MultiProjectionGrain
                 await StartExternalRebuildAsync();
                 return;
             }
-            await using var stream = await _multiProjectionStateStore!.OpenStateDataReadStreamAsync(record, CancellationToken.None);
-            if (stream.CanSeek) stream.Position = 0;
-            if (!await candidate.RestoreSnapshotFromStreamAsync(stream, CancellationToken.None))
-                throw new InvalidOperationException("External checkpoint restore was declined.");
+            try
+            {
+                await using var stream = await _multiProjectionStateStore!.OpenStateDataReadStreamAsync(record, CancellationToken.None);
+                if (stream.CanSeek) stream.Position = 0;
+                if (!await candidate.RestoreSnapshotFromStreamAsync(stream, CancellationToken.None))
+                    throw new InvalidOperationException("External checkpoint restore was declined.");
+            }
+            catch (Exception ex)
+            {
+                if (++_restoreFailures < MaxConsecutiveRestoreFailures) throw;
+                _logger.LogWarning(ex, "Retiring unrestorable checkpoint for {ProjectorName}", name);
+                _needDurableRebuild = true;
+                await StartExternalRebuildAsync();
+                return;
+            }
         }
 
         if (slot is { IsActive: true }) _checkpointMutation!.AdoptActive(slot);
@@ -165,10 +209,11 @@ public partial class MultiProjectionGrain
         VerifyPinnedProjectionStatusWriterIdentityAfterHostRecreation();
     }
 
+    // This stream turn can wait on the apply gate while catch-up awaits a slow provider.
+    // Queries without AlwaysInterleave then wait behind the stream turn.
     private async Task DeliverStreamAsync(IEnumerable<SerializableEvent> events)
     {
         using var lease = await EnterApplyAsync();
-        if (ReloadBlocked) await ObserveFailedDeliveryAsync(events);
-        else EnqueueStreamEvents(events);
+        if (!await HandleExternalDeliveryAsync(events)) EnqueueStreamEvents(events);
     }
 }

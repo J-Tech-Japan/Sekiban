@@ -19,6 +19,13 @@ namespace Sekiban.Dcb.Orleans.Tests;
 
 public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 {
+    private sealed class CorruptSnapshotStore : InMemoryMultiProjectionStateStore, IMultiProjectionStateStore
+    {
+        Task<Stream> IMultiProjectionStateStore.OpenStateDataReadStreamAsync(
+            MultiProjectionStateRecord record, CancellationToken cancellationToken) =>
+            Task.FromResult<Stream>(new MemoryStream("invalid snapshot"u8.ToArray()));
+    }
+
     private sealed class DualReadStore(IReadOnlyList<SerializableEvent> events)
         : ProductionCatchUpEventStore([], events: events), IStreamingSerializableEventStore
     {
@@ -141,6 +148,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return new NoOpDisposable();
         }));
         SetPrivateField(grain, "_testCatchUpTimer", (Func<IDisposable>)(() => new ManuallyTickedCatchUpTimer(grain)));
+        if (path == "timer") SetPrivateField(grain, "_lastTraversedSortableUniqueId", "0");
         if (path == "timer") await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
         if (path == "pending")
         {
@@ -176,6 +184,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         if (path is "add" or "refresh")
             await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => applying);
         else await applying;
+        if (path == "timer") Assert.Equal("0", GetPrivateField<string>(grain, "_lastTraversedSortableUniqueId"));
         await persist.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[1]]));
         Assert.Empty(GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds"));
@@ -195,6 +204,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
         Assert.NotSame(host, replacement);
         await Tick();
+        if (path == "timer")
+            Assert.Equal(events[^1].SortableUniqueIdValue, GetPrivateField<string>(grain, "_lastTraversedSortableUniqueId"));
         var state = await replacement.GetStateAsync(true);
         var fresh = factory.Create(name, options);
         await fresh.AddSerializableEventsAsync(events);
@@ -205,6 +216,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     }
 
     [Theory]
+    [InlineData("queued-stream")]
+    [InlineData("queued-add")]
+    [InlineData("corrupt")]
+    [InlineData("reset")]
     [InlineData("snapshot")]
     [InlineData("early")]
     [InlineData("late-stream")]
@@ -231,7 +246,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             scenario == "poison" && i == 2 ? "{\"fail\":true}"u8.ToArray() : "{}"u8.ToArray(),
             SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(i - 5), Guid.NewGuid()), Guid.NewGuid(),
             new EventMetadata("aggregate", "command", "test"), [], "Referenced")).ToArray();
-        var old = scenario is "early" or "late-stream" or "late-add";
+        var queued = scenario is "queued-stream" or "queued-add";
+        var old = queued || scenario is "reset" or "early" or "late-stream" or "late-add";
         var store = new CursorAwareProductionCatchUpEventStore(old ? events : events[1..]);
         var snapshots = new ParkedCheckpointReadStore();
         var persistent = new RecordingPersistentState<MultiProjectionGrainState>();
@@ -239,7 +255,12 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         MultiProjectionGrain Create()
         {
             var instance = CreateGrain(store, factory.Create(name, options), actorOptions: options, processedEvents: [],
-                checkpointStore: snapshots, hostFactory: factory, persistentState: persistent);
+                checkpointStore: scenario switch
+                {
+                    "reset" => new CheckpointNonCapableFailClosedTests.NonCapableStore(),
+                    "corrupt" => new CorruptSnapshotStore(),
+                    _ => snapshots
+                }, hostFactory: factory, persistentState: persistent);
             SetPrivateField(instance, "_projectorName", name);
             SetPrivateField(instance, "_grainKey", name);
             SetPrivateField(instance, "_mergedActorOptions", options);
@@ -281,11 +302,22 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             GetPrivateField<FirstQueryCatchUpGate>(grain, "_firstQueryGate").Arm();
         }
 
+        if (scenario == "reset")
+        {
+            await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[..1]]);
+            Assert.NotNull(persistent.State.FaultMessage);
+            Assert.Equal(events[0].SortableUniqueIdValue, persistent.State.FaultPosition);
+            memory.SetUnavailable(false);
+            await InvokePrivateTaskAsync(grain, "ResetProjectionFaultCoreAsync",
+                [new ResetProjectionFaultRequest(name, events[0].Id.ToString(), events[0].SortableUniqueIdValue)]);
+            Assert.Equal("VVV", await Query());
+            return;
+        }
         if (scenario == "late-stream")
             await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[..1]]);
         if (scenario == "late-add")
             await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[0]]));
-        if (old) Assert.True(persistent.State.RebuildRequired);
+        if (old && !queued) Assert.True(persistent.State.RebuildRequired);
         if (scenario == "marker")
         {
             persistent.State.RebuildRequired = true;
@@ -306,16 +338,31 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             SetPrivateField(grain, "_host", null);
             await grain.OnActivateAsync(CancellationToken.None);
         }
-        else if (scenario == "snapshot")
+        else if (scenario == "corrupt")
+        {
+            for (var i = 0; i < MultiProjectionGrain.MaxConsecutiveRestoreFailures; i++)
+            {
+                Assert.False(persistent.State.RebuildRequired);
+                await Reload();
+            }
+            Assert.True(persistent.State.RebuildRequired);
+        }
+        else if (scenario == "snapshot" || queued)
         {
             snapshots.ParkNextRead = true;
             var reload = Reload();
             await snapshots.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            var apply = grain.AddEventsAsync([]);
+            var apply = scenario switch
+            {
+                "queued-stream" => InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[..1]]),
+                "queued-add" => Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync(events[..1])),
+                _ => grain.AddEventsAsync([])
+            };
             Assert.False(apply.IsCompleted);
             Assert.Equal("V", await Query());
             snapshots.ReleaseRead.SetResult();
             await Task.WhenAll(reload, apply);
+            if (queued) await Reload();
         }
         else await Reload();
 
@@ -324,7 +371,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.True(persistent.State.RebuildRequired);
             var writes = persistent.WriteCalls;
             await Tick();
-            Assert.Equal(2, retries);
+            Assert.Equal(queued ? 3 : 2, retries);
             await Assert.ThrowsAsync<InvalidOperationException>(() => grain.GetStateAsync());
             await Reload();
             Assert.Equal(writes, persistent.WriteCalls);

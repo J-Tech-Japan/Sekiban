@@ -1371,9 +1371,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         await EnsureInitializedAsync();
         using var applyLease = await EnterApplyAsync();
-        if (ReloadBlocked)
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(events))
         {
-            await ObserveFailedDeliveryAsync(events);
             throw Unavailable();
         }
 
@@ -1487,6 +1486,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // fault descriptor for the fail-closed fallback.
         var offendingEventId = (_host as IRebuildSignalingHost)?.RebuildOffendingEventId;
         var offendingPosition = (_host as IRebuildSignalingHost)?.RebuildOffendingPosition;
+
+        // External recovery can precede any host rebuild signal. Preserve a usable operator reset token.
+        if (UsesExternalValues && _failedMinimum != null && string.IsNullOrEmpty(offendingPosition))
+        {
+            offendingPosition = _failedMinimum;
+            offendingEventId = _failedMinimumId.ToString();
+        }
 
         // SEK-G20 FAIL-CLOSED FALLBACK: a retrograde rebuild against an EXTERNAL store that does NOT support the
         // generation/tombstone CAS cannot be made cross-cluster safe (a peer's unconditional write could re-contaminate).
@@ -3552,6 +3558,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // persists the fault again on rebuild (reset never skips or quarantines); a permanent clear is earned only when
         // the same position replays successfully.
         ClearLiveProjectionFault();
+        if (UsesExternalValues)
+        {
+            ClearExternalReload();
+            _retrySeconds = InitialRetrySeconds;
+        }
         RecreateHostForFullRebuild();
         _orderedRebuildFromFreshHost =
             _checkpointMutation is { IsCapable: true, PendingRebuiltCommit: true, AdoptedSlot.IsTombstoned: true };
@@ -5282,6 +5293,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             if (lease != null)
             {
+                // First-query catch-up for external values can also wait here for the silo-wide read permit.
                 // The enumerable may perform lazy store I/O. Materialize it before returning the silo permit.
                 await CatchUpBatchSemaphore.WaitAsync();
                 acquired = true;
@@ -5375,7 +5387,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         RecordEventDeliveries(events, fromStream: false);
         // The registry cursor is the last event fetched, including events filtered out before projector application.
         // It is intentionally distinct from the applied-event count and checkpoint cursor.
-        MarkProjectionStatusDirty(events[^1].SortableUniqueIdValue);
+        // External batches publish traversal only on success in UpdateCatchUpProgressAfterBatch.
+        if (!UsesExternalValues) MarkProjectionStatusDirty(events[^1].SortableUniqueIdValue);
 
         var filtered = FilterByPositionAndProcessed(events, e => e.Id, e => e.SortableUniqueIdValue);
         var filteredCount = Math.Max(0, events.Count - filtered.Count);
@@ -6288,9 +6301,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         if (_host == null || events.Count == 0) return;
         using var applyLease = await EnterApplyAsync();
-        if (ReloadBlocked)
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(events))
         {
-            await ObserveFailedDeliveryAsync(events);
             return;
         }
 
