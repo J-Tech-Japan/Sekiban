@@ -1390,7 +1390,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // Track event deliveries as well for events coming from the EventStore catch-up
         // so that delivery statistics include both stream and catch-up paths.
         RecordEventDeliveries(events, fromStream: false);
-        if (BufferDuringRecovery)
+        if (UsesExternalValues && BufferDirectDeliveries)
         {
             await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
             return;
@@ -1816,9 +1816,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     private async Task<PersistAttempt> PersistStateUnderGateAsync(bool isCompletionPersist)
     {
-        // An intermediate checkpoint must not discharge a durable rebuild before replay finishes.
-        if (ReloadBlocked || _retryExternalReplay || (!isCompletionPersist &&
-            ((_restoredCatchUpPending && UsesExternalValues) || (_externalRebuild && !HasLiveProjectionFault))))
+        // Only completion can checkpoint a recovering host after draining direct deliveries.
+        if (ReloadBlocked || _retryExternalReplay || (!isCompletionPersist && UsesExternalValues &&
+            (_restoredCatchUpPending || UnprocessedReceipts().Any())))
         {
             _lastPersistOutcome = PersistOutcomeNoDurableWrite;
             return PersistAttempt.Completed(false);
@@ -2923,8 +2923,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // Merged host options carry the base hot-only values; the grain uses the resolved _hotCatchUpPersist* fields instead.
             _mergedActorOptions = mergedOptions; // retained so an operator reset can recreate a fresh host in-activation
 
-            var initialHost = _actorHostFactory.Create(projectorName, mergedOptions, _logger);
-            using var activationLease = initialHost is IRebuildSignalingHost { UsesExternalValues: true }
+            var initialHost = CreateProjectionHost(projectorName, mergedOptions);
+            using var activationLease = _restoredCatchUpPending
                 ? await (_externalApplyGate ??= new()).EnterAsync() : null;
             _host = initialHost;
 
@@ -3095,6 +3095,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                                 {
                                     _hostIsPristine = false;
                                     _eventsProcessed = record.EventsProcessed;
+                                    if (UsesExternalValues) _restoredEventsProcessed = _eventsProcessed;
                                     MarkProjectionStatusDirty(record.LastSortableUniqueId, record.LastSortableUniqueId);
                                     ClearProcessedEventCache();
 
@@ -3693,6 +3694,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         });
     }
 
+    // Arm before any restore or gate await. Only successful completion can release direct deliveries.
+    private IProjectionActorHost CreateProjectionHost(string name, GeneralMultiProjectionActorOptions options)
+    {
+        var host = _actorHostFactory.Create(name, options, _logger);
+        if (host is IRebuildSignalingHost { UsesExternalValues: true }) _restoredCatchUpPending = true;
+        return host;
+    }
+
     // Recreates a fresh actor host in the current activation and re-arms the first-query barrier, so the next query
     // rebuilds the projection from the beginning (external snapshot invalidated, checkpoint cleared). No deactivation
     // cycle is required and no early healthy answer is possible before the barrier's synchronous catch-up.
@@ -3707,7 +3716,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _catchUpStartPositions.Clear();
         }
 
-        _host = _actorHostFactory.Create(GetProjectorName(), _mergedActorOptions ?? DefaultActorOptions, _logger);
+        _host = CreateProjectionHost(GetProjectorName(), _mergedActorOptions ?? DefaultActorOptions);
         _hostIsPristine = true;
         // Recreation is synchronous; friend observers for this notification must complete synchronously.
         CatchUpProductionTestHooks.PublishSynchronous(
@@ -3720,7 +3729,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private void ResetHostProgress()
     {
         _retryExternalReplay = false;
-        _restoredCatchUpPending = false;
         _restoredEventsProcessed = 0;
         _rebuildWarningLogged = false;
         // The replaced host stays blocked as superseded; drop the reference so its state can be collected.
@@ -6368,7 +6376,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 events.Count);
 
             // If catch-up is active, buffer events for later
-            if (_catchUpProgress.IsActive || BufferDuringRecovery)
+            if (BufferDirectDeliveries)
             {
                 await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
                 return;
@@ -6452,7 +6460,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private async Task FlushUnderGateAsync(bool failOnSafePromotion = false, bool allowDuringCatchUp = false)
     {
         if (ReloadBlocked) return;
-        if ((_catchUpProgress.IsActive || BufferDuringRecovery) && !allowDuringCatchUp)
+        if (BufferDirectDeliveries && !allowDuringCatchUp)
         {
             return;
         }
@@ -6626,7 +6634,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // Track stream deliveries as they arrive (before dedupe) for the event statistics.
         RecordEventDeliveries(list, fromStream: true);
 
-        if (_catchUpProgress.IsActive || BufferDuringRecovery)
+        if (BufferDirectDeliveries)
         {
             return EnqueuePendingStreamEventsAsync(list, _catchUpProgress.CurrentPosition);
         }

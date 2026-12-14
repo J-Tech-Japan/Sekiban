@@ -23,7 +23,8 @@ public partial class MultiProjectionGrain
     private bool _restoredCatchUpPending;
     private long _restoredEventsProcessed;
     // A safe delivery before replay starts must not become the fresh host's starting cursor.
-    private bool BufferDuringRecovery => _externalRebuild || (_restoredCatchUpPending && UsesExternalValues);
+    private bool BufferDuringRecovery => _restoredCatchUpPending && UsesExternalValues;
+    private bool BufferDirectDeliveries => _catchUpProgress.IsActive || BufferDuringRecovery;
     private bool _needDurableRebuild;
     private string? _failedMinimum;
     private Guid _failedMinimumId;
@@ -50,7 +51,7 @@ public partial class MultiProjectionGrain
     // Check under the gate even when a restore cleared the latch while this delivery waited.
     private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events, bool blockedOnArrival)
     {
-        if (!blockedOnArrival && !ReloadBlocked && !_restoredCatchUpPending && !_externalRebuild && !_retryExternalReplay) return false;
+        if (!blockedOnArrival && !ReloadBlocked && !BufferDuringRecovery && !_retryExternalReplay) return false;
         var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
         if (unprocessed.Count == 0) return ReloadBlocked;
         if (!ReloadBlocked && !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
@@ -173,7 +174,7 @@ public partial class MultiProjectionGrain
     private async Task RestoreExternalHostAsync()
     {
         var name = GetProjectorName();
-        var candidate = _actorHostFactory.Create(name, _mergedActorOptions ?? DefaultActorOptions, _logger);
+        var candidate = CreateProjectionHost(name, _mergedActorOptions ?? DefaultActorOptions);
         var version = candidate.GetProjectorVersion();
         CheckpointSlot? slot = null;
         if (_checkpointMutation is { IsCapable: true })
@@ -218,8 +219,6 @@ public partial class MultiProjectionGrain
         if (slot is { IsActive: true }) _checkpointMutation!.AdoptActive(slot);
         ResetHostProgress();
         _host = candidate;
-        // Cover the gap before the catch-up timer starts as well as the replay itself.
-        _restoredCatchUpPending = true;
         _firstQueryGate.AllowSnapshotReads();
         _hostIsPristine = record is null;
         _eventsProcessed = record?.EventsProcessed ?? 0;

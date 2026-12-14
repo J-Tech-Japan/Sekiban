@@ -248,6 +248,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("early")]
     [InlineData("late-stream")]
     [InlineData("late-add")]
+    [InlineData("activation-add")]
     [InlineData("rebuild-add")]
     [InlineData("rebuild-stream")]
     [InlineData("rebuild-batch")]
@@ -473,7 +474,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             await snapshots.InvalidateWithTombstoneAsync(name, "1", CheckpointExpectation.FromSlot(slot));
         }
 
-        if (scenario is "deactivate" or "late-stream")
+        if (scenario is "deactivate" or "late-stream" or "activation-add")
         {
             var writes = persistent.WriteCalls;
             await grain.OnDeactivateAsync(default, CancellationToken.None);
@@ -523,6 +524,37 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         else if (scenario == "snapshot") Assert.Equal("V", await Query());
 
         memory.SetUnavailable(false);
+        if (scenario == "activation-add")
+        {
+            // A is durable. Suspend the read of B before delivering the already safe C.
+            var c = new SerializableEvent("{}"u8.ToArray(),
+                SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(-1), Guid.NewGuid()), Guid.NewGuid(),
+                new EventMetadata("aggregate", "command", "test"), [], "Referenced");
+            committed.Add(c);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.AfterRead = () => { entered.SetResult(); return resume.Task; };
+            var suspended = Tick();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(events[1].SortableUniqueIdValue, store.ReadSinceValues.Last());
+            await grain.AddEventsAsync([c]);
+            await grain.PersistStateAsync();
+            Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            Assert.Equal(c.Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+
+            // Restart from the durable checkpoint before the old read can apply anything.
+            store.AfterRead = null;
+            await grain.OnDeactivateAsync(default, CancellationToken.None);
+            resume.SetResult();
+            await suspended;
+            grain = Create();
+            SetPrivateField(grain, "_host", null);
+            await grain.OnActivateAsync(CancellationToken.None);
+            for (var i = 0; i < 6; i++) await Tick();
+            Assert.Equal("VVV", await Query());
+            Assert.Equal(c.SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            return;
+        }
         if (scenario is "restored-add" or "restored-batch")
         {
             var later = new SerializableEvent("{}"u8.ToArray(),
