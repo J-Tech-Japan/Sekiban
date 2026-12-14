@@ -1669,7 +1669,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var currentPosition = _liveLastPosition;
         // Replay batches are provisional until CompleteCatchUp drains pending receipts and
         // finishes promotion. Keep reporting the restored count while the timer probes the tail.
-        var replaying = BufferDuringRecovery || _externalRebuild;
+        var replaying = BufferDuringRecovery;
         var isCaughtUp = _orleansStreamHandle != null && !replaying && !ReloadBlocked && !_retryExternalReplay;
 
         long stateSize = 0;
@@ -1818,7 +1818,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         // An intermediate checkpoint must not discharge a durable rebuild before replay finishes.
         if (ReloadBlocked || _retryExternalReplay || (!isCompletionPersist &&
-            (BufferDuringRecovery || (_externalRebuild && !HasLiveProjectionFault))))
+            ((_restoredCatchUpPending && UsesExternalValues) || (_externalRebuild && !HasLiveProjectionFault))))
         {
             _lastPersistOutcome = PersistOutcomeNoDurableWrite;
             return PersistAttempt.Completed(false);
@@ -2940,6 +2940,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             var durableRebuildPending = _stateStore.Committed is IRebuildMarkerState { RebuildRequired: true };
             if (durableRebuildPending)
             {
+                if (UsesExternalValues) _externalRebuild = true;
                 _logger.LogWarning(
                     "Durable rebuild marker set on activation: {ProjectorName} — forcing full ordered replay, skipping restore",
                     projectorName);
@@ -2963,6 +2964,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 {
                     if (slot.IsTombstoned)
                     {
+                        if (UsesExternalValues) _externalRebuild = true;
                         _logger.LogWarning(
                             "Checkpoint tombstone observed on activation: {ProjectorName} — forcing full ordered replay (rebuilt commit pending)",
                             projectorName);
@@ -3280,7 +3282,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 forceFullCatchUp = true;
             }
 
-            if (UsesExternalValues && (durableRebuildPending || checkpointTombstoned)) _externalRebuild = true;
             if (!restoredFromExternalStore && !_restoreRetirementFailed)
             {
                 _logger.LogInformation("No persisted state, will perform full catch-up: {ProjectorName}", projectorName);
@@ -6451,7 +6452,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private async Task FlushUnderGateAsync(bool failOnSafePromotion = false, bool allowDuringCatchUp = false)
     {
         if (ReloadBlocked) return;
-        if (_catchUpProgress.IsActive && !allowDuringCatchUp)
+        if ((_catchUpProgress.IsActive || BufferDuringRecovery) && !allowDuringCatchUp)
         {
             return;
         }

@@ -22,7 +22,8 @@ public partial class MultiProjectionGrain
     private bool _retryExternalReplay;
     private bool _restoredCatchUpPending;
     private long _restoredEventsProcessed;
-    private bool BufferDuringRecovery => _restoredCatchUpPending && UsesExternalValues;
+    // A safe delivery before replay starts must not become the fresh host's starting cursor.
+    private bool BufferDuringRecovery => _externalRebuild || (_restoredCatchUpPending && UsesExternalValues);
     private bool _needDurableRebuild;
     private string? _failedMinimum;
     private Guid _failedMinimumId;

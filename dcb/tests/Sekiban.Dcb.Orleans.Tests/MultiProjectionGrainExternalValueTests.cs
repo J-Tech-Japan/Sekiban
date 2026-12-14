@@ -73,7 +73,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         {
             UsesExternalValues = true, ExternalValueReloadRequired = true, ParkedState = parked
         };
-        var replacement = new ProductionCatchUpProjectionHost { UsesExternalValues = true, AllowApply = true };
+        var replacement = new ProductionCatchUpProjectionHost
+        {
+            UsesExternalValues = true, AllowApply = true, FailInitialStateRead = false
+        };
         var backing = new ProductionCatchUpEventStore();
         var grain = CreateGrain(backing, host,
             hostFactory: new ProductionCatchUpProjectionHostFactory(replacement));
@@ -93,6 +96,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False(add.IsCompleted);
         release.SetResult();
         await Task.WhenAll(rebuild, add).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, replacement.AppliedEventCount);
+        Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents"));
+        await InvokePrivateTaskAsync(grain, "CompleteCatchUp").WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(1, replacement.AppliedEventCount);
         parked.SetResult(new MultiProjectionState(new TestProjectionPayload(), "production-catch-up", "v1", "", Guid.Empty, 1));
         await query.WaitAsync(TimeSpan.FromSeconds(3));
@@ -242,6 +248,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("early")]
     [InlineData("late-stream")]
     [InlineData("late-add")]
+    [InlineData("rebuild-add")]
+    [InlineData("rebuild-stream")]
+    [InlineData("rebuild-batch")]
     [InlineData("tombstone")]
     [InlineData("marker")]
     [InlineData("poison")]
@@ -299,6 +308,26 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        if (scenario is "rebuild-add" or "rebuild-stream" or "rebuild-batch")
+        {
+            await InvokePrivateTaskAsync(grain, "TriggerDurableFullRebuildAsync", ["test"]);
+            Assert.True(persistent.State.RebuildRequired);
+            if (scenario == "rebuild-add") await grain.AddEventsAsync([events[2]]);
+            else if (scenario == "rebuild-batch") await grain.ProcessEventBatch([events[2]]);
+            else
+            {
+                await grain.EnqueueStreamEventsAsync([events[2]]);
+                await InvokePrivateTaskAsync(grain, "FlushEventBufferAsync", [false, false]);
+            }
+
+            var pending = GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents");
+            Assert.Equal(events[2].Id, Assert.Single(pending).Id);
+            Assert.Equal("VV", await Query());
+            Assert.Null(store.ReadSinceValues.First());
+            Assert.Empty(pending);
+            Assert.False(GetPrivateField<bool>(grain, "_externalRebuild"));
+            return;
+        }
         var overflow = scenario is "overflow" or "replay-overflow";
         if (overflow || scenario is "processed-pending" or "ahead-overflow" or "retry-with-older-receipt")
         {
