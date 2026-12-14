@@ -6255,7 +6255,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             while (_pendingStreamEvents.Count > _maxPendingStreamEvents)
             {
                 var evicted = _pendingStreamEvents.Dequeue();
-                if (usesExternalValues && !_processedEventIds.Contains(evicted.Id) &&
+                if (usesExternalValues && !ExternalRecoveryBlockedByFault && !_processedEventIds.Contains(evicted.Id) &&
                     (ReferenceEquals(_readingRun, _catchUpProgress) ||
                      currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition)))
                 {

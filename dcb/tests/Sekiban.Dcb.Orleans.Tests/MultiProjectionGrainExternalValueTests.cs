@@ -638,6 +638,27 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         {
             Assert.NotNull(persistent.State.FaultMessage);
             Assert.Equal(1, retries);
+            var faultedHost = GetPrivateField<IProjectionActorHost>(grain, "_host");
+            var poison = events[2];
+            Assert.Equal(poison.Id.ToString(), persistent.State.FaultEventId);
+            Assert.True(GetPrivateField<bool>(grain, "_restoredCatchUpPending"));
+
+            committed.Insert(0, events[0]);
+            await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[..1]]);
+            Assert.Equal(poison.Id.ToString(), persistent.State.FaultEventId);
+            Assert.Equal(poison.SortableUniqueIdValue, persistent.State.FaultPosition);
+            Assert.False(persistent.State.RebuildRequired);
+            Assert.True((await snapshots.ReadCheckpointSlotAsync(name, "1")).IsActive);
+            Assert.Same(faultedHost, GetPrivateField<IProjectionActorHost>(grain, "_host"));
+            Assert.Equal(1, retries);
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => grain.GetStateAsync());
+            Assert.Contains(poison.SortableUniqueIdValue, failure.Message);
+
+            committed[^1] = poison with { Payload = "{}"u8.ToArray() };
+            await InvokePrivateTaskAsync(grain, "ResetProjectionFaultCoreAsync",
+                [new ResetProjectionFaultRequest(name, poison.Id.ToString(), poison.SortableUniqueIdValue)]);
+            Assert.Null(persistent.State.FaultEventId);
+            Assert.Equal("VVV", await Query());
             return;
         }
         for (var i = 0; i < 5; i++) await Tick();

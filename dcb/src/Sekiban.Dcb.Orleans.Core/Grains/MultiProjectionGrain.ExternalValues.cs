@@ -13,6 +13,9 @@ public partial class MultiProjectionGrain
     // Nested calls (flush, persist and completion) use the under-gate cores.
     private ExternalValueApplyGate? _externalApplyGate;
     private bool UsesExternalValues => _host is IRebuildSignalingHost { UsesExternalValues: true };
+    // A rebuild clears the durable descriptor. Only operator reset may do that while faulted.
+    private bool ExternalRecoveryBlockedByFault =>
+        HasLiveProjectionFault || _stateStore.Committed.FaultEventId is not null;
     private bool ReloadBlocked => _reloadInProgress || _host is IRebuildSignalingHost { ExternalValueReloadRequired: true };
     private bool CanReadWhileReloading => ReloadBlocked && !_externalRebuild && !_needDurableRebuild &&
         !HasPendingDurableRebuildObligation();
@@ -51,6 +54,7 @@ public partial class MultiProjectionGrain
     // Check under the gate even when a restore cleared the latch while this delivery waited.
     private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events, bool blockedOnArrival)
     {
+        if (ExternalRecoveryBlockedByFault) return false;
         if (!blockedOnArrival && !ReloadBlocked && !BufferDuringRecovery && !_retryExternalReplay) return false;
         var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
         if (unprocessed.Count == 0) return ReloadBlocked;
@@ -81,6 +85,7 @@ public partial class MultiProjectionGrain
 
     private async Task ObserveFailedDeliveryAsync(IEnumerable<SerializableEvent> events, bool forceRebuild = false)
     {
+        if (ExternalRecoveryBlockedByFault) return;
         foreach (var ev in events)
             if (_failedMinimum is null || string.CompareOrdinal(ev.SortableUniqueIdValue, _failedMinimum) < 0)
             {
@@ -97,6 +102,7 @@ public partial class MultiProjectionGrain
 
     private async Task StartExternalRebuildAsync()
     {
+        if (ExternalRecoveryBlockedByFault) return;
         var previous = _host;
         await TriggerDurableFullRebuildAsync("external value recovery");
         _needDurableRebuild = ReferenceEquals(previous, _host);
@@ -107,11 +113,12 @@ public partial class MultiProjectionGrain
 
     private async Task ScheduleReloadAsync(IEnumerable<SerializableEvent>? failed = null, bool forceRebuild = false)
     {
+        if (ExternalRecoveryBlockedByFault) return;
         PauseForExternalReload();
         // Restoring clears both collections. Preserve their minimum even on timer retries.
         var queued = UnprocessedReceipts();
         await ObserveFailedDeliveryAsync(failed is null ? queued : failed.Concat(queued), forceRebuild);
-        if (_reloadTimer != null || _isDeactivating || HasLiveProjectionFault) return;
+        if (_reloadTimer != null || _isDeactivating || ExternalRecoveryBlockedByFault) return;
         var delay = TimeSpan.FromSeconds(_retrySeconds);
         _retrySeconds = Math.Min(MaxRetrySeconds, _retrySeconds * 2);
         _reloadTimer = _testReloadTimer?.Invoke(delay) ?? this.RegisterGrainTimer(
@@ -127,7 +134,7 @@ public partial class MultiProjectionGrain
         {
             _reloadTimer?.Dispose();
             _reloadTimer = null;
-            if (!_reloadInProgress || _isDeactivating || HasLiveProjectionFault) return;
+            if (!_reloadInProgress || _isDeactivating || ExternalRecoveryBlockedByFault) return;
             try
             {
                 if (_externalRebuild)
@@ -144,6 +151,7 @@ public partial class MultiProjectionGrain
                         await RestoreExternalHostAsync();
                 }
 
+                if (ExternalRecoveryBlockedByFault) return;
                 if (_needDurableRebuild || _host is IRebuildSignalingHost { ExternalValueReloadRequired: true })
                 {
                     await ScheduleReloadAsync();
@@ -165,7 +173,7 @@ public partial class MultiProjectionGrain
         catch (Exception ex)
         {
             using var lease = await EnterApplyAsync();
-            if (_isDeactivating || HasLiveProjectionFault || _catchUpProgress.IsActive) return;
+            if (_isDeactivating || ExternalRecoveryBlockedByFault || _catchUpProgress.IsActive) return;
             _logger.LogWarning(ex, "Retrying catch-up after external value restore for {ProjectorName}", GetProjectorName());
             await ScheduleReloadAsync();
         }
@@ -173,6 +181,7 @@ public partial class MultiProjectionGrain
 
     private async Task RestoreExternalHostAsync()
     {
+        if (ExternalRecoveryBlockedByFault) return;
         var name = GetProjectorName();
         var candidate = CreateProjectionHost(name, _mergedActorOptions ?? DefaultActorOptions);
         var version = candidate.GetProjectorVersion();
