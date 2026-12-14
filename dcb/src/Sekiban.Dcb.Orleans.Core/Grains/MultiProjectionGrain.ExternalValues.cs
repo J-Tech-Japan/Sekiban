@@ -47,18 +47,23 @@ public partial class MultiProjectionGrain
     {
         if (!blockedOnArrival && !ReloadBlocked) return false;
         var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
-        if (unprocessed.Count == 0) return false;
+        if (unprocessed.Count == 0) return ReloadBlocked;
         if (!ReloadBlocked)
         {
             if (string.IsNullOrEmpty(_durableSnapshotPosition) || !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
-            _reloadInProgress = true;
-            _catchUpTimer?.Dispose();
-            _catchUpTimer = null;
-            _catchUpProgress.IsActive = false;
+            PauseForExternalReload();
         }
         await ObserveFailedDeliveryAsync(unprocessed);
         ScheduleReload();
         return true;
+    }
+
+    private void PauseForExternalReload()
+    {
+        _reloadInProgress = true;
+        _catchUpTimer?.Dispose();
+        _catchUpTimer = null;
+        _catchUpProgress.IsActive = false;
     }
 
     private void ClearExternalReload()
@@ -73,7 +78,7 @@ public partial class MultiProjectionGrain
         _restoreFailures = 0;
     }
 
-    private async Task ObserveFailedDeliveryAsync(IEnumerable<SerializableEvent> events)
+    private async Task ObserveFailedDeliveryAsync(IEnumerable<SerializableEvent> events, bool forceRebuild = false)
     {
         foreach (var ev in events)
             if (_failedMinimum is null || string.CompareOrdinal(ev.SortableUniqueIdValue, _failedMinimum) < 0)
@@ -82,7 +87,7 @@ public partial class MultiProjectionGrain
                 _failedMinimumId = ev.Id;
             }
 
-        if (!_externalRebuild && BehindSnapshot(_failedMinimum))
+        if (!_externalRebuild && (forceRebuild || BehindSnapshot(_failedMinimum)))
         {
             _needDurableRebuild = true;
             await StartExternalRebuildAsync();
@@ -220,6 +225,6 @@ public partial class MultiProjectionGrain
     {
         var blockedOnArrival = ReloadBlocked;
         using var lease = await EnterApplyAsync();
-        if (!await HandleExternalDeliveryAsync(events, blockedOnArrival)) EnqueueStreamEvents(events);
+        if (!await HandleExternalDeliveryAsync(events, blockedOnArrival)) await EnqueueStreamEventsAsync(events);
     }
 }

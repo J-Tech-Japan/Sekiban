@@ -1372,7 +1372,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var blockedOnArrival = UsesExternalValues && ReloadBlocked;
         await EnsureInitializedAsync();
         using var applyLease = await EnterApplyAsync();
-        if (UsesExternalValues && await HandleExternalDeliveryAsync(events, blockedOnArrival))
+        if (UsesExternalValues && (await HandleExternalDeliveryAsync(events, blockedOnArrival) || blockedOnArrival))
         {
             throw Unavailable();
         }
@@ -2765,7 +2765,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
             _catchUpBatchSkipCount = 0;
 
-            MoveBufferedStreamEventsToPending(currentPosition);
+            await MoveBufferedStreamEventsToPendingAsync(currentPosition);
+            if (ReloadBlocked) throw Unavailable();
             var invocationProgress = _catchUpProgress;
             var invocationHost = _host;
 
@@ -4975,7 +4976,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (!inheritedNewEvents) ResetCatchUpPersistWindow(resetReadPath: true);
             _catchUpBatchSkipCount = 0;
 
-            MoveBufferedStreamEventsToPending(currentPosition);
+            await MoveBufferedStreamEventsToPendingAsync(currentPosition);
+            if (ReloadBlocked) throw Unavailable();
 
             _logger.LogInformation(
                 MultiProjectionLogEvents.CatchUpStarted,
@@ -5145,12 +5147,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             if (_reloadInProgress) throw;
             _unavailable = ex as ExternalValueUnavailableException ?? Unavailable();
-            _reloadInProgress = true;
-            _catchUpTimer?.Dispose();
-            _catchUpTimer = null;
-            _catchUpProgress.IsActive = false;
+            PauseForExternalReload();
             // A pending retrograde receipt would also be lost by a restore after the safe head.
-            await ObserveFailedDeliveryAsync(events.Concat(_eventBuffer).Concat(_pendingStreamEvents));
+            await ObserveFailedDeliveryAsync(events.Concat(
+                _eventBuffer.Concat(_pendingStreamEvents).Where(ev => !_processedEventIds.Contains(ev.Id))));
             ScheduleReload();
             throw _unavailable;
         }
@@ -6179,7 +6179,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         return SortableUniqueId.Generate(threshold, Guid.Empty);
     }
 
-    private void EnqueuePendingStreamEvents(IEnumerable<SerializableEvent> events, SortableUniqueId? currentPosition)
+    private async Task EnqueuePendingStreamEventsAsync(IEnumerable<SerializableEvent> events, SortableUniqueId? currentPosition)
     {
         // A late commit can appear behind the cursor. Let the external-value actor
         // resolve ordering after catch-up, with another ID check at drain time.
@@ -6216,12 +6216,20 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             while (_pendingStreamEvents.Count > _maxPendingStreamEvents)
             {
-                _pendingStreamEvents.Dequeue();
+                var evicted = _pendingStreamEvents.Dequeue();
+                if (usesExternalValues && !_processedEventIds.Contains(evicted.Id))
+                {
+                    // A late receipt behind the cursor cannot be recovered by continuing this run.
+                    PauseForExternalReload();
+                    await ObserveFailedDeliveryAsync([evicted], forceRebuild: true);
+                    ScheduleReload();
+                    return;
+                }
             }
         }
     }
 
-    private void MoveBufferedStreamEventsToPending(SortableUniqueId? currentPosition)
+    private async Task MoveBufferedStreamEventsToPendingAsync(SortableUniqueId? currentPosition)
     {
         List<SerializableEvent> buffered;
         lock (_eventBuffer)
@@ -6232,7 +6240,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _unsafeEventIds.Clear();
         }
 
-        EnqueuePendingStreamEvents(buffered, currentPosition);
+        await EnqueuePendingStreamEventsAsync(buffered, currentPosition);
     }
 
     private void TrackProcessedEventId(Guid eventId)
@@ -6325,7 +6333,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // If catch-up is active, buffer events for later
             if (_catchUpProgress.IsActive)
             {
-                EnqueuePendingStreamEvents(events, _catchUpProgress.CurrentPosition);
+                await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
                 return;
             }
 
@@ -6526,8 +6534,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 _grain.GetProjectorName(),
                 events.Count);
             if (_grain.UsesExternalValues) return _grain.DeliverStreamAsync(events);
-            _grain.EnqueueStreamEvents(events);
-            return Task.CompletedTask;
+            return _grain.EnqueueStreamEventsAsync(events);
         }
 
         // Legacy batch method for compatibility
@@ -6539,8 +6546,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 _grain.GetProjectorName(),
                 events.Count);
             if (_grain.UsesExternalValues) return _grain.DeliverStreamAsync(events);
-            _grain.EnqueueStreamEvents(events);
-            return Task.CompletedTask;
+            return _grain.EnqueueStreamEventsAsync(events);
         }
 
         public Task OnNextAsync(SerializableEvent item, StreamSequenceToken? token = null)
@@ -6551,8 +6557,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 item.EventPayloadName,
                 item.Id);
             if (_grain.UsesExternalValues) return _grain.DeliverStreamAsync(new[] { item });
-            _grain.EnqueueStreamEvents(new[] { item });
-            return Task.CompletedTask;
+            return _grain.EnqueueStreamEventsAsync(new[] { item });
         }
 
         public Task OnCompletedAsync()
@@ -6576,22 +6581,21 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     // (removed test-only projector tag scoping)
 
-    internal void EnqueueStreamEvents(IEnumerable<SerializableEvent> events)
+    internal Task EnqueueStreamEventsAsync(IEnumerable<SerializableEvent> events)
     {
         var list = events as IList<SerializableEvent> ?? events.ToList();
-        if (list.Count == 0) return;
+        if (list.Count == 0) return Task.CompletedTask;
 
         // Track stream deliveries as they arrive (before dedupe) for the event statistics.
         RecordEventDeliveries(list, fromStream: true);
 
         if (_catchUpProgress.IsActive)
         {
-            EnqueuePendingStreamEvents(list, _catchUpProgress.CurrentPosition);
-            return;
+            return EnqueuePendingStreamEventsAsync(list, _catchUpProgress.CurrentPosition);
         }
 
         var newEvents = list.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
-        if (newEvents.Count == 0) return;
+        if (newEvents.Count == 0) return Task.CompletedTask;
         list = newEvents;
 
         lock (_eventBuffer)
@@ -6622,6 +6626,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     Interleave = true
                 });
         }
+        return Task.CompletedTask;
     }
 
     #region ILifecycleParticipant

@@ -216,6 +216,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     }
 
     [Theory]
+    [InlineData("processed-pending")]
+    [InlineData("overflow")]
+    [InlineData("latched-duplicate")]
     [InlineData("healthy-duplicate")]
     [InlineData("late-commit")]
     [InlineData("queued-stream")]
@@ -283,6 +286,39 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        if (scenario is "processed-pending" or "overflow")
+        {
+            SetPrivateField(grain, "_catchUpBatchSize", 1);
+            SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            if (scenario == "processed-pending")
+                await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[1..2]]);
+            await Tick();
+            Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            if (scenario == "overflow")
+            {
+                SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+                committed.Insert(0, events[0]);
+                await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [new[] { events[0], events[2] }]);
+                Assert.True(persistent.State.RebuildRequired);
+            }
+            else
+            {
+                Assert.Equal(events[1].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+                memory.SetUnavailable(true);
+                await Tick();
+                Assert.Equal(1, retries);
+                Assert.False(persistent.State.RebuildRequired);
+                Assert.True((await snapshots.ReadCheckpointSlotAsync(name, "1")).IsActive);
+                memory.SetUnavailable(false);
+            }
+            await Reload();
+            Assert.Equal(scenario == "overflow", persistent.State.RebuildRequired);
+            for (var i = 0; i < 8; i++) await Tick();
+            Assert.Equal(scenario == "overflow" ? "VVV" : "VV", await Query());
+            Assert.False(persistent.State.RebuildRequired);
+            return;
+        }
         await grain.AddEventsAsync([events[1]]);
         if (scenario == "healthy-duplicate")
         {
@@ -309,6 +345,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         await retryFault.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => failed);
         Assert.Equal(1, retries);
+        if (scenario == "latched-duplicate")
+        {
+            await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[1]]));
+            Assert.False(persistent.State.RebuildRequired);
+        }
         if (scenario != "early") Assert.Equal("V", await Query());
         if (scenario == "snapshot")
         {
@@ -370,7 +411,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             {
                 "queued-stream" => InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[..1]]),
                 "queued-add" => Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync(events[..1])),
-                _ => grain.AddEventsAsync([])
+                _ => Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([]))
             };
             Assert.False(apply.IsCompleted);
             Assert.Equal("V", await Query());
