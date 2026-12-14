@@ -52,10 +52,9 @@ public partial class MultiProjectionGrain
         string.CompareOrdinal(position, _durableSnapshotPosition) <= 0;
 
     // Check under the gate even when a restore cleared the latch while this delivery waited.
-    private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events, bool blockedOnArrival)
+    private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events)
     {
         if (ExternalRecoveryBlockedByFault) return false;
-        if (!blockedOnArrival && !ReloadBlocked && !BufferDuringRecovery && !_retryExternalReplay) return false;
         var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
         if (unprocessed.Count == 0) return ReloadBlocked;
         if (!ReloadBlocked && !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
@@ -244,8 +243,7 @@ public partial class MultiProjectionGrain
     // Queries without AlwaysInterleave then wait behind the stream turn.
     private async Task DeliverStreamAsync(IEnumerable<SerializableEvent> events)
     {
-        var blockedOnArrival = ReloadBlocked;
         using var lease = await EnterApplyAsync();
-        if (!await HandleExternalDeliveryAsync(events, blockedOnArrival)) await BufferStreamEventsAsync(events);
+        if (!await HandleExternalDeliveryAsync(events)) await BufferStreamEventsAsync(events);
     }
 }

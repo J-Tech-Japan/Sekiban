@@ -235,6 +235,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("restored-add")]
     [InlineData("restored-batch")]
     [InlineData("latched-duplicate")]
+    [InlineData("background-add")]
+    [InlineData("background-stream")]
+    [InlineData("background-batch")]
+    [InlineData("refresh-read-failure")]
     [InlineData("healthy-duplicate")]
     [InlineData("restored-deactivate")]
     [InlineData("restored-persist")]
@@ -342,15 +346,21 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             if (scenario == "retry-with-older-receipt")
             {
                 SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+                var observedRetry = false;
                 store.AfterRead = async () =>
                 {
                     committed.Insert(0, events[0]);
-                    await grain.ProcessEventBatch([events[2], events[0]]);
+                    // Exercise eviction with an older queued receipt. New deliveries now rebuild
+                    // before reaching the queue, so seed the queue at the eviction boundary.
+                    await InvokePrivateTaskAsync(grain, "EnqueuePendingStreamEventsAsync",
+                        [new[] { events[2], events[0] }, new SortableUniqueId(events[1].SortableUniqueIdValue)]);
                     Assert.True(GetPrivateField<bool>(grain, "_retryExternalReplay"));
                     Assert.Equal(events[0].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+                    observedRetry = true;
                 };
                 await Tick();
                 store.AfterRead = null;
+                Assert.True(observedRetry); // A callback assertion can be caught as a store read failure.
                 Assert.True(persistent.State.RebuildRequired);
                 await Reload();
                 for (var i = 0; i < 8; i++) await Tick();
@@ -410,6 +420,44 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return;
         }
         await grain.AddEventsAsync([events[1]]);
+        if (scenario == "refresh-read-failure")
+        {
+            committed.RemoveAt(1);
+            store.AfterRead = () => Task.FromException(new IOException("Store unavailable"));
+            await grain.RefreshAsync();
+            var timer = GetPrivateField<ManuallyTickedCatchUpTimer>(grain, "_catchUpTimer");
+            Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
+            await grain.AddEventsAsync([events[2]]);
+            var pending = GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents");
+            Assert.Equal(events[2].Id, Assert.Single(pending).Id);
+            store.AfterRead = null;
+            for (var i = 0; i < 8 && !timer.IsDisposed; i++) await timer.TickAsync();
+            Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
+            Assert.Empty(pending);
+            Assert.Equal("VV", await Query());
+            return;
+        }
+        if (scenario is "background-add" or "background-stream" or "background-batch")
+        {
+            await grain.PersistStateAsync();
+            Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
+            Assert.False(GetPrivateField<bool>(grain, "_restoredCatchUpPending"));
+            committed.Insert(0, events[0]);
+            if (scenario == "background-add")
+                await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[0]]));
+            else if (scenario == "background-stream") await grain.EnqueueStreamEventsAsync([events[0]]);
+            else await grain.ProcessEventBatch([events[0]]);
+            Assert.True(persistent.State.RebuildRequired);
+            await grain.OnDeactivateAsync(default, CancellationToken.None);
+            grain = Create();
+            SetPrivateField(grain, "_host", null);
+            await grain.OnActivateAsync(CancellationToken.None);
+            for (var i = 0; i < 6; i++) await Tick();
+            Assert.Equal("VVV", await Query());
+            return;
+        }
         if (scenario == "healthy-duplicate")
         {
             await grain.PersistStateAsync();

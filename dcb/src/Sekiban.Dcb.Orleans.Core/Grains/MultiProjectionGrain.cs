@@ -1372,7 +1372,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var blockedOnArrival = UsesExternalValues && ReloadBlocked;
         await EnsureInitializedAsync();
         using var applyLease = await EnterApplyAsync();
-        if (UsesExternalValues && (await HandleExternalDeliveryAsync(events, blockedOnArrival) || blockedOnArrival))
+        if (UsesExternalValues && (await HandleExternalDeliveryAsync(events) || blockedOnArrival))
         {
             throw Unavailable();
         }
@@ -2790,7 +2790,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 {
                     if (applyLease != null) _catchUpReadException = null;
                     var batch = await ProcessBatchUnderGateAsync(applyLease);
-                    if (applyLease != null && _catchUpReadException != null) break;
+                    if (applyLease != null && _catchUpReadException != null)
+                    {
+                        // Retry this cursor on a timer. A failed read says nothing about the tail.
+                        if (!BoundedWaitPending && invocationProgress.IsActive && !ReloadBlocked &&
+                            IsCurrentCatchUpBatch(invocationProgress, invocationHost))
+                            StartCatchUpTimer();
+                        break;
+                    }
                     if (!IsCurrentCatchUpBatch(invocationProgress, invocationHost) ||
                         (applyLease != null && (ReloadBlocked || !invocationProgress.IsActive))) break;
                     if (batch.LastFetchedPosition is { } batchCursor &&
@@ -6284,7 +6291,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _unsafeEventIds.Clear();
         }
 
-        if (UsesExternalValues && await HandleExternalDeliveryAsync(buffered, blockedOnArrival: false)) return;
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(buffered)) return;
         await EnqueuePendingStreamEventsAsync(buffered, currentPosition);
     }
 
@@ -6355,7 +6362,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     /// </summary>
     internal async Task ProcessEventBatch(IReadOnlyList<SerializableEvent> events)
     {
-        var blockedOnArrival = UsesExternalValues && ReloadBlocked;
         if (!_isInitialized || _host == null)
         {
             await EnsureInitializedAsync();
@@ -6363,7 +6369,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         if (_host == null || events.Count == 0) return;
         using var applyLease = await EnterApplyAsync();
-        if (UsesExternalValues && await HandleExternalDeliveryAsync(events, blockedOnArrival))
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(events))
         {
             return;
         }
