@@ -1814,7 +1814,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private async Task<PersistAttempt> PersistStateUnderGateAsync(bool isCompletionPersist)
     {
         // An intermediate checkpoint must not discharge a durable rebuild before replay finishes.
-        if (ReloadBlocked || _retryExternalReplay || (_externalRebuild && !isCompletionPersist && !HasLiveProjectionFault))
+        if (ReloadBlocked || _retryExternalReplay || (!isCompletionPersist &&
+            (BufferDuringRecovery || (_externalRebuild && !HasLiveProjectionFault))))
         {
             _lastPersistOutcome = PersistOutcomeNoDurableWrite;
             return PersistAttempt.Completed(false);
@@ -5157,11 +5158,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             if (_reloadInProgress) throw;
             _unavailable = ex as ExternalValueUnavailableException ?? Unavailable();
-            PauseForExternalReload();
-            // A pending retrograde receipt would also be lost by a restore after the safe head.
-            await ObserveFailedDeliveryAsync(events.Concat(
-                _eventBuffer.Concat(_pendingStreamEvents).Where(ev => !_processedEventIds.Contains(ev.Id))));
-            ScheduleReload();
+            await ScheduleReloadAsync(events);
             throw _unavailable;
         }
     }
@@ -5341,8 +5338,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // before it can advance or persist a cursor past that event.
         if (lease != null && !retryAlreadyPending && _retryExternalReplay)
         {
-            PauseForExternalReload();
-            ScheduleReload();
+            await ScheduleReloadAsync();
             return new CatchUpBatchResult(0, 0, null, null);
         }
 
@@ -5976,8 +5972,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // The durable rebuild marker remains armed until a complete pass succeeds.
             if (_retryExternalReplay)
             {
-                PauseForExternalReload();
-                ScheduleReload();
+                await ScheduleReloadAsync();
                 return;
             }
 
@@ -6258,9 +6253,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         continue;
                     }
                     // A late receipt behind the cursor cannot be recovered by continuing this run.
-                    PauseForExternalReload();
-                    await ObserveFailedDeliveryAsync([evicted], forceRebuild: true);
-                    ScheduleReload();
+                    await ScheduleReloadAsync([evicted], forceRebuild: true);
                     return;
                 }
             }
@@ -6278,6 +6271,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _unsafeEventIds.Clear();
         }
 
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(buffered, blockedOnArrival: false)) return;
         await EnqueuePendingStreamEventsAsync(buffered, currentPosition);
     }
 
@@ -6571,7 +6565,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 "[StreamBatchObserver-{ProjectorName}] Received batch of {EventCount} events",
                 _grain.GetProjectorName(),
                 events.Count);
-            if (_grain.UsesExternalValues) return _grain.DeliverStreamAsync(events);
             return _grain.EnqueueStreamEventsAsync(events);
         }
 
@@ -6583,7 +6576,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 "[StreamBatchObserver-{ProjectorName}] Received legacy batch of {EventCount} events",
                 _grain.GetProjectorName(),
                 events.Count);
-            if (_grain.UsesExternalValues) return _grain.DeliverStreamAsync(events);
             return _grain.EnqueueStreamEventsAsync(events);
         }
 
@@ -6594,7 +6586,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 _grain.GetProjectorName(),
                 item.EventPayloadName,
                 item.Id);
-            if (_grain.UsesExternalValues) return _grain.DeliverStreamAsync(new[] { item });
             return _grain.EnqueueStreamEventsAsync(new[] { item });
         }
 
@@ -6619,7 +6610,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     // (removed test-only projector tag scoping)
 
-    internal Task EnqueueStreamEventsAsync(IEnumerable<SerializableEvent> events)
+    internal Task EnqueueStreamEventsAsync(IEnumerable<SerializableEvent> events) =>
+        UsesExternalValues ? DeliverStreamAsync(events) : BufferStreamEventsAsync(events);
+
+    private Task BufferStreamEventsAsync(IEnumerable<SerializableEvent> events)
     {
         var list = events as IList<SerializableEvent> ?? events.ToList();
         if (list.Count == 0) return Task.CompletedTask;

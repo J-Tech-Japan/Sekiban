@@ -48,16 +48,11 @@ public partial class MultiProjectionGrain
     // Check under the gate even when a restore cleared the latch while this delivery waited.
     private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events, bool blockedOnArrival)
     {
-        if (!blockedOnArrival && !ReloadBlocked) return false;
+        if (!blockedOnArrival && !ReloadBlocked && !_restoredCatchUpPending && !_externalRebuild && !_retryExternalReplay) return false;
         var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
         if (unprocessed.Count == 0) return ReloadBlocked;
-        if (!ReloadBlocked)
-        {
-            if (string.IsNullOrEmpty(_durableSnapshotPosition) || !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
-            PauseForExternalReload();
-        }
-        await ObserveFailedDeliveryAsync(unprocessed);
-        ScheduleReload();
+        if (!ReloadBlocked && !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
+        await ScheduleReloadAsync(unprocessed);
         return true;
     }
 
@@ -104,8 +99,15 @@ public partial class MultiProjectionGrain
         _needDurableRebuild = ReferenceEquals(previous, _host);
     }
 
-    private void ScheduleReload()
+    private IEnumerable<SerializableEvent> UnprocessedReceipts() =>
+        _eventBuffer.Concat(_pendingStreamEvents).Where(ev => !_processedEventIds.Contains(ev.Id));
+
+    private async Task ScheduleReloadAsync(IEnumerable<SerializableEvent>? failed = null, bool forceRebuild = false)
     {
+        PauseForExternalReload();
+        // Restoring clears both collections. Preserve their minimum even on timer retries.
+        var queued = UnprocessedReceipts();
+        await ObserveFailedDeliveryAsync(failed is null ? queued : failed.Concat(queued), forceRebuild);
         if (_reloadTimer != null || _isDeactivating || HasLiveProjectionFault) return;
         var delay = TimeSpan.FromSeconds(_retrySeconds);
         _retrySeconds = Math.Min(MaxRetrySeconds, _retrySeconds * 2);
@@ -133,11 +135,15 @@ public partial class MultiProjectionGrain
                 else if (_needDurableRebuild || HasPendingDurableRebuildObligation())
                     await StartExternalRebuildAsync();
                 else
-                    await RestoreExternalHostAsync();
+                {
+                    await ObserveFailedDeliveryAsync(UnprocessedReceipts());
+                    if (!_externalRebuild && !_needDurableRebuild)
+                        await RestoreExternalHostAsync();
+                }
 
                 if (_needDurableRebuild || _host is IRebuildSignalingHost { ExternalValueReloadRequired: true })
                 {
-                    ScheduleReload();
+                    await ScheduleReloadAsync();
                     return;
                 }
                 ClearExternalReload();
@@ -145,7 +151,7 @@ public partial class MultiProjectionGrain
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Retrying external value restore for {ProjectorName}", GetProjectorName());
-                ScheduleReload();
+                await ScheduleReloadAsync();
                 return;
             }
         }
@@ -158,8 +164,7 @@ public partial class MultiProjectionGrain
             using var lease = await EnterApplyAsync();
             if (_isDeactivating || HasLiveProjectionFault || _catchUpProgress.IsActive) return;
             _logger.LogWarning(ex, "Retrying catch-up after external value restore for {ProjectorName}", GetProjectorName());
-            _reloadInProgress = true;
-            ScheduleReload();
+            await ScheduleReloadAsync();
         }
     }
 
@@ -230,6 +235,6 @@ public partial class MultiProjectionGrain
     {
         var blockedOnArrival = ReloadBlocked;
         using var lease = await EnterApplyAsync();
-        if (!await HandleExternalDeliveryAsync(events, blockedOnArrival)) await EnqueueStreamEventsAsync(events);
+        if (!await HandleExternalDeliveryAsync(events, blockedOnArrival)) await BufferStreamEventsAsync(events);
     }
 }
