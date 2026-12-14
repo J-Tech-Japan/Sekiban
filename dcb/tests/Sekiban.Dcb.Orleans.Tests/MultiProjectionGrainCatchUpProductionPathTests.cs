@@ -2073,6 +2073,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     private sealed class ProductionCatchUpProjectionHost : IProjectionActorHost, IRebuildSignalingHost
     {
+        public bool UsesExternalValues { get; init; }
+        public bool ExternalValueReloadRequired { get; set; }
+        public TaskCompletionSource<MultiProjectionState>? ParkedState { get; set; }
+        public int QueryCalls { get; private set; }
         public bool RebuildRequired { get; set; }
         public bool SignalOnPromotion { get; init; }
         public int SignalOnPromotionCall { get; init; }
@@ -2144,6 +2148,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public Task<MultiProjectionState> GetStateAsync(bool canGetUnsafeState = true)
         {
             StateCalls++;
+            if (ParkedState is { } parked) return parked.Task;
             if (SignalOnPromotion && (SignalOnPromotionCall == 0 || StateCalls == SignalOnPromotionCall)) RebuildRequired = true;
             if (StateCalls == 1 && FailInitialStateRead)
             {
@@ -2235,7 +2240,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             int? safeVersion,
             string? safeThreshold,
             DateTime? safeThresholdTime,
-            int? unsafeVersion) => throw new NotSupportedException();
+            int? unsafeVersion)
+        {
+            QueryCalls++;
+            return Task.FromResult(new SerializableQueryResult());
+        }
 
         public Task<SerializableListQueryResult> ExecuteListQueryAsync(
             SerializableQueryParameter query,

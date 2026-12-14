@@ -1839,15 +1839,34 @@ public class GeneralMultiProjectionActor
             }
             finally { _stateGate.Release(); }
 
-            var refsByEvent = ordered.ToDictionary(e => e.Id, e => e.Payload is IReferencesExternalValues refs
-                ? refs.GetExternalValueRefs().Distinct().ToArray() : Array.Empty<ExternalValueRef>());
+            ExternalValueUnavailableException Latch(ExternalValueRef reference, Exception error)
+            {
+                var failure = new ExternalValueUnavailableException(reference, error);
+                WithState(() => _reloadRequired ??= failure);
+                return failure;
+            }
+
+            Dictionary<Guid, ExternalValueRef[]> refsByEvent;
+            try
+            {
+                refsByEvent = ordered.ToDictionary(e => e.Id, e => e.Payload is IReferencesExternalValues refs
+                    ? refs.GetExternalValueRefs().Distinct().ToArray() : Array.Empty<ExternalValueRef>());
+            }
+            catch (Exception ex)
+            {
+                throw Latch(new ExternalValueRef(_projectorName, "state"), ex);
+            }
             var groups = refsByEvent.Values.SelectMany(r => r).Distinct().GroupBy(r => r.ProviderName).ToArray();
             var resolved = new Dictionary<ExternalValueRef, ExternalValue>();
             // Resolve configurations before any I/O. Unknown providers are terminal configuration faults.
             var providers = new Dictionary<string, IExternalValueProvider>(StringComparer.Ordinal);
             foreach (var group in groups)
             {
-                if (!_options.ExternalValueProviders!.TryGet(group.Key, out var provider))
+                IExternalValueProvider provider;
+                bool found;
+                try { found = _options.ExternalValueProviders!.TryGet(group.Key, out provider); }
+                catch (Exception ex) { throw Latch(group.First(), ex); }
+                if (!found)
                 {
                     var error = new InvalidOperationException($"External value provider '{group.Key}' is not registered.");
                     WithState(() => CaptureFaultAndRethrow(ordered.First(e => refsByEvent[e.Id].Any(r => r.ProviderName == group.Key)), error));

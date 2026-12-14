@@ -1,0 +1,348 @@
+using Microsoft.Extensions.DependencyInjection;
+using Sekiban.Dcb.Orleans;
+using Sekiban.Dcb.Orleans.Serialization;
+using Sekiban.Dcb.Actors;
+using Sekiban.Dcb.Common;
+using Sekiban.Dcb.Events;
+using Sekiban.Dcb.MultiProjections;
+using Sekiban.Dcb.Orleans.Grains;
+using Sekiban.Dcb.Runtime;
+using Sekiban.Dcb.Storage;
+using Sekiban.Dcb.Storage.Checkpoints;
+using Sekiban.Dcb.Testing;
+using Xunit;
+
+using Sekiban.Dcb.ExternalValues;
+using Values = Sekiban.Dcb.Tests.ExternalRuntime.ExternalValueRuntimeTests;
+
+namespace Sekiban.Dcb.Orleans.Tests;
+
+public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
+{
+    private sealed class DualReadStore(IReadOnlyList<SerializableEvent> events)
+        : ProductionCatchUpEventStore([], events: events), IStreamingSerializableEventStore
+    {
+        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
+            Task.FromResult(Events.Where(e => string.CompareOrdinal(e.SortableUniqueIdValue, since?.Value) > 0));
+
+        public Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
+            SortableUniqueId? since, int? maxCount, Func<SerializableEvent, ValueTask> onEvent,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("External catch-up must materialize the enumerable.");
+    }
+
+    [Fact]
+    public async Task External_parked_read_is_discarded_after_query_replaces_host()
+    {
+        var store = new ParkedRebuildStore([CreatePendingEvent(100)]);
+        var original = new ProductionCatchUpProjectionHost { UsesExternalValues = true, AllowApply = true };
+        var replacement = new ProductionCatchUpProjectionHost { UsesExternalValues = true, AllowApply = true };
+        var grain = CreateGrain(store, original, processedEvents: [],
+            hostFactory: new ProductionCatchUpProjectionHostFactory(replacement));
+        AttachDeactivationRuntime(grain);
+        SetPrivateField(grain, "_testCatchUpTimer", (Func<IDisposable>)(() => new NoOpDisposable()));
+        await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+        var tick = InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync");
+        try
+        {
+            await store.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            original.RebuildRequired = true;
+            await InvokePrivateTaskAsync(grain, "ResolveRebuildBeforeQueryAsync").WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Same(replacement, GetPrivateField<IProjectionActorHost>(grain, "_host"));
+        }
+        finally { store.ReleaseRead.TrySetResult(); }
+        await tick.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(original.AddCalls);
+        Assert.Empty(replacement.AddCalls);
+        Assert.Empty(GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds"));
+        Assert.Null(GetCatchUpCurrentPosition(grain));
+    }
+
+    [Fact]
+    public async Task External_promotion_observes_latch_before_grain_flag_and_query_keeps_one_host()
+    {
+        var parked = new TaskCompletionSource<MultiProjectionState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new ProductionCatchUpProjectionHost
+        {
+            UsesExternalValues = true, ExternalValueReloadRequired = true, ParkedState = parked
+        };
+        var replacement = new ProductionCatchUpProjectionHost { UsesExternalValues = true, AllowApply = true };
+        var backing = new ProductionCatchUpEventStore();
+        var grain = CreateGrain(backing, host,
+            hostFactory: new ProductionCatchUpProjectionHostFactory(replacement));
+        SetPrivateField(grain, "_subscriptionResolver", new InProcessSubscriptionResolver());
+        await InvokePrivateTaskAsync(grain, "FlushEventBufferAsync", [false, false]).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, host.StateCalls);
+        var query = grain.ExecuteQueryAsync(new SerializableQueryParameter());
+        Assert.Equal(1, host.StateCalls);
+        host.ExternalValueReloadRequired = false;
+        host.RebuildRequired = true;
+        var store = backing.PersistentState;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.NextWrite = () => release.Task;
+        var rebuild = InvokePrivateTaskAsync(grain, "ResolveRebuildBeforeQueryAsync");
+        Assert.False(rebuild.IsCompleted);
+        var add = grain.AddEventsAsync([CreatePendingEvent(123)]);
+        Assert.False(add.IsCompleted);
+        release.SetResult();
+        await Task.WhenAll(rebuild, add).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(1, replacement.AppliedEventCount);
+        parked.SetResult(new MultiProjectionState(new TestProjectionPayload(), "production-catch-up", "v1", "", Guid.Empty, 1));
+        await query.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(2, host.StateCalls);
+        Assert.Equal(1, host.QueryCalls);
+        Assert.Equal(0, replacement.QueryCalls);
+    }
+
+    [Theory]
+    [InlineData("add")]
+    [InlineData("flush")]
+    [InlineData("batch")]
+    [InlineData("pending")]
+    [InlineData("timer")]
+    [InlineData("refresh")]
+    public async Task External_failure_blocks_queued_writes_and_replays_from_empty_store(string path)
+    {
+        var memory = new InMemoryExternalValueProvider("values");
+        memory.SetUnavailable(true);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var domain = DcbDomainTypesExtensions.Simple(b =>
+        {
+            b.EventTypes.RegisterEventType<Values.Referenced>();
+            b.MultiProjectorTypes.RegisterProjectorWithExternalValues<Values.Projection>();
+        });
+        using var services = new ServiceCollection().AddSingleton(domain).AddSekibanDcbNativeRuntime()
+            .AddSekibanDcbExternalValueProvider("values", async (id, ct) =>
+            {
+                entered.TrySetResult();
+                await resume.Task;
+                return await memory.GetAsync(id, ct);
+            }).BuildServiceProvider();
+        var factory = services.GetRequiredService<IProjectionActorHostFactory>();
+        var options = new GeneralMultiProjectionActorOptions { SafeWindowMs = 0, PersistBatchSize = 1 };
+        var name = Values.Projection.MultiProjectorName;
+        var host = factory.Create(name, options);
+        Assert.Null(options.ExternalValueProviders);
+        var events = CreateNativeRebuildEvents().Select(e => new SerializableEvent(
+            "{}"u8.ToArray(), e.SortableUniqueIdValue, e.Id, e.EventMetadata, [], "Referenced")).ToArray();
+        var store = new DualReadStore(events);
+        var grain = CreateGrain(store, host, actorOptions: options, processedEvents: [],
+            checkpointStore: path == "refresh" ? null : new InMemoryMultiProjectionStateStore(), hostFactory: factory);
+        SetPrivateField(grain, "_projectorName", name);
+        SetPrivateField(grain, "_grainKey", name);
+        SetPrivateField(grain, "_mergedActorOptions", options);
+        SetPrivateField(grain, "_eventsProcessed", 0L);
+        AttachDeactivationRuntime(grain);
+        var delays = new List<double>();
+        SetPrivateField(grain, "_testReloadTimer", (Func<TimeSpan, IDisposable>)(delay =>
+        {
+            delays.Add(delay.TotalSeconds);
+            return new NoOpDisposable();
+        }));
+        SetPrivateField(grain, "_testCatchUpTimer", (Func<IDisposable>)(() => new ManuallyTickedCatchUpTimer(grain)));
+        if (path == "timer") await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+        if (path == "pending")
+        {
+            GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents").Enqueue(events[0]);
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            var progress = GetPrivateField<object>(grain, "_catchUpProgress");
+            progress.GetType().GetProperty("CurrentPosition")!.SetValue(progress, new SortableUniqueId(events[^1].SortableUniqueIdValue));
+            progress.GetType().GetProperty("ConsecutiveEmptyBatches")!.SetValue(progress, 4);
+        }
+        if (path == "flush") GetPrivateField<List<SerializableEvent>>(grain, "_eventBuffer").Add(events[0]);
+        var applying = path switch
+        {
+            "batch" => grain.ProcessEventBatch([events[0]]),
+            "timer" or "pending" => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync"),
+            "refresh" => grain.RefreshAsync(),
+            "flush" => InvokePrivateTaskAsync(grain, "FlushEventBufferAsync", [false, false]),
+            _ => grain.AddEventsAsync([events[0]])
+        };
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (path == "timer")
+        {
+            var otherHost = new ProductionCatchUpProjectionHost { AllowApply = true };
+            var other = CreateGrain(new CursorAwareProductionCatchUpEventStore(events), otherHost, processedEvents: []);
+            AttachDeactivationRuntime(other);
+            SetPrivateField(other, "_testCatchUpTimer", (Func<IDisposable>)(() => new NoOpDisposable()));
+            await InvokePrivateTaskAsync(other, "CatchUpFromEventStoreAsync", [false]);
+            await InvokePrivateTaskAsync(other, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(events.Length, otherHost.AppliedEventCount);
+        }
+        var persist = grain.PersistStateAsync();
+        Assert.False(persist.IsCompleted);
+        resume.SetResult();
+        if (path is "add" or "refresh")
+            await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => applying);
+        else await applying;
+        await persist.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[1]]));
+        Assert.Empty(GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds"));
+        Assert.Equal(0, store.PersistentState.WriteCalls);
+        Assert.Equal(new double[] { 1 }, delays);
+        async Task Tick() => await InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        for (var i = 0; i < (path == "timer" ? 121 : 1); i++)
+        {
+            await InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync");
+            await Tick();
+            Assert.Equal(Math.Min(60, Math.Pow(2, i + 1)), delays[^1]);
+            Assert.Equal(0, store.PersistentState.WriteCalls);
+        }
+        memory.SetUnavailable(false);
+        memory.Set("one", ExternalValue.Present("V"));
+        await InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync");
+        var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
+        Assert.NotSame(host, replacement);
+        await Tick();
+        var state = await replacement.GetStateAsync(true);
+        var fresh = factory.Create(name, options);
+        await fresh.AddSerializableEventsAsync(events);
+        Assert.Equal((await fresh.GetStateAsync(true)).Payload, state.Payload);
+        Assert.Equal("VV", Assert.IsType<Values.Projection>(state.Payload).Text);
+        await grain.PersistStateAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(store.PersistentState.WriteCalls > 0);
+    }
+
+    [Theory]
+    [InlineData("snapshot")]
+    [InlineData("early")]
+    [InlineData("late-stream")]
+    [InlineData("late-add")]
+    [InlineData("tombstone")]
+    [InlineData("marker")]
+    [InlineData("poison")]
+    [InlineData("deactivate")]
+    public async Task External_restore_uses_durable_head_and_serializes_persist(string scenario)
+    {
+        var memory = new InMemoryExternalValueProvider("values");
+        memory.Set("one", ExternalValue.Present("V"));
+        var domain = DcbDomainTypesExtensions.Simple(b =>
+        {
+            b.EventTypes.RegisterEventType<Values.Referenced>();
+            b.MultiProjectorTypes.RegisterProjectorWithExternalValues<Values.Projection>();
+        });
+        using var services = new ServiceCollection().AddSingleton(domain).AddSekibanDcbNativeRuntime()
+            .AddSekibanDcbExternalValueProvider("values", memory.GetAsync).BuildServiceProvider();
+        var factory = services.GetRequiredService<IProjectionActorHostFactory>();
+        var options = new GeneralMultiProjectionActorOptions { SafeWindowMs = 0, PersistIntervalSeconds = 0 };
+        var name = Values.Projection.MultiProjectorName;
+        var events = Enumerable.Range(0, 3).Select(i => new SerializableEvent(
+            scenario == "poison" && i == 2 ? "{\"fail\":true}"u8.ToArray() : "{}"u8.ToArray(),
+            SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(i - 5), Guid.NewGuid()), Guid.NewGuid(),
+            new EventMetadata("aggregate", "command", "test"), [], "Referenced")).ToArray();
+        var old = scenario is "early" or "late-stream" or "late-add";
+        var store = new CursorAwareProductionCatchUpEventStore(old ? events : events[1..]);
+        var snapshots = new ParkedCheckpointReadStore();
+        var persistent = new RecordingPersistentState<MultiProjectionGrainState>();
+        var retries = 0;
+        MultiProjectionGrain Create()
+        {
+            var instance = CreateGrain(store, factory.Create(name, options), actorOptions: options, processedEvents: [],
+                checkpointStore: snapshots, hostFactory: factory, persistentState: persistent);
+            SetPrivateField(instance, "_projectorName", name);
+            SetPrivateField(instance, "_grainKey", name);
+            SetPrivateField(instance, "_mergedActorOptions", options);
+            SetPrivateField(instance, "_eventsProcessed", 0L);
+            SetPrivateField(instance, "_subscriptionResolver", new InProcessSubscriptionResolver());
+            SetPrivateField(instance, "_testReloadTimer", (Func<TimeSpan, IDisposable>)(_ =>
+            {
+                retries++;
+                return new NoOpDisposable();
+            }));
+            SetPrivateField(instance, "_testCatchUpTimer", (Func<IDisposable>)(() => new ManuallyTickedCatchUpTimer(instance)));
+            AttachDeactivationRuntime(instance);
+            return instance;
+        }
+        var grain = Create();
+        async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
+        Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        await grain.AddEventsAsync([events[1]]);
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        persistent.NextWrite = () => { writing.SetResult(); return release.Task; };
+        var saving = grain.PersistStateAsync();
+        await writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        memory.SetUnavailable(true);
+        var failed = grain.AddEventsAsync([events[scenario == "early" ? 0 : 2]]);
+        var retryFault = InvokePrivateTaskAsync(grain, "RetryFaultPersistAsync");
+        Assert.False(failed.IsCompleted);
+        Assert.False(retryFault.IsCompleted);
+        release.SetResult();
+        await saving;
+        await retryFault.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => failed);
+        Assert.Equal(1, retries);
+        if (scenario != "early") Assert.Equal("V", await Query());
+        if (scenario == "snapshot")
+        {
+            Assert.NotEmpty(await grain.GetSnapshotJsonAsync());
+            GetPrivateField<FirstQueryCatchUpGate>(grain, "_firstQueryGate").Arm();
+        }
+
+        if (scenario == "late-stream")
+            await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[..1]]);
+        if (scenario == "late-add")
+            await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[0]]));
+        if (old) Assert.True(persistent.State.RebuildRequired);
+        if (scenario == "marker")
+        {
+            persistent.State.RebuildRequired = true;
+            GetPrivateField<CoordinatedGrainStateStore>(grain, "_stateStore").AdoptProviderStateAsCommitted();
+        }
+        if (scenario == "tombstone")
+        {
+            var slot = await snapshots.ReadCheckpointSlotAsync(name, "1");
+            await snapshots.InvalidateWithTombstoneAsync(name, "1", CheckpointExpectation.FromSlot(slot));
+        }
+
+        if (scenario is "deactivate" or "late-stream")
+        {
+            var writes = persistent.WriteCalls;
+            await grain.OnDeactivateAsync(default, CancellationToken.None);
+            Assert.Equal(writes, persistent.WriteCalls);
+            grain = Create();
+            SetPrivateField(grain, "_host", null);
+            await grain.OnActivateAsync(CancellationToken.None);
+        }
+        else if (scenario == "snapshot")
+        {
+            snapshots.ParkNextRead = true;
+            var reload = Reload();
+            await snapshots.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var apply = grain.AddEventsAsync([]);
+            Assert.False(apply.IsCompleted);
+            Assert.Equal("V", await Query());
+            snapshots.ReleaseRead.SetResult();
+            await Task.WhenAll(reload, apply);
+        }
+        else await Reload();
+
+        if (old || scenario is "marker" or "tombstone")
+        {
+            Assert.True(persistent.State.RebuildRequired);
+            var writes = persistent.WriteCalls;
+            await Tick();
+            Assert.Equal(2, retries);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => grain.GetStateAsync());
+            await Reload();
+            Assert.Equal(writes, persistent.WriteCalls);
+        }
+        else if (scenario == "snapshot") Assert.Equal("V", await Query());
+
+        memory.SetUnavailable(false);
+        SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
+        await Tick();
+        if (scenario == "poison")
+        {
+            Assert.NotNull(persistent.State.FaultMessage);
+            Assert.Equal(1, retries);
+            return;
+        }
+        for (var i = 0; i < 5; i++) await Tick();
+        Assert.False(persistent.State.RebuildRequired);
+        Assert.Equal(old ? "VVV" : "VV", await Query());
+        Assert.Equal(events[2].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+    }
+}

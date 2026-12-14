@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Sekiban.Dcb.ExternalValues;
+using Sekiban.Dcb.Orleans.Grains;
 using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Actors;
 
@@ -29,6 +32,17 @@ public class NativeProjectionActorHostFactory : IProjectionActorHostFactory
         GeneralMultiProjectionActorOptions? options = null,
         ILogger? logger = null)
     {
+        if (options?.ExternalValueProviders is null &&
+            _domainTypes.MultiProjectorTypes is Domains.IExternalValueMultiProjectorTypes external &&
+            external.UsesExternalValues(projectorName) &&
+            _serviceProvider.GetService<IExternalValueProviderRegistry>() is { } registry)
+        {
+            options ??= new GeneralMultiProjectionActorOptions();
+            options = MultiProjectionGrain.MergeActorOptions(options, new(
+                options.PersistBatchSize, TimeSpan.FromSeconds(options.PersistIntervalSeconds),
+                options.SkipPersistWhenSafeCheckpointUnchanged));
+            options.ExternalValueProviders = registry;
+        }
         return new NativeProjectionActorHost(
             _domainTypes,
             _serviceProvider,

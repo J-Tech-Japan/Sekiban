@@ -1,3 +1,5 @@
+using Sekiban.Dcb.ExternalValues;
+using Values = Sekiban.Dcb.Tests.ExternalRuntime.ExternalValueRuntimeTests;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.TestingHost;
 using ResultBoxes;
@@ -36,12 +38,35 @@ public class ProjectionFaultOrleansTests : IAsyncLifetime
     private ISekibanExecutor _executor = null!;
     private IClusterClient Client => _cluster.Client;
 
+    private static readonly InMemoryExternalValueProvider Memory = new("values");
+
+    [Fact]
+    public async Task External_unavailable_preserves_reference_across_Orleans()
+    {
+        Memory.SetUnavailable(true);
+        var grain = Client.GetGrain<IMultiProjectionGrain>(Values.Projection.MultiProjectorName);
+        var e = Event(false, DateTime.UtcNow.Ticks);
+        var delivery = new SerializableEvent("{}"u8.ToArray(), e.SortableUniqueIdValue, e.Id, e.EventMetadata, [], "Referenced");
+        await grain.SeedEventsAsync([delivery]);
+        var error = await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([delivery]));
+        Assert.Equal(new ExternalValueRef("values", "one"), error.Reference);
+        Memory.Set("one", ExternalValue.Present("V"));
+        Memory.SetUnavailable(false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while ((await grain.GetStatusAsync()).EventsProcessed == 0)
+            await Task.Delay(50, timeout.Token);
+        Assert.Equal(1, (await grain.GetStatusAsync()).EventsProcessed);
+        Assert.True(await grain.PersistStateAsync());
+    }
+
     internal static DcbDomainTypes CreateDomain()
     {
         var eventTypes = new SimpleEventTypes();
         eventTypes.RegisterEventType<FaultTriggerEvent>();
+        eventTypes.RegisterEventType<Values.Referenced>();
         var multiProjectorTypes = new SimpleMultiProjectorTypes();
         multiProjectorTypes.RegisterProjector<FaultTestProjector>();
+        multiProjectorTypes.RegisterProjectorWithExternalValues<Values.Projection>();
         var queryTypes = new SimpleQueryTypes();
         queryTypes.RegisterQuery<FaultCountQuery>();
         queryTypes.RegisterListQuery<FaultRowListQuery>();
@@ -281,6 +306,7 @@ public class ProjectionFaultOrleansTests : IAsyncLifetime
                     services.AddTransient<IMultiProjectionEventStatistics, NoOpMultiProjectionEventStatistics>();
                     services.AddTransient(_ => new GeneralMultiProjectionActorOptions { SafeWindowMs = 1 });
                     services.AddSekibanDcbNativeRuntime();
+                    services.AddSekibanDcbExternalValueProvider("values", Memory.GetAsync);
                 })
                 .AddMemoryGrainStorageAsDefault()
                 .AddMemoryGrainStorage("OrleansStorage")
