@@ -22,6 +22,8 @@ public partial class MultiProjectionGrain
     private bool _needDurableRebuild;
     private string? _failedMinimum;
     private Guid _failedMinimumId;
+    // Retry transient restore failures, but deliberately bound retries on the same
+    // checkpoint so a corrupt snapshot cannot prevent recovery indefinitely.
     internal const int MaxConsecutiveRestoreFailures = 3;
     private int _restoreFailures;
     private string? _durableSnapshotPosition;
@@ -41,17 +43,20 @@ public partial class MultiProjectionGrain
         string.CompareOrdinal(position, _durableSnapshotPosition) <= 0;
 
     // Check under the gate even when a restore cleared the latch while this delivery waited.
-    private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events)
+    private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events, bool blockedOnArrival)
     {
+        if (!blockedOnArrival && !ReloadBlocked) return false;
+        var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
+        if (unprocessed.Count == 0) return false;
         if (!ReloadBlocked)
         {
-            if (string.IsNullOrEmpty(_durableSnapshotPosition) || !events.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
+            if (string.IsNullOrEmpty(_durableSnapshotPosition) || !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
             _reloadInProgress = true;
             _catchUpTimer?.Dispose();
             _catchUpTimer = null;
             _catchUpProgress.IsActive = false;
         }
-        await ObserveFailedDeliveryAsync(events);
+        await ObserveFailedDeliveryAsync(unprocessed);
         ScheduleReload();
         return true;
     }
@@ -213,7 +218,8 @@ public partial class MultiProjectionGrain
     // Queries without AlwaysInterleave then wait behind the stream turn.
     private async Task DeliverStreamAsync(IEnumerable<SerializableEvent> events)
     {
+        var blockedOnArrival = ReloadBlocked;
         using var lease = await EnterApplyAsync();
-        if (!await HandleExternalDeliveryAsync(events)) EnqueueStreamEvents(events);
+        if (!await HandleExternalDeliveryAsync(events, blockedOnArrival)) EnqueueStreamEvents(events);
     }
 }

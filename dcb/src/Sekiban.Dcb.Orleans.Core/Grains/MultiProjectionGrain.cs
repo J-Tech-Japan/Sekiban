@@ -1369,9 +1369,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     /// <inheritdoc />
     public async Task AddEventsAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp = true)
     {
+        var blockedOnArrival = UsesExternalValues && ReloadBlocked;
         await EnsureInitializedAsync();
         using var applyLease = await EnterApplyAsync();
-        if (UsesExternalValues && await HandleExternalDeliveryAsync(events))
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(events, blockedOnArrival))
         {
             throw Unavailable();
         }
@@ -6180,10 +6181,17 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     private void EnqueuePendingStreamEvents(IEnumerable<SerializableEvent> events, SortableUniqueId? currentPosition)
     {
+        // A late commit can appear behind the cursor. Let the external-value actor
+        // resolve ordering after catch-up, with another ID check at drain time.
+        var usesExternalValues = UsesExternalValues;
         var buffered = 0;
         foreach (var ev in events)
         {
-            if (currentPosition != null)
+            if (usesExternalValues)
+            {
+                if (_processedEventIds.Contains(ev.Id)) continue;
+            }
+            else if (currentPosition != null)
             {
                 var eventPos = new SortableUniqueId(ev.SortableUniqueIdValue);
                 if (!eventPos.IsLaterThan(currentPosition))
@@ -6294,6 +6302,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     /// </summary>
     internal async Task ProcessEventBatch(IReadOnlyList<SerializableEvent> events)
     {
+        var blockedOnArrival = UsesExternalValues && ReloadBlocked;
         if (!_isInitialized || _host == null)
         {
             await EnsureInitializedAsync();
@@ -6301,7 +6310,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         if (_host == null || events.Count == 0) return;
         using var applyLease = await EnterApplyAsync();
-        if (UsesExternalValues && await HandleExternalDeliveryAsync(events))
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(events, blockedOnArrival))
         {
             return;
         }
@@ -6316,36 +6325,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // If catch-up is active, buffer events for later
             if (_catchUpProgress.IsActive)
             {
-                var buffered = 0;
-                foreach (var ev in events)
-                {
-                    var eventPos = new SortableUniqueId(ev.SortableUniqueIdValue);
-
-                    // Only buffer events that are newer than our catch-up position
-                    if (_catchUpProgress.CurrentPosition == null ||
-                        eventPos.IsLaterThan(_catchUpProgress.CurrentPosition))
-                    {
-                        _pendingStreamEvents.Enqueue(ev);
-                        buffered++;
-                    }
-                    // Else: duplicate event that will be caught up, ignore
-                }
-
-                if (buffered > 0)
-                {
-                    _logger.LogDebug(
-                        "[{ProjectorName}] Buffered {BufferedCount} stream events during catch-up (queue size: {QueueSize})",
-                        GetProjectorName(),
-                        buffered,
-                        _pendingStreamEvents.Count);
-                }
-
-                // Limit buffer size to prevent memory issues
-                while (_maxPendingStreamEvents > 0 && _pendingStreamEvents.Count > _maxPendingStreamEvents)
-                {
-                    _pendingStreamEvents.Dequeue();
-                }
-
+                EnqueuePendingStreamEvents(events, _catchUpProgress.CurrentPosition);
                 return;
             }
 

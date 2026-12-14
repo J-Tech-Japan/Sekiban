@@ -216,6 +216,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     }
 
     [Theory]
+    [InlineData("healthy-duplicate")]
+    [InlineData("late-commit")]
     [InlineData("queued-stream")]
     [InlineData("queued-add")]
     [InlineData("corrupt")]
@@ -240,15 +242,17 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         using var services = new ServiceCollection().AddSingleton(domain).AddSekibanDcbNativeRuntime()
             .AddSekibanDcbExternalValueProvider("values", memory.GetAsync).BuildServiceProvider();
         var factory = services.GetRequiredService<IProjectionActorHostFactory>();
-        var options = new GeneralMultiProjectionActorOptions { SafeWindowMs = 0, PersistIntervalSeconds = 0 };
+        var lateCommit = scenario == "late-commit";
+        var options = new GeneralMultiProjectionActorOptions { SafeWindowMs = lateCommit ? 60000 : 0, PersistIntervalSeconds = 0 };
         var name = Values.Projection.MultiProjectorName;
         var events = Enumerable.Range(0, 3).Select(i => new SerializableEvent(
             scenario == "poison" && i == 2 ? "{\"fail\":true}"u8.ToArray() : "{}"u8.ToArray(),
-            SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(i - 5), Guid.NewGuid()), Guid.NewGuid(),
+            SortableUniqueId.Generate(lateCommit && i == 2 ? DateTime.UtcNow : DateTime.UtcNow.AddMinutes(i - 5), Guid.NewGuid()), Guid.NewGuid(),
             new EventMetadata("aggregate", "command", "test"), [], "Referenced")).ToArray();
         var queued = scenario is "queued-stream" or "queued-add";
         var old = queued || scenario is "reset" or "early" or "late-stream" or "late-add";
-        var store = new CursorAwareProductionCatchUpEventStore(old ? events : events[1..]);
+        var committed = (old ? events : events[1..]).ToList();
+        var store = new CursorAwareProductionCatchUpEventStore(committed);
         var snapshots = new ParkedCheckpointReadStore();
         var persistent = new RecordingPersistentState<MultiProjectionGrainState>();
         var retries = 0;
@@ -280,6 +284,16 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
         await grain.AddEventsAsync([events[1]]);
+        if (scenario == "healthy-duplicate")
+        {
+            await grain.PersistStateAsync();
+            Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            await grain.AddEventsAsync([events[1]]);
+            Assert.False(persistent.State.RebuildRequired);
+            Assert.Equal(0, retries);
+            Assert.Equal("V", await Query());
+            return;
+        }
         var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         persistent.NextWrite = () => { writing.SetResult(); return release.Task; };
@@ -381,6 +395,16 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         memory.SetUnavailable(false);
         SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
         await Tick();
+        if (lateCommit)
+        {
+            Assert.Equal(events[2].SortableUniqueIdValue, GetCatchUpCurrentPosition(grain));
+            var late = new SerializableEvent("{}"u8.ToArray(),
+                SortableUniqueId.Generate(DateTime.UtcNow.AddSeconds(-15), Guid.NewGuid()), Guid.NewGuid(),
+                new EventMetadata("aggregate", "command", "test"), [], "Referenced");
+            committed.Insert(1, late);
+            await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [new[] { late }]);
+            Assert.Equal(late.Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+        }
         if (scenario == "poison")
         {
             Assert.NotNull(persistent.State.FaultMessage);
@@ -389,7 +413,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         }
         for (var i = 0; i < 5; i++) await Tick();
         Assert.False(persistent.State.RebuildRequired);
-        Assert.Equal(old ? "VVV" : "VV", await Query());
+        Assert.Equal(old || lateCommit ? "VVV" : "VV", await Query());
+        if (lateCommit) return;
         Assert.Equal(events[2].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
     }
 }
