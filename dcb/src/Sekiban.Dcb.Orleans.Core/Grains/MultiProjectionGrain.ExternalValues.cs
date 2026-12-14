@@ -21,6 +21,7 @@ public partial class MultiProjectionGrain
     private bool _externalRebuild;
     private bool _retryExternalReplay;
     private bool _restoredCatchUpPending;
+    private long _restoredEventsProcessed;
     private bool BufferDuringRecovery => _restoredCatchUpPending && UsesExternalValues;
     private bool _needDurableRebuild;
     private string? _failedMinimum;
@@ -221,6 +222,7 @@ public partial class MultiProjectionGrain
         _firstQueryGate.AllowSnapshotReads();
         _hostIsPristine = record is null;
         _eventsProcessed = record?.EventsProcessed ?? 0;
+        _restoredEventsProcessed = _eventsProcessed;
         _lastPersistedSafeWindowThreshold = record?.SafeWindowThreshold;
         _durableSnapshotPosition = record?.LastSortableUniqueId;
         _catchUpStartPositions.Restore(string.IsNullOrEmpty(_durableSnapshotPosition)

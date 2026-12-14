@@ -1667,7 +1667,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     public async Task<MultiProjectionGrainStatus> GetStatusAsync()
     {
         var currentPosition = _liveLastPosition;
-        var isCaughtUp = _orleansStreamHandle != null;
+        // Replay batches are provisional until CompleteCatchUp drains pending receipts and
+        // finishes promotion. Keep reporting the restored count while the timer probes the tail.
+        var replaying = BufferDuringRecovery || _externalRebuild;
+        var isCaughtUp = _orleansStreamHandle != null && !replaying && !ReloadBlocked && !_retryExternalReplay;
 
         long stateSize = 0;
         long safeStateSize = 0;
@@ -1698,7 +1701,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _orleansStreamHandle != null,
             isCaughtUp,
             currentPosition,
-            _eventsProcessed,
+            replaying ? _restoredEventsProcessed : _eventsProcessed,
             _lastEventTime,
             DateTime.UtcNow,
             stateSize,
@@ -3717,6 +3720,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         _retryExternalReplay = false;
         _restoredCatchUpPending = false;
+        _restoredEventsProcessed = 0;
         _rebuildWarningLogged = false;
         // The replaced host stays blocked as superseded; drop the reference so its state can be collected.
         _staleCheckpointHost = null;
