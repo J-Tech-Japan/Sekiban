@@ -216,6 +216,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     }
 
     [Theory]
+    [InlineData("read-overflow")]
+    [InlineData("read-failures")]
     [InlineData("processed-pending")]
     [InlineData("overflow")]
     [InlineData("ahead-overflow")]
@@ -483,6 +485,34 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return;
         }
         SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
+        if (scenario == "read-failures")
+        {
+            store.AfterRead = () => Task.FromException(new IOException("Store unavailable"));
+            for (var i = 0; i < 7; i++) await Tick();
+            Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
+            Assert.True(GetPrivateField<bool>(grain, "_restoredCatchUpPending"));
+            store.AfterRead = null;
+        }
+        if (scenario == "read-overflow")
+        {
+            SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+            var middle = new SerializableEvent("{}"u8.ToArray(),
+                SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(-3.5), Guid.NewGuid()), Guid.NewGuid(),
+                new EventMetadata("aggregate", "command", "test"), [], "Referenced");
+            store.AfterRead = async () =>
+            {
+                committed.Insert(1, middle);
+                await grain.ProcessEventBatch([middle, events[2]]);
+            };
+            await Tick();
+            store.AfterRead = null;
+            Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            Assert.Equal(2, retries);
+            await Reload();
+            for (var i = 0; i < 6; i++) await Tick();
+            Assert.Equal("VVV", await Query());
+            return;
+        }
         await Tick();
         if (lateCommit)
         {

@@ -2375,17 +2375,21 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class CursorAwareProductionCatchUpEventStore(IReadOnlyList<SerializableEvent> events)
         : ProductionCatchUpEventStore([], events: events)
     {
+        public Func<Task>? AfterRead { get; set; }
+
         public override Task<string> GetLatestSortableUniqueIdAsync() =>
             Task.FromResult(Events.LastOrDefault()?.SortableUniqueIdValue ?? string.Empty);
 
         public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
             ReadAllSerializableEventsAsync(since, null);
 
-        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
+        public override async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
         {
             ReadSinceValuesStorage.Add(since?.Value);
             var remaining = Events.Where(ev => since is null || new SortableUniqueId(ev.SortableUniqueIdValue).IsLaterThan(since));
-            return Task.FromResult<IEnumerable<SerializableEvent>>(remaining.Take(maxCount ?? int.MaxValue).ToArray());
+            var batch = remaining.Take(maxCount ?? int.MaxValue).ToArray();
+            if (AfterRead != null) await AfterRead();
+            return batch;
         }
     }
 

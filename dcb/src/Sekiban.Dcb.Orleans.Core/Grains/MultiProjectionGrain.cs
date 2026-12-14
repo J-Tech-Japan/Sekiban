@@ -1814,7 +1814,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private async Task<PersistAttempt> PersistStateUnderGateAsync(bool isCompletionPersist)
     {
         // An intermediate checkpoint must not discharge a durable rebuild before replay finishes.
-        if (ReloadBlocked || (_externalRebuild && !isCompletionPersist && !HasLiveProjectionFault))
+        if (ReloadBlocked || _retryExternalReplay || (_externalRebuild && !isCompletionPersist && !HasLiveProjectionFault))
         {
             _lastPersistOutcome = PersistOutcomeNoDurableWrite;
             return PersistAttempt.Completed(false);
@@ -2784,7 +2784,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 for (var i = 0; i < maxRefreshBatches && _catchUpProgress.IsActive &&
                     IsCurrentCatchUpBatch(invocationProgress, invocationHost); i++)
                 {
+                    if (applyLease != null) _catchUpReadException = null;
                     var batch = await ProcessBatchUnderGateAsync(applyLease);
+                    if (applyLease != null && _catchUpReadException != null) break;
                     if (!IsCurrentCatchUpBatch(invocationProgress, invocationHost) ||
                         (applyLease != null && (ReloadBlocked || !invocationProgress.IsActive))) break;
                     if (batch.LastFetchedPosition is { } batchCursor &&
@@ -5094,13 +5096,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
 
             // Process one batch
-            if (BoundedWaitPending) _catchUpReadException = null;
+            if (external || BoundedWaitPending) _catchUpReadException = null;
             var batch = await ProcessBatchUnderGateAsync(applyLease);
             if (external && (ReloadBlocked || !scheduledRun.IsActive)) return;
             if (!ReferenceEquals(scheduledRun, _catchUpProgress)) return;
             if (_catchUpReadException is { } readError)
             {
                 RecordBackgroundCatchUpFailure(readError, generation);
+                if (external) return; // Retry on the next tick without counting an empty tail.
             }
             ResetCatchUpFailureTracking();
 
@@ -5291,6 +5294,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         Exception? readFailure;
         HybridReadBatchMetadata? hybridReadBatchMetadata = null;
         var readStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var retryAlreadyPending = _retryExternalReplay;
         if (lease != null)
         {
             _readingRun = run;
@@ -5332,6 +5336,15 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // A replacement or latch can supersede this read while the apply lease is yielded.
         if (!IsCurrentCatchUpBatch(run, host) || (lease != null && (ReloadBlocked || !run.IsActive)))
             return new CatchUpBatchResult(0, 0, null, null);
+
+        // An eviction during the read may be absent from its snapshot. Discard the batch
+        // before it can advance or persist a cursor past that event.
+        if (lease != null && !retryAlreadyPending && _retryExternalReplay)
+        {
+            PauseForExternalReload();
+            ScheduleReload();
+            return new CatchUpBatchResult(0, 0, null, null);
+        }
 
         if (readFailure is { } exception)
         {
@@ -6235,9 +6248,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             {
                 var evicted = _pendingStreamEvents.Dequeue();
                 if (usesExternalValues && !_processedEventIds.Contains(evicted.Id) &&
-                    currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition))
+                    (ReferenceEquals(_readingRun, _catchUpProgress) ||
+                     currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition)))
                 {
-                    if (_externalRebuild)
+                    if (_externalRebuild || (ReferenceEquals(_readingRun, _catchUpProgress) &&
+                        !BehindSnapshot(evicted.SortableUniqueIdValue)))
                     {
                         _retryExternalReplay = true;
                         continue;
