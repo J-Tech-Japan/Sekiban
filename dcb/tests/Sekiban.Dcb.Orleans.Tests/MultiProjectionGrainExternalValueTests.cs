@@ -218,6 +218,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [Theory]
     [InlineData("processed-pending")]
     [InlineData("overflow")]
+    [InlineData("ahead-overflow")]
+    [InlineData("replay-overflow")]
+    [InlineData("restored-add")]
+    [InlineData("restored-batch")]
     [InlineData("latched-duplicate")]
     [InlineData("healthy-duplicate")]
     [InlineData("late-commit")]
@@ -286,7 +290,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
-        if (scenario is "processed-pending" or "overflow")
+        var overflow = scenario is "overflow" or "replay-overflow";
+        if (overflow || scenario is "processed-pending" or "ahead-overflow")
         {
             SetPrivateField(grain, "_catchUpBatchSize", 1);
             SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
@@ -295,7 +300,18 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[1..2]]);
             await Tick();
             Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
-            if (scenario == "overflow")
+            if (scenario == "ahead-overflow")
+            {
+                SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+                await grain.ProcessEventBatch([events[2], events[2]]);
+                Assert.False(persistent.State.RebuildRequired);
+                Assert.True((await snapshots.ReadCheckpointSlotAsync(name, "1")).IsActive);
+                Assert.Equal(0, retries);
+                for (var i = 0; i < 5; i++) await Tick();
+                Assert.Equal("VV", await Query());
+                return;
+            }
+            if (overflow)
             {
                 SetPrivateField(grain, "_maxPendingStreamEvents", 1);
                 committed.Insert(0, events[0]);
@@ -313,9 +329,25 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 memory.SetUnavailable(false);
             }
             await Reload();
-            Assert.Equal(scenario == "overflow", persistent.State.RebuildRequired);
+            Assert.Equal(overflow, persistent.State.RebuildRequired);
+            if (scenario == "replay-overflow")
+            {
+                committed.RemoveAt(0);
+                await Tick();
+                Assert.Equal(events[1].SortableUniqueIdValue, GetCatchUpCurrentPosition(grain));
+                committed.Insert(0, events[0]);
+                for (var i = 0; i < 3; i++)
+                    await grain.ProcessEventBatch([events[0], events[2]]);
+                Assert.Equal(1, retries);
+                await Tick();
+                Assert.Equal(events[2].SortableUniqueIdValue, GetCatchUpCurrentPosition(grain));
+                for (var i = 0; i < 5; i++) await Tick();
+                Assert.True(persistent.State.RebuildRequired);
+                Assert.Equal(2, retries);
+                await Reload();
+            }
             for (var i = 0; i < 8; i++) await Tick();
-            Assert.Equal(scenario == "overflow" ? "VVV" : "VV", await Query());
+            Assert.Equal(overflow ? "VVV" : "VV", await Query());
             Assert.False(persistent.State.RebuildRequired);
             return;
         }
@@ -434,6 +466,22 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         else if (scenario == "snapshot") Assert.Equal("V", await Query());
 
         memory.SetUnavailable(false);
+        if (scenario is "restored-add" or "restored-batch")
+        {
+            var later = new SerializableEvent("{}"u8.ToArray(),
+                SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(-1), Guid.NewGuid()), Guid.NewGuid(),
+                new EventMetadata("aggregate", "command", "test"), [], "Referenced");
+            committed.Add(later);
+            if (scenario == "restored-add") await grain.AddEventsAsync([later]);
+            else await grain.ProcessEventBatch([later]);
+            await grain.PersistStateAsync();
+            Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            Assert.Equal("V", await Query());
+            for (var i = 0; i < 6; i++) await Tick();
+            Assert.Equal("VVV", await Query());
+            Assert.Equal(later.SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            return;
+        }
         SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
         await Tick();
         if (lateCommit)

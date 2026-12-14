@@ -19,6 +19,9 @@ public partial class MultiProjectionGrain
     private CatchUpProgress? _readingRun;
     private bool _reloadInProgress;
     private bool _externalRebuild;
+    private bool _retryExternalReplay;
+    private bool _restoredCatchUpPending;
+    private bool BufferDuringRecovery => _restoredCatchUpPending && UsesExternalValues;
     private bool _needDurableRebuild;
     private string? _failedMinimum;
     private Guid _failedMinimumId;
@@ -208,6 +211,8 @@ public partial class MultiProjectionGrain
         if (slot is { IsActive: true }) _checkpointMutation!.AdoptActive(slot);
         ResetHostProgress();
         _host = candidate;
+        // Cover the gap before the catch-up timer starts as well as the replay itself.
+        _restoredCatchUpPending = true;
         _firstQueryGate.AllowSnapshotReads();
         _hostIsPristine = record is null;
         _eventsProcessed = record?.EventsProcessed ?? 0;

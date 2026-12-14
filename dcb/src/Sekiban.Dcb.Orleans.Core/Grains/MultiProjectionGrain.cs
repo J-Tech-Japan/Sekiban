@@ -1390,6 +1390,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // Track event deliveries as well for events coming from the EventStore catch-up
         // so that delivery statistics include both stream and catch-up paths.
         RecordEventDeliveries(events, fromStream: false);
+        if (BufferDuringRecovery)
+        {
+            await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
+            return;
+        }
 
         // Filter out already processed events to prevent double counting
         var newEvents = events.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
@@ -3707,6 +3712,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     private void ResetHostProgress()
     {
+        _retryExternalReplay = false;
+        _restoredCatchUpPending = false;
         _rebuildWarningLogged = false;
         // The replaced host stays blocked as superseded; drop the reference so its state can be collected.
         _staleCheckpointHost = null;
@@ -5952,6 +5959,15 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _catchUpTimer?.Dispose();
             _catchUpTimer = null;
 
+            // Coalesce late evictions into one retry at the end of this replay.
+            // The durable rebuild marker remains armed until a complete pass succeeds.
+            if (_retryExternalReplay)
+            {
+                PauseForExternalReload();
+                ScheduleReload();
+                return;
+            }
+
             // Process all buffered events first. Event-bearing work stays in an in-progress host state; the single
             // empty completion pulse below is the only operation that marks this catch-up complete. The completion
             // path is explicitly allowed to drain while catch-up is active; timer re-entry remains guarded.
@@ -6026,6 +6042,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             {
                 _retrySeconds = InitialRetrySeconds;
                 _externalRebuild = false;
+                _restoredCatchUpPending = false;
             }
             _catchUpProgress.HadNewEvents = false;
             _catchUpProgress.IsActive = false;
@@ -6217,8 +6234,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             while (_pendingStreamEvents.Count > _maxPendingStreamEvents)
             {
                 var evicted = _pendingStreamEvents.Dequeue();
-                if (usesExternalValues && !_processedEventIds.Contains(evicted.Id))
+                if (usesExternalValues && !_processedEventIds.Contains(evicted.Id) &&
+                    currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition))
                 {
+                    if (_externalRebuild)
+                    {
+                        _retryExternalReplay = true;
+                        continue;
+                    }
                     // A late receipt behind the cursor cannot be recovered by continuing this run.
                     PauseForExternalReload();
                     await ObserveFailedDeliveryAsync([evicted], forceRebuild: true);
@@ -6331,7 +6354,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 events.Count);
 
             // If catch-up is active, buffer events for later
-            if (_catchUpProgress.IsActive)
+            if (_catchUpProgress.IsActive || BufferDuringRecovery)
             {
                 await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
                 return;
@@ -6589,7 +6612,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // Track stream deliveries as they arrive (before dedupe) for the event statistics.
         RecordEventDeliveries(list, fromStream: true);
 
-        if (_catchUpProgress.IsActive)
+        if (_catchUpProgress.IsActive || BufferDuringRecovery)
         {
             return EnqueuePendingStreamEventsAsync(list, _catchUpProgress.CurrentPosition);
         }
