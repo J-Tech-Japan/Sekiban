@@ -52,8 +52,8 @@ mkdir -p "$DOTNET_CLI_HOME" "$NUGET_PACKAGES" "$NUGET_HTTP_CACHE_PATH"
 net11_host="$work_root/net11-host"
 net10_host="$work_root/net10-host"
 mkdir -p "$net11_host" "$net10_host"
-printf '%s\n' '{"sdk":{"version":"11.0.100","rollForward":"latestPatch","allowPrerelease":false}}' > "$net11_host/global.json"
-printf '%s\n' '{"sdk":{"version":"11.0.100","rollForward":"latestPatch","allowPrerelease":false}}' > "$net10_host/global.json"
+printf '%s\n' '{"sdk":{"version":"11.0.101","rollForward":"latestPatch","allowPrerelease":false}}' > "$net11_host/global.json"
+printf '%s\n' '{"sdk":{"version":"11.0.101","rollForward":"latestPatch","allowPrerelease":false}}' > "$net10_host/global.json"
 run_net11() { (cd "$net11_host" && dotnet "$@"); }
 run_net10() { (cd "$net10_host" && dotnet "$@"); }
 
@@ -79,7 +79,7 @@ write_nuget_config() {
       'Microsoft.*' 'Aspire.*' 'Azure.*' 'AWSSDK.*' 'Npgsql*' 'MySqlConnector' \
       'OpenTelemetry.*' 'CommunityToolkit.*' 'AspNetCore.HealthChecks.*' 'Polly*' \
       'SQLitePCLRaw.*' 'Grpc.*' 'Google.*' 'JsonPatch.*' 'KubernetesClient' \
-      'ModelContextProtocol' 'Semver' 'StreamJsonRpc' 'Humanizer.*' 'Dapper' 'DuckDB.*' \
+      'ModelContextProtocol' 'Semver' 'StreamJsonRpc' 'Humanizer.*' 'Dapper' 'DuckDB.*' 'Apache.Arrow' \
       'Newtonsoft.Json' 'ResultBoxes' 'Scalar.*' \
       'OpenTelemetry' 'Polly' 'Polly.Core' 'Polly.Extensions' 'Polly.RateLimiting' \
       'AspNetCore.HealthChecks.Azure.Data.Tables' 'AspNetCore.HealthChecks.Azure.Storage.Blobs' \

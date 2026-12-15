@@ -189,7 +189,7 @@ public sealed class DuckDbColdSegmentFormatHandler : IColdSegmentFormatHandler
             CancellationToken ct)
         {
             var filePath = Path.Combine(Path.GetTempPath(), $"sekiban-cold-segment-{Guid.NewGuid():N}.duckdb");
-            var connection = new DuckDBConnection($"Data Source={filePath}");
+            var connection = new DuckDBConnection($"Data Source={filePath};storage_compatibility_version=v1.4.0");
             await connection.OpenAsync(ct);
             await using (var command = connection.CreateCommand())
             {

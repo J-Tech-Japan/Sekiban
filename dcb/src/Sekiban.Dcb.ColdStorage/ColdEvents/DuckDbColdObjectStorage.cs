@@ -10,7 +10,7 @@ public sealed class DuckDbColdObjectStorage : IColdObjectStorage
     {
         var fullPath = Path.GetFullPath(databasePath);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory());
-        _connectionString = $"Data Source={fullPath}";
+        _connectionString = $"Data Source={fullPath};storage_compatibility_version=v1.4.0";
 
         using var connection = new DuckDBConnection(_connectionString);
         connection.Open();

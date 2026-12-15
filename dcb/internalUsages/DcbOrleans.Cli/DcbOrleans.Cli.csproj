@@ -11,15 +11,15 @@
     </PropertyGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' Or '$(TargetFramework)' == 'net11.0'">
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16"/>
         <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
     </ItemGroup>
 
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.57.1"/>
-        <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.15" />
-        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.65.0"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16"/>
         <PackageReference Include="System.CommandLine" Version="2.0.3" />
     </ItemGroup>
 

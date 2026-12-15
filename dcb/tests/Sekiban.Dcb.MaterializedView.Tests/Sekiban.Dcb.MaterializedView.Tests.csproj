@@ -9,9 +9,9 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.8" />
-        <PackageReference Include="MySqlConnector" Version="2.6.2" />
-        <PackageReference Include="Npgsql" Version="10.0.3" Condition="'$(TargetFramework)' == 'net10.0'" />
+        <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
+        <PackageReference Include="MySqlConnector" Version="3.0.0" />
+        <PackageReference Include="Npgsql" Version="10.0.4" Condition="'$(TargetFramework)' == 'net10.0'" />
         <PackageReference Include="Npgsql" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
         <PackageReference Include="ResultBoxes" Version="0.4.1" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
@@ -27,11 +27,11 @@
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
-        <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+        <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     </ItemGroup>
 
     <ItemGroup>
