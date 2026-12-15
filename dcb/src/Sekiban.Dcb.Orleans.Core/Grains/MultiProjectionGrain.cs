@@ -224,6 +224,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private readonly CatchUpRunExecutionGate _catchUpExecutionGate = new();
     private IDisposable? _catchUpTimer;
     private readonly Queue<SerializableEvent> _pendingStreamEvents = new();
+    private Dictionary<Guid, string>? _evictedDuringRead;
     private const int DefaultCatchUpBatchSize = 500;
     private const int MaxConsecutiveEmptyBatches = 5; // More batches before considering complete
     private static readonly GeneralMultiProjectionActorOptions DefaultActorOptions = new();
@@ -5311,6 +5312,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         Exception? readFailure;
         HybridReadBatchMetadata? hybridReadBatchMetadata = null;
         var readStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Dictionary<Guid, string>? evictions = null;
         var retryAlreadyPending = _retryExternalReplay;
         if (lease != null)
         {
@@ -5328,10 +5330,12 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 acquired = true;
             }
             using var projectionContext = HybridReadProjectionContext.Push(projectorName);
-            (eventsEnumerable, readFailure) = await TaskFailureCapture.CaptureAsync(catchUpStore.ReadAllSerializableEventsAsync(
-                run.CurrentPosition,
-                batchSize));
-            if (lease != null && readFailure is null) eventsEnumerable = eventsEnumerable.ToList();
+            async Task<IEnumerable<SerializableEvent>> ReadExternalBatchAsync() =>
+                (await catchUpStore.ReadAllSerializableEventsAsync(run.CurrentPosition, batchSize)).ToList();
+
+            (eventsEnumerable, readFailure) = await TaskFailureCapture.CaptureAsync(
+                lease != null ? ReadExternalBatchAsync() :
+                    catchUpStore.ReadAllSerializableEventsAsync(run.CurrentPosition, batchSize));
             hybridReadBatchMetadata = HybridReadProjectionContext.BatchMetadata;
         }
         catch (NotSupportedException)
@@ -5346,6 +5350,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (lease != null)
             {
                 await lease.ResumeAsync();
+                evictions = _evictedDuringRead;
+                _evictedDuringRead = null;
                 _readingRun = null;
             }
         }
@@ -5354,8 +5360,16 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (!IsCurrentCatchUpBatch(run, host) || (lease != null && (ReloadBlocked || !run.IsActive)))
             return new CatchUpBatchResult(0, 0, null, null);
 
-        // An eviction during the read may be absent from its snapshot. Discard the batch
-        // before it can advance or persist a cursor past that event.
+        // Only a missing receipt covered by this batch can be skipped by advancing the cursor.
+        // Later receipts remain reachable on the next read.
+        if (evictions != null && readFailure is null && eventsEnumerable is IReadOnlyList<SerializableEvent> { Count: > 0 } batch)
+        {
+            foreach (var fetched in batch) evictions.Remove(fetched.Id);
+            var end = batch[^1].SortableUniqueIdValue;
+            if (evictions.Values.Any(position => string.CompareOrdinal(position, end) <= 0))
+                _retryExternalReplay = true;
+        }
+
         if (lease != null && !retryAlreadyPending && _retryExternalReplay)
         {
             await ScheduleReloadAsync();
@@ -6262,12 +6276,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             while (_pendingStreamEvents.Count > _maxPendingStreamEvents)
             {
                 var evicted = _pendingStreamEvents.Dequeue();
-                if (usesExternalValues && !ExternalRecoveryBlockedByFault && !_processedEventIds.Contains(evicted.Id) &&
-                    (ReferenceEquals(_readingRun, _catchUpProgress) ||
-                     currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition)))
+                if (!usesExternalValues || ExternalRecoveryBlockedByFault || _processedEventIds.Contains(evicted.Id))
+                    continue;
+
+                var reading = ReferenceEquals(_readingRun, _catchUpProgress);
+                if (currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition))
                 {
-                    if (_externalRebuild || (ReferenceEquals(_readingRun, _catchUpProgress) &&
-                        !BehindSnapshot(evicted.SortableUniqueIdValue)))
+                    if (_externalRebuild || (reading && !BehindSnapshot(evicted.SortableUniqueIdValue)))
                     {
                         _retryExternalReplay = true;
                         continue;
@@ -6276,6 +6291,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     await ScheduleReloadAsync([evicted], forceRebuild: true);
                     return;
                 }
+                if (reading) (_evictedDuringRead ??= new())[evicted.Id] = evicted.SortableUniqueIdValue;
             }
         }
     }

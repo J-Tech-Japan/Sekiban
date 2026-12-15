@@ -45,6 +45,9 @@ public class ProjectionFaultOrleansTests : IAsyncLifetime
     {
         Memory.SetUnavailable(true);
         var grain = Client.GetGrain<IMultiProjectionGrain>(Values.Projection.MultiProjectorName);
+        using var activationTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while ((await grain.GetCatchUpStatusAsync()).IsActive)
+            await Task.Delay(50, activationTimeout.Token);
         var e = Event(false, DateTime.UtcNow.Ticks);
         var delivery = new SerializableEvent("{}"u8.ToArray(), e.SortableUniqueIdValue, e.Id, e.EventMetadata, [], "Referenced");
         await grain.SeedEventsAsync([delivery]);

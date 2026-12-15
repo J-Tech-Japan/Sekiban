@@ -29,8 +29,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class DualReadStore(IReadOnlyList<SerializableEvent> events)
         : ProductionCatchUpEventStore([], events: events), IStreamingSerializableEventStore
     {
+        public bool FailEnumeration { get; set; }
+
         public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
-            Task.FromResult(Events.Where(e => string.CompareOrdinal(e.SortableUniqueIdValue, since?.Value) > 0));
+            Task.FromResult(Events.Where(e => FailEnumeration ? throw new IOException("Enumeration failed") : string.CompareOrdinal(e.SortableUniqueIdValue, since?.Value) > 0));
 
         public Task<SerializableEventStreamReadResult> StreamAllSerializableEventsAsync(
             SortableUniqueId? since, int? maxCount, Func<SerializableEvent, ValueTask> onEvent,
@@ -238,6 +240,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("background-add")]
     [InlineData("background-stream")]
     [InlineData("background-batch")]
+    [InlineData("steady-overflow")]
+    [InlineData("contained-overflow")]
+    [InlineData("refresh-enumeration-failure")]
     [InlineData("refresh-read-failure")]
     [InlineData("healthy-duplicate")]
     [InlineData("restored-deactivate")]
@@ -283,12 +288,13 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var old = queued || scenario is "reset" or "early" or "late-stream" or "late-add";
         var committed = (old ? events : events[1..]).ToList();
         var store = new CursorAwareProductionCatchUpEventStore(committed);
+        var lazyStore = scenario == "refresh-enumeration-failure" ? new DualReadStore(committed) : null;
         var snapshots = new ParkedCheckpointReadStore();
         var persistent = new RecordingPersistentState<MultiProjectionGrainState>();
         var retries = 0;
         MultiProjectionGrain Create()
         {
-            var instance = CreateGrain(store, factory.Create(name, options), actorOptions: options, processedEvents: [],
+            var instance = CreateGrain(lazyStore is null ? store : lazyStore, factory.Create(name, options), actorOptions: options, processedEvents: [],
                 checkpointStore: scenario switch
                 {
                     "reset" => new CheckpointNonCapableFailClosedTests.NonCapableStore(),
@@ -333,6 +339,34 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.False(GetPrivateField<bool>(grain, "_externalRebuild"));
             return;
         }
+        if (scenario is "steady-overflow" or "contained-overflow")
+        {
+            SetPrivateField(grain, "_catchUpBatchSize", 1);
+            SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+            for (var i = 0; i < 6; i++)
+                committed.Add(events[2] with
+                {
+                    Id = Guid.NewGuid(),
+                    SortableUniqueIdValue = SortableUniqueId.Generate(DateTime.UtcNow.AddSeconds(i - 60), Guid.NewGuid())
+                });
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            var reads = 0;
+            store.AfterRead = async () =>
+            {
+                var index = reads++;
+                if (index >= committed.Count - 2) return;
+                var receipt = committed[index + (scenario == "steady-overflow" ? 2 : 0)];
+                await grain.ProcessEventBatch([receipt, receipt]);
+            };
+            for (var i = 0; i < 15; i++) await Tick();
+            Assert.True(reads >= committed.Count);
+            Assert.Equal(0, retries);
+            Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
+            Assert.True(await grain.PersistStateAsync());
+            Assert.Equal(committed[^1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            Assert.Equal(new string('V', committed.Count), await Query());
+            return;
+        }
         var overflow = scenario is "overflow" or "replay-overflow";
         if (overflow || scenario is "processed-pending" or "ahead-overflow" or "retry-with-older-receipt")
         {
@@ -346,25 +380,32 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             if (scenario == "retry-with-older-receipt")
             {
                 SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+                var missed = events[2] with
+                {
+                    Id = Guid.NewGuid(),
+                    SortableUniqueIdValue = SortableUniqueId.Generate(DateTime.UtcNow.AddMinutes(-3.5), Guid.NewGuid())
+                };
                 var observedRetry = false;
                 store.AfterRead = async () =>
                 {
                     committed.Insert(0, events[0]);
+                    committed.Insert(2, missed);
                     // Exercise eviction with an older queued receipt. New deliveries now rebuild
                     // before reaching the queue, so seed the queue at the eviction boundary.
                     await InvokePrivateTaskAsync(grain, "EnqueuePendingStreamEventsAsync",
-                        [new[] { events[2], events[0] }, new SortableUniqueId(events[1].SortableUniqueIdValue)]);
-                    Assert.True(GetPrivateField<bool>(grain, "_retryExternalReplay"));
+                        [new[] { events[2], missed, events[0] }, new SortableUniqueId(events[1].SortableUniqueIdValue)]);
+                    Assert.Contains(missed.Id, GetPrivateField<Dictionary<Guid, string>>(grain, "_evictedDuringRead").Keys);
                     Assert.Equal(events[0].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
                     observedRetry = true;
                 };
                 await Tick();
                 store.AfterRead = null;
                 Assert.True(observedRetry); // A callback assertion can be caught as a store read failure.
+                Assert.Equal(1, retries);
                 Assert.True(persistent.State.RebuildRequired);
                 await Reload();
                 for (var i = 0; i < 8; i++) await Tick();
-                Assert.Equal("VVV", await Query());
+                Assert.Equal("VVVV", await Query());
                 Assert.False(persistent.State.RebuildRequired);
                 return;
             }
@@ -420,11 +461,14 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return;
         }
         await grain.AddEventsAsync([events[1]]);
-        if (scenario == "refresh-read-failure")
+        if (scenario is "refresh-read-failure" or "refresh-enumeration-failure")
         {
             committed.RemoveAt(1);
-            store.AfterRead = () => Task.FromException(new IOException("Store unavailable"));
+            if (lazyStore != null) lazyStore.FailEnumeration = true;
+            else store.AfterRead = () => Task.FromException(new IOException("Store unavailable"));
             await grain.RefreshAsync();
+            Assert.Equal(0, (await grain.GetCatchUpStatusAsync()).ConsecutiveEmptyBatches);
+            if (lazyStore != null) lazyStore.FailEnumeration = false;
             var timer = GetPrivateField<ManuallyTickedCatchUpTimer>(grain, "_catchUpTimer");
             Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
             await grain.AddEventsAsync([events[2]]);
@@ -664,6 +708,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             }
             else
             {
+                Assert.True(GetPrivateField<bool>(grain, "_retryExternalReplay"));
                 Assert.Equal(2, retries);
                 await Reload();
             }
