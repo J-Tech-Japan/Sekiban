@@ -213,6 +213,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         public bool IsActive { get; set; }
         public bool HadNewEvents { get; set; }
         public int ConsecutiveEmptyBatches { get; set; }
+        public bool EmptyReadMissedEviction { get; set; }
         public DateTime LastAttempt { get; set; }
         public int BatchesProcessed { get; set; }
         public DateTime StartTime { get; set; }
@@ -2807,7 +2808,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         invocationReached = batchCursor;
                     }
 
-                    if (batch.FetchedCount == 0)
+                    if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
                     {
                         _catchUpProgress.ConsecutiveEmptyBatches++;
                         if (_catchUpProgress.ConsecutiveEmptyBatches >= MaxConsecutiveEmptyBatches)
@@ -5129,7 +5130,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
             ResetCatchUpFailureTracking();
 
-            if (batch.FetchedCount == 0)
+            if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
             {
                 _catchUpProgress.ConsecutiveEmptyBatches++;
                 if (_catchUpProgress.ConsecutiveEmptyBatches >= MaxConsecutiveEmptyBatches)
@@ -5401,6 +5402,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             projectorName);
 
         var events = eventsEnumerable as IReadOnlyList<SerializableEvent> ?? eventsEnumerable.ToList();
+        // An empty snapshot can predate a durable receipt evicted while the lease was yielded.
+        // Both catch-up loops must reread this cursor before draining newer pending receipts.
+        if (lease != null)
+            run.EmptyReadMissedEviction = events.Count == 0 && evictions is { Count: > 0 };
         if (events.Count == 0)
         {
             LogCatchUpBatchSummary(

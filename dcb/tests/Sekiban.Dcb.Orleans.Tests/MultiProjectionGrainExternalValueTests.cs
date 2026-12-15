@@ -241,6 +241,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("background-stream")]
     [InlineData("background-batch")]
     [InlineData("steady-overflow")]
+    [InlineData("final-empty-overflow")]
     [InlineData("contained-overflow")]
     [InlineData("refresh-enumeration-failure")]
     [InlineData("refresh-read-failure")]
@@ -319,6 +320,40 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        if (scenario == "final-empty-overflow")
+        {
+            committed.Clear();
+            committed.Add(events[0]);
+            SetPrivateField(grain, "_maxPendingStreamEvents", 1);
+            SetPrivateField(grain, "_catchUpBatchSize", 1);
+            SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            await Tick();
+            for (var i = 0; i < 4; i++) await Tick();
+            Assert.Equal(4, (await grain.GetCatchUpStatusAsync()).ConsecutiveEmptyBatches);
+            store.AfterRead = async () =>
+            {
+                committed.AddRange(events[1..]);
+                await grain.ProcessEventBatch(events[1..]);
+            };
+            await Tick();
+            store.AfterRead = null;
+            var status = await grain.GetCatchUpStatusAsync();
+            Assert.True(status.IsActive);
+            Assert.Equal(0, status.ConsecutiveEmptyBatches);
+            Assert.Equal(events[2].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+            Assert.Equal(events[0].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            await Tick();
+            Assert.Equal(events[1].SortableUniqueIdValue, GetCatchUpCurrentPosition(grain));
+            Assert.Contains(events[1].Id, GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds"));
+            Assert.Equal(events[0].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            for (var i = 0; i < 6; i++) await Tick();
+            Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
+            Assert.True(await grain.PersistStateAsync());
+            Assert.Equal(events[2].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
+            Assert.Equal("VVV", await Query());
+            return;
+        }
         if (scenario is "rebuild-add" or "rebuild-stream" or "rebuild-batch")
         {
             await InvokePrivateTaskAsync(grain, "TriggerDurableFullRebuildAsync", ["test"]);
