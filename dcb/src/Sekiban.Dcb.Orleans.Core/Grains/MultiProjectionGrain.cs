@@ -1404,7 +1404,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
 
         // Filter out already processed events to prevent double counting
-        var newEvents = events.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
+        var newEvents = events.Where(IsNewDelivery).ToList();
 
         if (newEvents.Count > 0)
         {
@@ -6186,7 +6186,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         while (PendingStreamCount > 0)
         {
             var ev = DequeuePendingReceipt();
-            if (_processedEventIds.Contains(ev.Id) || !pendingEventIds.Add(ev.Id))
+            if (!IsNewDelivery(ev) || !pendingEventIds.Add(ev.Id))
             {
                 continue;
             }
@@ -6271,7 +6271,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             if (usesExternalValues)
             {
-                if (_processedEventIds.Contains(ev.Id) || _pendingExternalById.ContainsKey(ev.Id)) continue;
+                if (!IsNewDelivery(ev) || _pendingExternalById.ContainsKey(ev.Id)) continue;
                 _pendingExternalById.Add(ev.Id, _pendingExternalEvents.AddLast(ev));
                 buffered++;
                 continue;
@@ -6302,13 +6302,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             while (PendingStreamCount > _maxPendingStreamEvents)
             {
                 var evicted = DequeuePendingReceipt();
-                if (!usesExternalValues || ExternalRecoveryBlockedByFault || _processedEventIds.Contains(evicted.Id))
+                if (!usesExternalValues || ExternalRecoveryBlockedByFault || !IsNewDelivery(evicted))
                     continue;
 
                 var reading = ReferenceEquals(_readingRun, _catchUpProgress);
                 if (currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition))
                 {
-                    if (_externalRebuild || (reading && !BehindSnapshot(evicted.SortableUniqueIdValue)))
+                    if (_externalRebuild || reading)
                     {
                         _retryExternalReplay = true;
                         continue;
@@ -6435,7 +6435,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
 
             // Normal processing mode - filter and process
-            var newEvents = events.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
+            var newEvents = events.Where(IsNewDelivery).ToList();
 
             if (newEvents.Count > 0)
             {
@@ -6558,6 +6558,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         bool failOnFailure = false)
     {
         if (_host == null || events.Count == 0) return;
+        if (UsesExternalValues)
+        {
+            events.RemoveAll(ev => BehindSnapshot(ev.SortableUniqueIdValue));
+            if (events.Count == 0) return;
+        }
 
         try
         {
@@ -6691,7 +6696,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             return EnqueuePendingStreamEventsAsync(list, _catchUpProgress.CurrentPosition);
         }
 
-        var newEvents = list.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
+        var newEvents = list.Where(IsNewDelivery).ToList();
         if (newEvents.Count == 0) return Task.CompletedTask;
         list = newEvents;
 

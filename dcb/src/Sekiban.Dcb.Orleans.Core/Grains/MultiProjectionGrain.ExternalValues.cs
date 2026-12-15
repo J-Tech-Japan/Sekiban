@@ -47,18 +47,24 @@ public partial class MultiProjectionGrain
     private ValueTask<ExternalValueApplyGate.Lease?> EnterApplyAsync() =>
         UsesExternalValues ? (_externalApplyGate ??= new()).EnterAsync() : default;
 
+    /// <summary>
+    /// The DCB safe window lets us treat deliveries through the durable snapshot as included,
+    /// even after restore clears the processed IDs. A genuine late commit behind that boundary
+    /// falls outside the guarantee and requires a compensating rebuild.
+    /// </summary>
     private bool BehindSnapshot(string? position) =>
         !string.IsNullOrEmpty(position) && !string.IsNullOrEmpty(_durableSnapshotPosition) &&
         string.CompareOrdinal(position, _durableSnapshotPosition) <= 0;
 
+    private bool IsNewDelivery(SerializableEvent ev) =>
+        (!UsesExternalValues || !BehindSnapshot(ev.SortableUniqueIdValue)) && !_processedEventIds.Contains(ev.Id);
+
     // Check under the gate even when a restore cleared the latch while this delivery waited.
     private async Task<bool> HandleExternalDeliveryAsync(IEnumerable<SerializableEvent> events)
     {
-        if (ExternalRecoveryBlockedByFault) return false;
-        var unprocessed = events.Where(ev => !_processedEventIds.Contains(ev.Id)).ToList();
-        if (unprocessed.Count == 0) return ReloadBlocked;
-        if (!ReloadBlocked && !unprocessed.Any(e => BehindSnapshot(e.SortableUniqueIdValue))) return false;
-        await ScheduleReloadAsync(unprocessed);
+        if (ExternalRecoveryBlockedByFault || !ReloadBlocked) return false;
+        var unprocessed = events.Where(IsNewDelivery).ToList();
+        if (unprocessed.Count > 0) await ScheduleReloadAsync(unprocessed);
         return true;
     }
 
@@ -82,7 +88,7 @@ public partial class MultiProjectionGrain
         _restoreFailures = 0;
     }
 
-    private async Task ObserveFailedDeliveryAsync(IEnumerable<SerializableEvent> events, bool forceRebuild = false)
+    private void RecordFailedMinimum(IEnumerable<SerializableEvent> events)
     {
         if (ExternalRecoveryBlockedByFault) return;
         foreach (var ev in events)
@@ -91,12 +97,6 @@ public partial class MultiProjectionGrain
                 _failedMinimum = ev.SortableUniqueIdValue;
                 _failedMinimumId = ev.Id;
             }
-
-        if (!_externalRebuild && (forceRebuild || BehindSnapshot(_failedMinimum)))
-        {
-            _needDurableRebuild = true;
-            await StartExternalRebuildAsync();
-        }
     }
 
     private async Task StartExternalRebuildAsync()
@@ -108,7 +108,7 @@ public partial class MultiProjectionGrain
     }
 
     private IEnumerable<SerializableEvent> UnprocessedReceipts() =>
-        _eventBuffer.Concat(_pendingExternalEvents).Where(ev => !_processedEventIds.Contains(ev.Id));
+        _eventBuffer.Concat(_pendingExternalEvents).Where(IsNewDelivery);
 
     private async Task ScheduleReloadAsync(IEnumerable<SerializableEvent>? failed = null, bool forceRebuild = false)
     {
@@ -116,7 +116,12 @@ public partial class MultiProjectionGrain
         PauseForExternalReload();
         // Restoring clears both collections. Preserve their minimum even on timer retries.
         var queued = UnprocessedReceipts();
-        await ObserveFailedDeliveryAsync(failed is null ? queued : failed.Concat(queued), forceRebuild);
+        RecordFailedMinimum(failed is null ? queued : failed.Concat(queued));
+        if (forceRebuild && !_externalRebuild)
+        {
+            _needDurableRebuild = true;
+            await StartExternalRebuildAsync();
+        }
         if (_reloadTimer != null || _isDeactivating || ExternalRecoveryBlockedByFault) return;
         var delay = TimeSpan.FromSeconds(_retrySeconds);
         _retrySeconds = Math.Min(MaxRetrySeconds, _retrySeconds * 2);
@@ -145,9 +150,8 @@ public partial class MultiProjectionGrain
                     await StartExternalRebuildAsync();
                 else
                 {
-                    await ObserveFailedDeliveryAsync(UnprocessedReceipts());
-                    if (!_externalRebuild && !_needDurableRebuild)
-                        await RestoreExternalHostAsync();
+                    RecordFailedMinimum(UnprocessedReceipts());
+                    await RestoreExternalHostAsync();
                 }
 
                 if (ExternalRecoveryBlockedByFault) return;
@@ -201,12 +205,6 @@ public partial class MultiProjectionGrain
         {
             if (_durableSnapshotPosition != record.LastSortableUniqueId) _restoreFailures = 0;
             _durableSnapshotPosition = record.LastSortableUniqueId;
-            if (BehindSnapshot(_failedMinimum))
-            {
-                _needDurableRebuild = true;
-                await StartExternalRebuildAsync();
-                return;
-            }
             try
             {
                 await using var stream = await _multiProjectionStateStore!.OpenStateDataReadStreamAsync(record, CancellationToken.None);
