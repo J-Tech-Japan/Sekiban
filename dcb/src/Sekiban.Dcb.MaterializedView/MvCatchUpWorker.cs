@@ -164,7 +164,10 @@ public sealed class MvCatchUpWorker : BackgroundService
                 ? _options.PollInterval
                 : TimeSpan.FromSeconds(1);
 
-    private async Task<CatchUpCycleResult> RunCatchUpCycleAsync(CancellationToken stoppingToken)
+    internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
+    private readonly Dictionary<string, MvExternalRetry> _retries = new(StringComparer.Ordinal);
+
+    internal async Task<CatchUpCycleResult> RunCatchUpCycleAsync(CancellationToken stoppingToken)
     {
         var appliedEvents = 0;
         var shouldDelay = false;
@@ -202,32 +205,55 @@ public sealed class MvCatchUpWorker : BackgroundService
         MvApplyHostRegistration registration,
         CancellationToken stoppingToken)
     {
+        var key = GetProjectorKey(registration);
+        if (_retries.TryGetValue(key, out var retry) && UtcNow() < retry.RetryAt)
+            return new CatchUpCycleResult(0, false, false, GetSnapshot(registration));
+
+        CatchUpCycleResult Unavailable(string message)
+        {
+            retry ??= new MvExternalRetry();
+            retry.Schedule(UtcNow());
+            _retries[key] = retry;
+            _logger.LogWarning("{Unavailable}", message);
+            return new CatchUpCycleResult(0, false, false, GetSnapshot(registration));
+        }
+
         var host = _hostFactory.Create(registration.ViewName, registration.ViewVersion);
         try
         {
             var result = await _executor.CatchUpOnceAsync(host, _serviceId, stoppingToken).ConfigureAwait(false);
+            if (result.Outcome == MvCatchUpOutcome.ExternalValueUnavailable)
+                return Unavailable(result.ErrorMessage ?? "External value provider unavailable.");
+
+            _retries.Remove(key);
             if (result.IsFailure)
             {
                 throw new InvalidOperationException(result.ErrorMessage);
             }
-            _failureCounts.Remove(GetProjectorKey(registration));
+            _failureCounts.Remove(key);
             var snapshot = result.ProjectionStatus ?? GetSnapshot(registration);
-            _publicationSnapshots[GetProjectorKey(registration)] = snapshot;
+            _publicationSnapshots[key] = snapshot;
             return new CatchUpCycleResult(result.AppliedEvents, result.ReachedUnsafeWindow || result.Outcome == MvCatchUpOutcome.Superseded, ShouldStop: false, snapshot);
+        }
+        catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } message)
+        {
+            return Unavailable(message);
         }
         catch (NotSupportedException ex)
         {
+            _retries.Remove(key);
             _logger.LogError(
                 ex,
                 "Materialized view worker stopped because the configured event store cannot stream all events for {ViewName}/{ViewVersion}.",
                 registration.ViewName,
                 registration.ViewVersion);
             var snapshot = GetSnapshot(registration) with { Status = MvStatus.Faulted };
-            _publicationSnapshots[GetProjectorKey(registration)] = snapshot;
+            _publicationSnapshots[key] = snapshot;
             return new CatchUpCycleResult(0, ShouldDelay: false, ShouldStop: true, snapshot);
         }
         catch (Exception ex)
         {
+            _retries.Remove(key);
             var failures = IncrementFailureCount(registration);
             if (failures >= _options.MaxConsecutiveFailuresBeforeStop)
             {
@@ -238,7 +264,7 @@ public sealed class MvCatchUpWorker : BackgroundService
                     registration.ViewVersion,
                     failures);
                 var halted = GetSnapshot(registration) with { Status = MvStatus.Faulted };
-                _publicationSnapshots[GetProjectorKey(registration)] = halted;
+                _publicationSnapshots[key] = halted;
                 return new CatchUpCycleResult(0, ShouldDelay: false, ShouldStop: true, halted);
             }
 
@@ -250,7 +276,7 @@ public sealed class MvCatchUpWorker : BackgroundService
                 failures,
                 _options.MaxConsecutiveFailuresBeforeStop);
             var retrying = GetSnapshot(registration) with { Status = MvStatus.Faulted };
-            _publicationSnapshots[GetProjectorKey(registration)] = retrying;
+            _publicationSnapshots[key] = retrying;
             return new CatchUpCycleResult(0, ShouldDelay: true, ShouldStop: false, retrying);
         }
     }
@@ -301,7 +327,7 @@ public sealed class MvCatchUpWorker : BackgroundService
         return normalized;
     }
 
-    private sealed record CatchUpCycleResult(
+    internal sealed record CatchUpCycleResult(
         int AppliedEvents,
         bool ShouldDelay,
         bool ShouldStop,

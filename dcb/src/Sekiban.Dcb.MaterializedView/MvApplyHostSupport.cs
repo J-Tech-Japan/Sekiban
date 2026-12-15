@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 
 namespace Sekiban.Dcb.MaterializedView;
 
@@ -190,6 +191,7 @@ public static class MvParamConverter
 public sealed class NativeMvApplyHostFactory : IMvApplyHostFactory
 {
     private readonly MvDbType? _defaultDatabaseType;
+    private readonly IExternalValueProviderRegistry? _providers;
     private readonly IEventTypes _eventTypes;
     private readonly Dictionary<(string ViewName, int ViewVersion), IMaterializedViewProjector> _projectors;
     private readonly IReadOnlyList<MvApplyHostRegistration> _registrations;
@@ -228,6 +230,13 @@ public sealed class NativeMvApplyHostFactory : IMvApplyHostFactory
             .ToList();
     }
 
+    public NativeMvApplyHostFactory(
+        IEnumerable<IMaterializedViewProjector> projectors,
+        IEventTypes eventTypes,
+        IMvStorageInfoProvider storageInfoProvider,
+        IExternalValueProviderRegistry? providers)
+        : this(projectors, eventTypes, storageInfoProvider) => _providers = providers;
+
     public IReadOnlyList<MvApplyHostRegistration> GetRegistrations() => _registrations;
 
     public IMvApplyHost Create(string viewName, int viewVersion)
@@ -237,7 +246,7 @@ public sealed class NativeMvApplyHostFactory : IMvApplyHostFactory
             throw new InvalidOperationException($"Materialized view apply host '{viewName}/{viewVersion}' is not registered.");
         }
 
-        return new NativeMvApplyHost(projector, _eventTypes, ResolveDatabaseType());
+        return new NativeMvApplyHost(projector, _eventTypes, ResolveDatabaseType(), _providers);
     }
 
     private MvDbType ResolveDatabaseType() => _storageInfoProvider?.GetStorageInfo().DatabaseType ??
@@ -248,6 +257,7 @@ public sealed class NativeMvApplyHostFactory : IMvApplyHostFactory
 public sealed class NativeMvApplyHost : IMvApplyHost
 {
     private readonly MvDbType _databaseType;
+    private readonly IExternalValueProviderRegistry? _providers;
     private readonly IEventTypes _eventTypes;
     private readonly IMaterializedViewProjector _projector;
     private readonly List<string> _logicalTables = [];
@@ -261,6 +271,10 @@ public sealed class NativeMvApplyHost : IMvApplyHost
         _eventTypes = eventTypes;
         _databaseType = databaseType;
     }
+
+    internal NativeMvApplyHost(IMaterializedViewProjector projector, IEventTypes eventTypes,
+        MvDbType databaseType, IExternalValueProviderRegistry? providers)
+        : this(projector, eventTypes, databaseType) => _providers = providers;
 
     public string ViewName => _projector.ViewName;
     public int ViewVersion => _projector.ViewVersion;
@@ -289,12 +303,27 @@ public sealed class NativeMvApplyHost : IMvApplyHost
         return recordingContext.Statements;
     }
 
-    public async Task<IReadOnlyList<MvSqlStatementDto>> ApplyEventAsync(
+    internal bool RequiresPrefetch => _projector is IMvExternalValueProjector;
+
+    internal async Task<MvApplyEvent> PrepareAsync(IReadOnlyList<SerializableEvent> events, CancellationToken ct)
+    {
+        var prepared = await MvExternalValues.PrepareAsync(events, ev => ev.ToEvent(_eventTypes),
+            (IMvExternalValueProjector)_projector, _providers, ct).ConfigureAwait(false);
+        return (ev, tables, port, position, token) => ApplyAsync(ev, tables, port, position, token,
+            prepared.GetValueOrDefault(ev.SortableUniqueIdValue, MvExternalValues.Empty));
+    }
+
+    public Task<IReadOnlyList<MvSqlStatementDto>> ApplyEventAsync(
         SerializableEvent ev,
         IMvTableBindings tables,
         IMvApplyQueryPort queryPort,
         string sortableUniqueId,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        ApplyAsync(ev, tables, queryPort, sortableUniqueId, ct, MvExternalValues.Empty);
+
+    private async Task<IReadOnlyList<MvSqlStatementDto>> ApplyAsync(
+        SerializableEvent ev, IMvTableBindings tables, IMvApplyQueryPort queryPort,
+        string sortableUniqueId, CancellationToken ct, IExternalValueAccessor values)
     {
         var ownTableSnapshot = MvOwnTableSnapshot.Capture(tables);
         var eventResult = ev.ToEvent(_eventTypes);
@@ -304,7 +333,7 @@ public sealed class NativeMvApplyHost : IMvApplyHost
             sortableUniqueId,
             queryPort,
             _databaseType,
-            ownTableSnapshot);
+            ownTableSnapshot) { Values = values, Providers = _providers };
         var statements = await _projector.ApplyToViewAsync(eventResult, applyContext, ct).ConfigureAwait(false);
         return statements.Select(statement => new MvSqlStatementDto(statement.Sql, MvParamConverter.FromObject(statement.Parameters))).ToList();
     }
@@ -334,8 +363,11 @@ public sealed class NativeMvApplyHost : IMvApplyHost
         }
     }
 
-    private sealed class NativeMvApplyContextAdapter : IMvApplyContext, IMvApplyTableBindings
+    private sealed class NativeMvApplyContextAdapter : IMvApplyContext, IMvApplyTableBindings, IMvExternalValueContext
     {
+        public required IExternalValueAccessor Values { get; init; }
+        public IExternalValueProviderRegistry? Providers { get; init; }
+
         private readonly MvDbType _databaseType;
         private readonly IMvApplyQueryPort _queryPort;
         private readonly IMvApplyTableBindings _tableBindings;

@@ -66,6 +66,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     private bool _isCatchUpActive;
     private bool _needsImmediateCatchUp;
     private bool _batchInFlight;
+    internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
+    private readonly MvExternalRetry _externalRetry = new();
     private DateTimeOffset? _lastCatchUpAttemptAt;
     private int _consecutiveEmptyBatches;
     private string? _lastProgressSortableUniqueId;
@@ -117,7 +119,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         _logger = logger;
         _options = options.Value;
         _statusPublisher = statusPublisher;
-        _missingHintStallBudget = new MvCatchUpStallBudget(_options.CatchUpStallThreshold);
+        _missingHintStallBudget = new MvCatchUpStallBudget(_options.CatchUpStallThreshold, () => UtcNow());
         ReconfigureCatchUpSemaphore(_options.CatchUpMaxConcurrentBatches);
     }
 
@@ -130,11 +132,19 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         IEventSubscriptionResolver subscriptionResolver,
         IOptions<MvOptions> options,
         ILogger<MaterializedViewGrain> logger,
-        string testGrainKey)
+        string testGrainKey,
+        IMvApplyHost? startedHost = null)
         : this(hostFactory, executor, registryStore, subscriptionResolver, options, logger, statusPublisher: null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(testGrainKey);
         var (serviceId, viewName, viewVersion) = MvGrainKey.Parse(testGrainKey);
+        // A supplied host lets tests drive ticks without an Orleans timer or subscription.
+        if (startedHost != null)
+        {
+            _host = startedHost;
+            _started = true;
+            _isCatchUpActive = true;
+        }
         _grainKey = testGrainKey;
         _serviceId = ServiceIdValidator.NormalizeAndValidate(serviceId);
         _viewName = viewName;
@@ -241,7 +251,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         _settledEpochKey = null;
         _activeStatusRestoreAttempts = 0;
         _lastError = null;
-        _lastCatchUpStartedAt = DateTimeOffset.UtcNow;
+        _lastCatchUpStartedAt = UtcNow();
         _statusMarkedCatchingUp = false;
         StartCatchUpTimer();
         _started = true;
@@ -283,7 +293,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _needsLifecycleSettlement = true;
             _activeStatusRestoreAttempts = 0;
             _statusMarkedCatchingUp = false;
-            _lastCatchUpStartedAt = DateTimeOffset.UtcNow;
+            _lastCatchUpStartedAt = UtcNow();
             StartCatchUpTimer();
         }
 
@@ -293,21 +303,21 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         // Orleans grain single-threading guarantees the scheduled timer will
         // not interleave with this loop inside the same grain.
         //
-        // A tick may return madeProgress=false because (a) catch-up settled
-        // in that tick, (b) the global concurrency gate was busy, or (c)
-        // another grain turn has a batch in flight. Only (a) means "done";
-        // for (b) and (c) we must wait briefly and retry, otherwise
-        // RefreshAsync returns while catch-up is still active.
+        // Gate contention does not consume the first attempt. An unavailable provider
+        // ends this refresh immediately and leaves subsequent retries to the timer.
         var settleDeadline = DateTime.UtcNow + _options.CatchUpStallThreshold;
+        var firstAttempt = true;
         while (_isCatchUpActive)
         {
-            var madeProgress = await RunCatchUpTickAsync(ignoreImmediateFlag: true, CancellationToken.None);
+            var tick = await RunCatchUpTickAsync(ignoreImmediateFlag: true, CancellationToken.None, bypassBackoff: firstAttempt);
+            if (tick == TickResult.Unavailable) return;
+            if (tick != TickResult.Skipped) firstAttempt = false;
             if (!_isCatchUpActive)
             {
                 break;
             }
 
-            if (!madeProgress)
+            if (tick != TickResult.Progressed)
             {
                 if (DateTime.UtcNow >= settleDeadline)
                 {
@@ -489,8 +499,19 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         _catchUpTimer = null;
     }
 
+    private void ExternalUnavailable(string message)
+    {
+        _externalRetry.Schedule(UtcNow(), _options.PollInterval);
+        _missingHintStallBudget.PauseAfterFailure();
+        _safeNoProgressSince = null;
+        _safeNoProgressPosition = null;
+        _isCatchUpActive = true;
+        _lastError = message;
+        _logger.LogWarning("{Unavailable}", message);
+    }
+
     /// <summary>Timer-driven tick. Stream notifications only wake durable catch-up; they never apply payloads inline.</summary>
-    private async Task ProcessCatchUpTickAsync()
+    internal async Task ProcessCatchUpTickAsync()
     {
         try
         {
@@ -515,8 +536,13 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 await RunCatchUpTickAsync(ignoreImmediateFlag: true, CancellationToken.None);
             }
         }
+        catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } message)
+        {
+            ExternalUnavailable(message);
+        }
         catch (Exception ex)
         {
+            _externalRetry.Reset();
             _lastError = ex.Message;
             _logger.LogWarning(
                 ex,
@@ -543,41 +569,42 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             ? TimeSpan.FromMilliseconds(_options.SafeWindowMs)
             : TimeSpan.Zero;
         var minimumInterval = pollInterval > safeWindow ? pollInterval : safeWindow;
-        return _lastCatchUpAttemptAt is null || DateTimeOffset.UtcNow - _lastCatchUpAttemptAt >= minimumInterval;
+        return _lastCatchUpAttemptAt is null || UtcNow() - _lastCatchUpAttemptAt >= minimumInterval;
     }
 
-    /// <summary>
-    ///     Runs at most one durable catch-up batch. Returns true if the batch made any
-    ///     progress (AppliedEvents &gt; 0), false if the batch was empty, skipped
-    ///     due to the global gate, or catch-up is no longer active.
-    /// </summary>
-    private async Task<bool> RunCatchUpTickAsync(bool ignoreImmediateFlag, CancellationToken cancellationToken)
+    private enum TickResult { Skipped, NoProgress, Progressed, Unavailable }
+
+    private async Task<TickResult> RunCatchUpTickAsync(
+        bool ignoreImmediateFlag, CancellationToken cancellationToken, bool bypassBackoff = false)
     {
+        if (!bypassBackoff && _externalRetry.RetryAt is { } retryAt && UtcNow() < retryAt)
+            return TickResult.Skipped;
+
         var capabilities = ResolveCapabilities(MvTransition.CatchUp);
         if (!capabilities.AllowsProjectorApply || !capabilities.AllowsLifecycleDml)
         {
-            return false;
+            return TickResult.Skipped;
         }
 
         if (!_isCatchUpActive)
         {
             StopCatchUpTimer();
-            return false;
+            return TickResult.Skipped;
         }
 
         if (_batchInFlight)
         {
-            return false;
+            return TickResult.Skipped;
         }
 
         // The immediate-catch-up flag is honoured only on the first tick after
         // startup. On later ticks we run whenever the gate is available.
         if (!ignoreImmediateFlag && !_needsImmediateCatchUp && _lastCatchUpAttemptAt is { } lastAttempt &&
             _options.PollInterval > TimeSpan.Zero &&
-            DateTimeOffset.UtcNow - lastAttempt < _options.PollInterval)
+            UtcNow() - lastAttempt < _options.PollInterval)
         {
             // Not yet time for the next batch.
-            return false;
+            return TickResult.Skipped;
         }
 
         var acquired = await CatchUpBatchSemaphore.WaitAsync(TimeSpan.Zero, cancellationToken);
@@ -591,12 +618,12 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _catchUpBatchSkipCount,
                 _pendingStreamHintCount,
                 _lastAppliedSortableUniqueId ?? "beginning");
-            return false;
+            return TickResult.Skipped;
         }
 
         _batchInFlight = true;
         _needsImmediateCatchUp = false;
-        _lastCatchUpAttemptAt = DateTimeOffset.UtcNow;
+        _lastCatchUpAttemptAt = UtcNow();
         var consumedStreamHint = ConsumePendingStreamHints();
         var madeProgress = false;
         var servingActive = false;
@@ -645,6 +672,17 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             var result = _executor is IMvOrleansCatchUpExecutor orleansCatchUpExecutor
                 ? await orleansCatchUpExecutor.CatchUpOnceForOrleansAsync(_host!, _serviceId, cancellationToken)
                 : await _executor.CatchUpOnceAsync(_host!, _serviceId, cancellationToken);
+            if (result.Outcome == MvCatchUpOutcome.ExternalValueUnavailable)
+            {
+                RequeueStreamHint(consumedStreamHint);
+                ExternalUnavailable(result.ErrorMessage ?? "External value provider unavailable.");
+                return TickResult.Unavailable;
+            }
+            if (_externalRetry.RetryAt != null)
+            {
+                _externalRetry.Reset();
+                _lastError = null;
+            }
             var activeAfterBatch = await _registryStore.GetActiveAsync(
                     _serviceId!,
                     _host!.ViewName,
@@ -684,7 +722,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     HaltCatchUp(_lastError);
                 }
 
-                return false;
+                return TickResult.NoProgress;
             }
 
             _consecutiveCatchUpFailures = 0;
@@ -694,7 +732,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _missingHintStallBudget.PauseAfterFailure();
                 _safeNoProgressSince = null;
                 _safeNoProgressPosition = null;
-                return false;
+                return TickResult.NoProgress;
             }
             if (result.AppliedEvents > 0)
             {
@@ -709,7 +747,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 if (RecordSafeNoProgress())
                 {
                     HaltCatchUp(
-                        $"Materialized view catch-up made no safe progress at {_lastAppliedSortableUniqueId ?? "the beginning"} for {_options.CatchUpStallThreshold}; observed at {DateTimeOffset.UtcNow:O}.");
+                        $"Materialized view catch-up made no safe progress at {_lastAppliedSortableUniqueId ?? "the beginning"} for {_options.CatchUpStallThreshold}; observed at {UtcNow():O}.");
                 }
             }
             else if (result.Outcome == MvCatchUpOutcome.Empty)
@@ -729,7 +767,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             var hintSafeEligible = MvCatchUpStallBudget.IsSafeEligible(
                 consumedStreamHint,
                 _options.SafeWindowMs,
-                DateTimeOffset.UtcNow);
+                UtcNow());
             if (_missingHintStallBudget.Observe(
                     consumedStreamHint,
                     newerHintOutstanding,
@@ -738,10 +776,10 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     hintSafeEligible))
             {
                 var stalledHint = _missingHintStallBudget.HintSortableUniqueId ?? consumedStreamHint ?? "unknown";
-                var firstObservedAt = _missingHintStallBudget.FirstObservedAtUtc ?? DateTimeOffset.UtcNow;
+                var firstObservedAt = _missingHintStallBudget.FirstObservedAtUtc ?? UtcNow();
                 HaltCatchUp(
                     $"Materialized view catch-up could not make safe progress for outstanding hint {stalledHint}; " +
-                    $"first observed at {firstObservedAt:O}, exhausted {_options.CatchUpStallThreshold} at {DateTimeOffset.UtcNow:O}.");
+                    $"first observed at {firstObservedAt:O}, exhausted {_options.CatchUpStallThreshold} at {UtcNow():O}.");
             }
 
             // A partial Applied/Progressed batch can also stop below the consumed hint. Keep one scalar wake-up
@@ -769,8 +807,15 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _needsImmediateCatchUp = false;
             }
         }
+        catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } message)
+        {
+            RequeueStreamHint(consumedStreamHint);
+            ExternalUnavailable(message);
+            return TickResult.Unavailable;
+        }
         catch (Exception ex)
         {
+            _externalRetry.Reset();
             RequeueStreamHint(consumedStreamHint);
             _missingHintStallBudget.PauseAfterFailure();
             _lastError = ex.Message;
@@ -792,7 +837,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             CatchUpBatchSemaphore.Release();
         }
 
-        return madeProgress;
+        return madeProgress ? TickResult.Progressed : TickResult.NoProgress;
     }
 
     private async Task CompleteCatchUpAsync(CancellationToken cancellationToken)
@@ -890,7 +935,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _needsImmediateCatchUp = false;
                 _needsLifecycleSettlement = false;
                 _consecutiveEmptyBatches = 0;
-                _lastCatchUpCompletedAt = DateTimeOffset.UtcNow;
+                _lastCatchUpCompletedAt = UtcNow();
                 await CaptureSettledEpochAsync(cancellationToken);
                 return;
             }
@@ -926,7 +971,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _needsImmediateCatchUp = false;
             _needsLifecycleSettlement = false;
             _consecutiveEmptyBatches = 0;
-            _lastCatchUpCompletedAt = DateTimeOffset.UtcNow;
+            _lastCatchUpCompletedAt = UtcNow();
             await CaptureSettledEpochAsync(cancellationToken);
             return;
         }
@@ -942,7 +987,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         _needsImmediateCatchUp = false;
         _needsLifecycleSettlement = false;
         _consecutiveEmptyBatches = 0;
-        _lastCatchUpCompletedAt = DateTimeOffset.UtcNow;
+        _lastCatchUpCompletedAt = UtcNow();
         await CaptureSettledEpochAsync(cancellationToken);
     }
 
@@ -962,12 +1007,12 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         if (!string.Equals(_safeNoProgressPosition, currentPosition, StringComparison.Ordinal))
         {
             _safeNoProgressPosition = currentPosition;
-            _safeNoProgressSince = DateTimeOffset.UtcNow;
+            _safeNoProgressSince = UtcNow();
             return false;
         }
 
-        _safeNoProgressSince ??= DateTimeOffset.UtcNow;
-        return DateTimeOffset.UtcNow - _safeNoProgressSince >= _options.CatchUpStallThreshold;
+        _safeNoProgressSince ??= UtcNow();
+        return UtcNow() - _safeNoProgressSince >= _options.CatchUpStallThreshold;
     }
 
     private void HaltCatchUp(string error)
@@ -992,13 +1037,15 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             return;
         }
 
+        // A scheduled provider retry is intentional inactivity, even past the stall threshold.
+        if (_externalRetry.RetryAt != null) return;
         var lastAttempt = _lastCatchUpAttemptAt ?? _lastCatchUpStartedAt;
         if (lastAttempt is null)
         {
             return;
         }
 
-        if (DateTimeOffset.UtcNow - lastAttempt.Value <= _options.CatchUpStallThreshold)
+        if (UtcNow() - lastAttempt.Value <= _options.CatchUpStallThreshold)
         {
             return;
         }
@@ -1018,7 +1065,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _viewVersion,
                 lastAttempt,
                 _pendingStreamHintCount);
-            _lastCatchUpAttemptAt = DateTimeOffset.UtcNow;
+            _lastCatchUpAttemptAt = UtcNow();
             return;
         }
 
@@ -1032,7 +1079,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         // Reset orchestration-only state. Registry state stays authoritative.
         _consecutiveEmptyBatches = 0;
         _needsImmediateCatchUp = true;
-        _lastCatchUpAttemptAt = DateTimeOffset.UtcNow;
+        _lastCatchUpAttemptAt = UtcNow();
     }
 
     internal async Task OnStreamBatchAsync(IEnumerable<SerializableEvent> events)
@@ -1063,7 +1110,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _viewName!,
             _viewVersion,
             batchMaxSortableUniqueId,
-            DateTimeOffset.UtcNow,
+            UtcNow(),
             cancellationToken: CancellationToken.None);
 
         _pendingStreamHintCount = (int)Math.Min(int.MaxValue, (long)_pendingStreamHintCount + batch.Count);
@@ -1072,7 +1119,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         {
             _pendingStreamMaximumSortableUniqueId = batchMaxSortableUniqueId;
         }
-        _lastStreamHintReceivedAt = DateTimeOffset.UtcNow;
+        _lastStreamHintReceivedAt = UtcNow();
 
         var afterReceiptHook = Volatile.Read(ref s_afterStreamReceiptTestHook);
         if (afterReceiptHook?.Invoke(this) == true)
@@ -1104,7 +1151,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             // repeating TryRestoreActiveStatusAsync while preserving the real invalidation path.
             _consecutiveEmptyBatches = 0;
             _activeStatusRestoreAttempts = 0;
-            _lastCatchUpStartedAt ??= DateTimeOffset.UtcNow;
+            _lastCatchUpStartedAt ??= UtcNow();
             StartCatchUpTimer();
         }
     }

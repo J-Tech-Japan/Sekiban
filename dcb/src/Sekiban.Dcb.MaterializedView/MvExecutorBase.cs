@@ -723,6 +723,17 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         {
             throw;
         }
+        catch (MvProviderNotRegisteredException) when (classifyFailures)
+        {
+            return CatchUpFailure(MvCatchUpOutcome.PermanentUnsupported, "external-value-provider-not-registered",
+                "An external value provider is not registered.", isRetryable: false);
+        }
+        catch (Exception ex) when (classifyFailures && MvExternalRetry.UnavailableMessage(ex) is { } message)
+        {
+            _logger.LogWarning("{Unavailable}", message);
+            return CatchUpFailure(MvCatchUpOutcome.ExternalValueUnavailable, "external-value-unavailable",
+                message, isRetryable: true);
+        }
         catch (MvStateReadingBatchNotSupportedException ex)
         {
             if (!classifyFailures)
@@ -1328,15 +1339,20 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
             return new ApplyResult(0, null);
         }
 
+        MvApplyEvent apply = host is NativeMvApplyHost { RequiresPrefetch: true } native
+            ? await native.PrepareAsync(orderedEvents, cancellationToken).ConfigureAwait(false)
+            : host.ApplyEventAsync;
+
         if (capabilities.RequiresWholeBatchPolicyAuthorization)
         {
             return await ApplyVerifiedExecutionBatchAsync(
-                    new ApplyContext(host, serviceId, CreateBindings(host, entries), source, capabilities, currentPosition),
+                    new ApplyContext(host, serviceId, CreateBindings(host, entries), source, capabilities, currentPosition, apply),
                     orderedEvents,
                     cancellationToken)
                 .ConfigureAwait(false);
         }
 
+        MvLifecycleTestHooks.InvokeBeforeApplyOpen();
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var appliedEvents = 0;
         string? lastApplied = null;
@@ -1345,7 +1361,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         {
             var applied = await ApplySerializableEventAsync(
                     connection,
-                    new ApplyContext(host, serviceId, bindings, source, capabilities, currentPosition),
+                    new ApplyContext(host, serviceId, bindings, source, capabilities, currentPosition, apply),
                     serializableEvent,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -1373,7 +1389,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
 
     private sealed record ApplyContext(
         IMvApplyHost Host, string ServiceId, MvTableBindings Bindings,
-        MvApplySource Source, MvModeCapabilities Capabilities, string? ExpectedPosition);
+        MvApplySource Source, MvModeCapabilities Capabilities, string? ExpectedPosition, MvApplyEvent Apply);
 
     /// <summary>
     ///     Mode 2 is the execution path for a pre-provisioned database. Every projector statement in the requested
@@ -1385,7 +1401,8 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         IReadOnlyList<SerializableEvent> events,
         CancellationToken cancellationToken)
     {
-        var (host, serviceId, bindings, source, capabilities, expectedPosition) = context;
+        var (host, serviceId, bindings, source, capabilities, expectedPosition, apply) = context;
+        MvLifecycleTestHooks.InvokeBeforeApplyOpen();
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -1414,7 +1431,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         {
             foreach (var serializableEvent in events)
             {
-                var statements = await host.ApplyEventAsync(
+                var statements = await apply(
                         serializableEvent,
                         bindings,
                         queryPort,
@@ -1496,7 +1513,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         SerializableEvent serializableEvent,
         CancellationToken cancellationToken)
     {
-        var (host, serviceId, bindings, source, capabilities, currentPosition) = context;
+        var (host, serviceId, bindings, source, capabilities, currentPosition, apply) = context;
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         if (!await LockAndCheckApplyAsync(host, serviceId, transaction, currentPosition,
@@ -1521,7 +1538,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         IReadOnlyList<MvSqlStatementDto> statements;
         try
         {
-            statements = await host.ApplyEventAsync(
+            statements = await apply(
                     serializableEvent,
                     bindings,
                     queryPort,

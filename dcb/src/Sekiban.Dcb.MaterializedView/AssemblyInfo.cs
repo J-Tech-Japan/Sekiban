@@ -7,3 +7,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Sekiban.Dcb.MaterializedView.MySql")]
 [assembly: InternalsVisibleTo("Sekiban.Dcb.MaterializedView.SqlServer")]
 [assembly: InternalsVisibleTo("Sekiban.Dcb.MaterializedView.Sqlite")]
+[assembly: InternalsVisibleTo("Sekiban.Dcb.MaterializedView.Tests")]

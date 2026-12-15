@@ -10,6 +10,10 @@ internal static class MvLifecycleTestHooks
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyLockRead = new();
     private static readonly AsyncLocal<Func<CancellationToken, Task<IReadOnlyList<MvRegistryEntry>>>?> LockReadOverride = new();
 
+    private static readonly AsyncLocal<Action?> BeforeApplyOpen = new();
+    internal static IDisposable PushBeforeApplyOpen(Action hook) => Push(BeforeApplyOpen, hook);
+    internal static void InvokeBeforeApplyOpen() => BeforeApplyOpen.Value?.Invoke();
+
     private static readonly AsyncLocal<bool> DisableApplyLock = new();
     internal static bool ApplyLockDisabled => DisableApplyLock.Value;
     internal static IDisposable PushApplyLockDisabled()

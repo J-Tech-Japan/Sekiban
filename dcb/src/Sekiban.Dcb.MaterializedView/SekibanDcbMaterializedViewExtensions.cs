@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Sekiban.Dcb.Domains;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage;
 namespace Sekiban.Dcb.MaterializedView;
@@ -30,7 +31,7 @@ public static class SekibanDcbMaterializedViewExtensions
             return new NativeMvApplyHostFactory(
                 sp.GetServices<IMaterializedViewProjector>(),
                 sp.GetRequiredService<IEventTypes>(),
-                storageInfoProvider);
+                storageInfoProvider, sp.GetService<IExternalValueProviderRegistry>());
         });
         services.TryAddSingleton<IMvGenerationCoordinator, MvGenerationCoordinator>();
         if (configure is not null)
