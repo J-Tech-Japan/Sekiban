@@ -719,7 +719,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
             completed = true;
             return result;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -730,9 +730,11 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         }
         catch (Exception ex) when (classifyFailures && MvExternalRetry.UnavailableMessage(ex) is { } message)
         {
-            _logger.LogWarning("{Unavailable}", message);
-            return CatchUpFailure(MvCatchUpOutcome.ExternalValueUnavailable, "external-value-unavailable",
-                message, isRetryable: true);
+            return ExternalValueUnavailable(message);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (MvStateReadingBatchNotSupportedException ex)
         {
@@ -1116,6 +1118,11 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
             new MvTransitionIdentity(serviceId, host.ViewName, host.ViewVersion));
         if (readFailure is not null)
         {
+            if (readFailure is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw readFailure;
+            if (classifyFailures && MvExternalRetry.UnavailableMessage(readFailure) is { } message)
+                return ExternalValueUnavailable(message);
+
             return HandleCatchUpReadFailure(host, readFailure, currentStatus, classifyFailures);
         }
 
@@ -1252,6 +1259,13 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
                 Status = catchUpStatus
             }
         };
+    }
+
+    private MvCatchUpResult ExternalValueUnavailable(string message)
+    {
+        _logger.LogWarning("{Unavailable}", message);
+        return CatchUpFailure(MvCatchUpOutcome.ExternalValueUnavailable, "external-value-unavailable",
+            message, isRetryable: true);
     }
 
     private MvCatchUpResult HandleCatchUpReadFailure(

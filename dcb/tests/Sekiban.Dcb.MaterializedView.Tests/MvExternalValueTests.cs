@@ -10,6 +10,7 @@ using Sekiban.Dcb.Events;
 using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.InMemory;
 using Sekiban.Dcb.MaterializedView.Sqlite;
+using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.TestSupport;
 using Xunit;
 
@@ -160,21 +161,77 @@ public sealed class MvExternalValueTests : IDisposable
         Assert.Null(await Position(_view));
     }
 
+    private static ExternalValueUnavailableException Outage() =>
+        new(new("vault", Secret), new Exception(Secret));
+
+    private sealed class FailingStore(Exception error) : InMemoryEventStore, IEventStore, IEventStoreFactory
+    {
+        public IEventStore CreateForService(string serviceId) => this;
+
+        Task<IEnumerable<SerializableEvent>> IEventStore.ReadAllSerializableEventsAsync(
+            SortableUniqueId? since, int? maxCount) => Task.FromException<IEnumerable<SerializableEvent>>(error);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Wrapped_read_outage_is_redacted_only_when_classifying(bool classify)
+    {
+        var error = new NotSupportedException(Secret, Outage());
+        var executor = new SqliteMvExecutor(new FailingStore(error), _registry, Options.Create(_options), _log, Connection);
+        var host = Host();
+        await executor.InitializeAsync(host, Service);
+        if (!classify)
+        {
+            Assert.Same(error, await Assert.ThrowsAsync<NotSupportedException>(() =>
+                executor.CatchUpOnceAsync(host, Service)));
+            return;
+        }
+
+        var result = await ((IMvOrleansCatchUpExecutor)executor).CatchUpOnceForOrleansAsync(host, Service);
+        Assert.Equal(MvCatchUpOutcome.ExternalValueUnavailable, result.Outcome);
+        Assert.Equal("external-value-unavailable", result.ErrorCode);
+        Assert.True(result.IsRetryable);
+        Assert.Equal("External value provider 'vault' is unavailable.", result.ErrorMessage);
+        Assert.Contains(result.ErrorMessage, _log.Messages);
+        Assert.DoesNotContain(_log.Messages, message => message.Contains(Secret));
+        Assert.Empty(_log.Exceptions);
+    }
+
     [Fact]
-    public async Task Caller_cancellation_preserves_exception()
+    public async Task Direct_provider_cancellation_wrapping_outage_is_retryable()
+    {
+        _source.OnDirectRead = _ => throw new OperationCanceledException(Secret, Outage());
+        var host = Host();
+        var executor = Executor();
+        await executor.InitializeAsync(host, Service);
+        await Seed(ChangeAt(1, "direct"));
+        var result = await ((IMvOrleansCatchUpExecutor)executor).CatchUpOnceForOrleansAsync(host, Service);
+        Assert.Equal(MvCatchUpOutcome.ExternalValueUnavailable, result.Outcome);
+        Assert.True(result.IsRetryable);
+        Assert.DoesNotContain(Secret, result.ErrorMessage);
+        Assert.Null(await Position(_view));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Caller_cancellation_preserves_exception(bool duringApply)
     {
         using var cancellation = new CancellationTokenSource();
-        var expected = new OperationCanceledException(cancellation.Token);
-        _source.OnRead = token =>
+        var expected = new OperationCanceledException(Secret, Outage(), cancellation.Token);
+        void Cancel(CancellationToken token)
         {
             Assert.Equal(cancellation.Token, token);
             cancellation.Cancel();
             throw expected;
-        };
+        }
+        if (duringApply) _source.OnDirectRead = Cancel;
+        else _source.OnRead = Cancel;
         var host = Host();
         var executor = Executor();
         await executor.InitializeAsync(host, Service);
-        await Seed(ChangeAt(1));
+        await Seed(ChangeAt(1, duringApply ? "direct" : Secret));
         Assert.Same(expected, await Assert.ThrowsAsync<OperationCanceledException>(() =>
             ((IMvOrleansCatchUpExecutor)executor).CatchUpOnceForOrleansAsync(host, Service, cancellation.Token)));
         Assert.Null(await Position(_view));
@@ -394,6 +451,7 @@ public sealed class MvExternalValueTests : IDisposable
         public List<string[]> Reads { get; } = [];
         public List<string> Trace { get; } = [];
         public string? Fault { get; set; }
+        public Action<CancellationToken>? OnDirectRead { get; set; }
         public Action<CancellationToken>? OnRead { get; set; }
         public IExternalValueProvider Get(string providerName) => this;
         public bool TryGet(string providerName, out IExternalValueProvider provider)
@@ -408,10 +466,13 @@ public sealed class MvExternalValueTests : IDisposable
             return providerName == ProviderName && Fault != "missing";
         }
 
-        public ValueTask<ExternalValue> GetAsync(string id, CancellationToken cancellationToken) =>
-            Fault == "direct"
+        public ValueTask<ExternalValue> GetAsync(string id, CancellationToken cancellationToken)
+        {
+            OnDirectRead?.Invoke(cancellationToken);
+            return Fault == "direct"
                 ? throw new NotSupportedException(Secret, new ExternalValueUnavailableException(new(ProviderName, id), new Exception(Secret)))
                 : ValueTask.FromResult(ExternalValue.Present("ok"));
+        }
 
         public ValueTask<IReadOnlyDictionary<string, ExternalValue>> GetManyAsync(IReadOnlyCollection<string> ids, CancellationToken cancellationToken)
         {
@@ -430,11 +491,15 @@ public sealed class MvExternalValueTests : IDisposable
 
     private sealed class CaptureLog<T> : ILogger<T>
     {
+        public List<Exception> Exceptions { get; } = [];
         public List<string> Messages { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (exception is not null) Exceptions.Add(exception);
             Messages.Add(formatter(state, exception) + exception);
+        }
     }
 
     private sealed class Allow : IMvSqlStatementPolicy
