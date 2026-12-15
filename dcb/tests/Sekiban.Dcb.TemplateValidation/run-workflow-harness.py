@@ -812,6 +812,12 @@ def package_group_cases(source, root):
               b'version="11.0.1"', b'version="11.0.0-rc.3.26522.148"'),
              (CORE_PACKAGE, 'rc-outside-postgres', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.1.',
               b'version="11.0.1"', b'version="11.0.0-rc.3.26522.148"')]
+    for version, reject in [('[11,12)', True), ('[11.0.0, )', True), ('[11]', True),
+                            ('(11,12)', True), ('12.0.0', True), ('[10.0.16, )', False),
+                            ('(10.9,12)', False), ('(,11]', False)]:
+        cases.append((CORE_PACKAGE, f'external-net10-{version}',
+                      'External.Library in net10.0' if reject else None, b'</group>',
+                      f'<dependency id="External.Library" version="{version}" /></group>'.encode()))
     for package_id, case, reason, before, after in cases:
         path = feed/f'{package_id}.{f.version}.nupkg'
         original = path.read_bytes()

@@ -88,6 +88,18 @@ internal static class PackageArtifactValidator
     private static string TenLineVersion(string dependencyId) =>
         dependencyId is "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "10.0.4" : "10.0.16";
 
+    private static int? MinimumMajor(string version)
+    {
+        var minimum = version.Trim();
+        if (minimum.StartsWith('[') || minimum.StartsWith('('))
+            minimum = minimum[1..^1].Split(',', 2)[0].Trim();
+
+        // An omitted version or an upper-only range has no minimum.
+        if (minimum.Length == 0) return null;
+        var end = minimum.IndexOfAny(['.', '-', '+']);
+        return int.Parse(end < 0 ? minimum : minimum[..end], System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     private static void ValidateFrameworkGroups(string id, string expectedVersion, XElement net10, XElement net11)
     {
         static Dictionary<string, XElement> Index(XElement group) =>
@@ -113,10 +125,13 @@ internal static class PackageArtifactValidator
             }
             else
             {
-                // Check the lower bound for both plain versions and NuGet ranges.
-                var minimum = version.TrimStart(' ', '[', '(');
-                Assert(!minimum.StartsWith("11.", StringComparison.Ordinal) && minimum != "11",
-                    $"{id}: {dependencyId} in net10.0 must not require 11.x, found {version}.");
+                // These existing pins have independent release lines above the platform major.
+                var independentPin = (dependencyId, version) is
+                    ("Azure.Storage.Queues", "12.28.2") or
+                    ("Azure.Storage.Blobs", "12.30.2") or
+                    ("Newtonsoft.Json", "13.0.4");
+                Assert(independentPin || MinimumMajor(version) is not >= 11,
+                    $"{id}: {dependencyId} in net10.0 must not require 11.x or higher, found {version}.");
             }
 
             var net11Dependency = net11Dependencies[dependencyId];
