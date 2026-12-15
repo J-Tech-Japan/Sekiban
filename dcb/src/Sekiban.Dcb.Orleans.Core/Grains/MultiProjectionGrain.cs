@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using System;
 using Sekiban.Dcb.Runtime.Native;
 using System.Threading.Tasks;
@@ -27,7 +28,7 @@ namespace Sekiban.Dcb.Orleans.Grains;
 ///     Simplified pure infrastructure grain with minimal business logic
 ///     Demonstrates separation of concerns
 /// </summary>
-public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecycleParticipant<IGrainLifecycle>
+public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecycleParticipant<IGrainLifecycle>
 {
     private const int StreamingCatchUpApplyChunkSize = 4096;
     private const string EmptyLogValue = "empty";
@@ -212,6 +213,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         public bool IsActive { get; set; }
         public bool HadNewEvents { get; set; }
         public int ConsecutiveEmptyBatches { get; set; }
+        public bool EmptyReadMissedEviction { get; set; }
         public DateTime LastAttempt { get; set; }
         public int BatchesProcessed { get; set; }
         public DateTime StartTime { get; set; }
@@ -223,6 +225,12 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     private readonly CatchUpRunExecutionGate _catchUpExecutionGate = new();
     private IDisposable? _catchUpTimer;
     private readonly Queue<SerializableEvent> _pendingStreamEvents = new();
+    // Replay can outlive the processed-ID cache. Unlink matching receipts as each batch commits.
+    private readonly LinkedList<SerializableEvent> _pendingExternalEvents = new();
+    private readonly Dictionary<Guid, LinkedListNode<SerializableEvent>> _pendingExternalById = new();
+    private int PendingStreamCount => (_pendingStreamEvents?.Count ?? 0) + (_pendingExternalEvents?.Count ?? 0);
+
+    private Dictionary<Guid, string>? _evictedDuringRead;
     private const int DefaultCatchUpBatchSize = 500;
     private const int MaxConsecutiveEmptyBatches = 5; // More batches before considering complete
     private static readonly GeneralMultiProjectionActorOptions DefaultActorOptions = new();
@@ -728,7 +736,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         await StartSubscriptionAsync();
 
         // Start catch-up in background (fire-and-forget, does not block)
-        _ = CatchUpFromEventStoreAsync();
+        if (!ReloadBlocked) _ = CatchUpFromEventStoreAsync();
 
         // If waitForCatchUp is true, wait with timeout
         if (waitForCatchUp && _catchUpProgress.IsActive)
@@ -736,7 +744,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             await WaitForCatchUpWithTimeoutAsync(TimeSpan.FromSeconds(30));
         }
 
-        var state = await _host.GetStateAsync(canGetUnsafeState);
+        var queryHost = CaptureQueryHost();
+        var state = await queryHost.GetStateAsync(canGetUnsafeState);
 
         // Enrich state with catch-up progress information
         return EnrichStateWithCatchUpProgress(state);
@@ -1239,7 +1248,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             _catchUpProgress.ConsecutiveEmptyBatches,
             _catchUpProgress.StartTime,
             _catchUpProgress.LastAttempt,
-            _pendingStreamEvents.Count);
+            PendingStreamCount);
         return Task.FromResult(status);
     }
 
@@ -1285,8 +1294,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             CatchUpTargetSortableUniqueId: NormalizeSortableUniqueId(_catchUpProgress.TargetPosition?.Value)
                 ?? NormalizeSortableUniqueId(catchUpStatus?.TargetSortableUniqueId)
                 ?? currentLastSortableUniqueId,
-            PendingStreamEventCount: _pendingStreamEvents.Count > 0
-                ? _pendingStreamEvents.Count
+            PendingStreamEventCount: PendingStreamCount > 0
+                ? PendingStreamCount
                 : catchUpStatus?.PendingStreamEventCount ?? 0);
     }
 
@@ -1299,7 +1308,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // Safe access - return defaults if not initialized
         var lastPersistTime = _stateStore.Committed.LastPersistTime;
         var lastSortableUniqueId = _stateStore.Committed.LastSortableUniqueId;
-        var pendingCount = _pendingStreamEvents?.Count ?? 0;
+        var pendingCount = PendingStreamCount;
         var isCatchUpActive = _catchUpProgress?.IsActive ?? false;
 
         return Task.FromResult(new MultiProjectionHealthStatus(
@@ -1349,8 +1358,12 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // Fails closed with the original head/read failure.
         await AwaitFirstQueryCatchUpAsync();
 
+        var queryHost = CaptureQueryHost();
+        if (queryHost is NativeProjectionActorHost native && ReloadBlocked)
+            return await native.ReadLatchedStateJsonAsync(canGetUnsafeState);
+
         await using var snapshotStream = new MemoryStream();
-        await _host.WriteSnapshotToStreamAsync(
+        await queryHost.WriteSnapshotToStreamAsync(
             snapshotStream,
             canGetUnsafeState,
             CancellationToken.None);
@@ -1360,9 +1373,16 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         return await reader.ReadToEndAsync();
     }
 
+    /// <inheritdoc />
     public async Task AddEventsAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp = true)
     {
+        var blockedOnArrival = UsesExternalValues && ReloadBlocked;
         await EnsureInitializedAsync();
+        using var applyLease = await EnterApplyAsync();
+        if (UsesExternalValues && (await HandleExternalDeliveryAsync(events) || blockedOnArrival))
+        {
+            throw Unavailable();
+        }
 
         if (_restoreRetirementFailed)
         {
@@ -1377,9 +1397,14 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // Track event deliveries as well for events coming from the EventStore catch-up
         // so that delivery statistics include both stream and catch-up paths.
         RecordEventDeliveries(events, fromStream: false);
+        if (UsesExternalValues && BufferDirectDeliveries)
+        {
+            await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
+            return;
+        }
 
         // Filter out already processed events to prevent double counting
-        var newEvents = events.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
+        var newEvents = events.Where(IsNewDelivery).ToList();
 
         if (newEvents.Count > 0)
         {
@@ -1474,6 +1499,13 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // fault descriptor for the fail-closed fallback.
         var offendingEventId = (_host as IRebuildSignalingHost)?.RebuildOffendingEventId;
         var offendingPosition = (_host as IRebuildSignalingHost)?.RebuildOffendingPosition;
+
+        // External recovery can precede any host rebuild signal. Preserve a usable operator reset token.
+        if (UsesExternalValues && _failedMinimum != null && string.IsNullOrEmpty(offendingPosition))
+        {
+            offendingPosition = _failedMinimum;
+            offendingEventId = _failedMinimumId.ToString();
+        }
 
         // SEK-G20 FAIL-CLOSED FALLBACK: a retrograde rebuild against an EXTERNAL store that does NOT support the
         // generation/tombstone CAS cannot be made cross-cluster safe (a peer's unconditional write could re-contaminate).
@@ -1573,10 +1605,15 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     // hard crash is the documented known residual.)
     private async Task<Exception?> ResolveRebuildBeforeQueryAsync()
     {
+        if (ReloadBlocked)
+            return _externalRebuild || _needDurableRebuild || HasPendingDurableRebuildObligation()
+                ? CreateTombstoneRebuildPendingException() : null;
         // Preserve the durable runtime rebuild, including a stale host's own retrograde invalidation.
         if (_host is IRebuildSignalingHost { RebuildRequired: true })
         {
-            await TriggerDurableFullRebuildAsync("query");
+            using var lease = await EnterApplyAsync();
+            if (!ReloadBlocked && _host is IRebuildSignalingHost { RebuildRequired: true })
+                await TriggerDurableFullRebuildAsync("query");
         }
         else if (IsStaleCheckpointHost(_host) && !ExternalPersistenceBlockedByFault() && _projectionFault is null)
         {
@@ -1585,7 +1622,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             // the stale host before resetting any progress or replacing the host; release before the query barrier.
             await using (await _catchUpExecutionGate.EnterAsync())
             {
-                if (ReferenceEquals(_host, staleHost) && IsStaleCheckpointHost(_host) &&
+                using var lease = await EnterApplyAsync();
+                if (!ReloadBlocked && ReferenceEquals(_host, staleHost) && IsStaleCheckpointHost(_host) &&
                     _host is not IRebuildSignalingHost { RebuildRequired: true } &&
                     !ExternalPersistenceBlockedByFault() && _projectionFault is null)
                 {
@@ -1616,7 +1654,9 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             }
             if (_host is IRebuildSignalingHost { RebuildRequired: true })
             {
-                await TriggerDurableFullRebuildAsync("query");
+                using var lease = await EnterApplyAsync();
+                if (!ReloadBlocked && _host is IRebuildSignalingHost { RebuildRequired: true })
+                    await TriggerDurableFullRebuildAsync("query");
             }
         }
 
@@ -1634,7 +1674,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     public async Task<MultiProjectionGrainStatus> GetStatusAsync()
     {
         var currentPosition = _liveLastPosition;
-        var isCaughtUp = _orleansStreamHandle != null;
+        // Replay batches are provisional until CompleteCatchUp drains pending receipts and
+        // finishes promotion. Keep reporting the restored count while the timer probes the tail.
+        var replaying = BufferDuringRecovery;
+        var isCaughtUp = _orleansStreamHandle != null && !replaying && !ReloadBlocked && !_retryExternalReplay;
 
         long stateSize = 0;
         long safeStateSize = 0;
@@ -1665,7 +1708,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             _orleansStreamHandle != null,
             isCaughtUp,
             currentPosition,
-            _eventsProcessed,
+            replaying ? _restoredEventsProcessed : _eventsProcessed,
             _lastEventTime,
             DateTime.UtcNow,
             stateSize,
@@ -1715,6 +1758,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         string projectorName, PersistCheckpoint checkpoint, bool isCompletionPersist, string? lastErrorBeforePersist,
         bool staleHostBlocked = false)
     {
+        if (ReloadBlocked) return PersistAttempt.Completed(false);
         var durableObligationPending = HasPendingDurableRebuildObligation();
         _logger.LogDebug("[{ProjectorName}] External store save skipped: {Reason}", projectorName,
             staleHostBlocked ? "stale host must replay" : "store ahead or read failed");
@@ -1773,6 +1817,19 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task<PersistAttempt> PersistStateCoreAsync(bool isCompletionPersist)
     {
+        using var applyLease = await EnterApplyAsync();
+        return await PersistStateUnderGateAsync(isCompletionPersist);
+    }
+
+    private async Task<PersistAttempt> PersistStateUnderGateAsync(bool isCompletionPersist)
+    {
+        // Only completion can checkpoint a recovering host after draining direct deliveries.
+        if (ReloadBlocked || _retryExternalReplay || (!isCompletionPersist && UsesExternalValues &&
+            (_restoredCatchUpPending || UnprocessedReceipts().Any())))
+        {
+            _lastPersistOutcome = PersistOutcomeNoDurableWrite;
+            return PersistAttempt.Completed(false);
+        }
         if (_restoreActivationCancelled || (!_activationRestoreCompleted && _activationRestoreCancellationRequested))
         {
             return PersistAttempt.Failed(new OperationCanceledException("Snapshot restore cancelled"));
@@ -1800,7 +1857,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             // into the state now, so the persisted snapshot re-establishes the fault on the next activation. A faulted
             // projection makes no safe-checkpoint progress, so the snapshot persist below would short-circuit and never
             // write the grain state; write it here directly so the fault survives a restart regardless.
-            if (_host.CurrentFault is { } liveFault &&
+            if (!ReloadBlocked && _host.CurrentFault is { } liveFault &&
                 !(_isDeactivating && _host is IRebuildSignalingHost { RebuildRequired: true } &&
                   !string.IsNullOrEmpty(_stateStore.Committed.FaultMessage)))
             {
@@ -2245,6 +2302,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 // applyFields runs INSIDE the store gate, immediately before the write commits — the mutation and the
                 // write are one atomic gated operation. On an ETag conflict we re-read and the loop re-applies the same
                 // fields onto the refreshed state, so the retry re-derives its mutation under the gate too.
+                if (ReloadBlocked) return;
                 await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.Checkpoint, applyFields);
                 break;
             }
@@ -2275,8 +2333,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     }
 
     // Debug: force promotion of ALL buffered events regardless of window
-    public Task ForcePromoteAllAsync()
+    public async Task ForcePromoteAllAsync()
     {
+        using var applyLease = await EnterApplyAsync();
+        if (ReloadBlocked) return;
         if (_host != null)
         {
             try
@@ -2285,7 +2345,6 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             }
             catch { }
         }
-        return Task.CompletedTask;
     }
 
     public async Task StopSubscriptionAsync()
@@ -2449,9 +2508,11 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
             await AwaitFirstQueryCatchUpAsync();
 
-            var queryMetadata = await GetQueryExecutionMetadataAsync(waitForCatchUp);
+            var catchingUp = await PrepareForQueryExecutionAsync(waitForCatchUp);
+            var queryHost = CaptureQueryHost();
+            var queryMetadata = await GetQueryExecutionMetadataAsync(queryHost, catchingUp);
 
-            var result = await _host.ExecuteQueryAsync(
+            var result = await queryHost.ExecuteQueryAsync(
                 queryParameter,
                 queryMetadata.SafeVersion,
                 queryMetadata.SafeThreshold,
@@ -2519,9 +2580,11 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
             await AwaitFirstQueryCatchUpAsync();
 
-            var queryMetadata = await GetQueryExecutionMetadataAsync(waitForCatchUp);
+            var catchingUp = await PrepareForQueryExecutionAsync(waitForCatchUp);
+            var queryHost = CaptureQueryHost();
+            var queryMetadata = await GetQueryExecutionMetadataAsync(queryHost, catchingUp);
 
-            var result = await _host.ExecuteListQueryAsync(
+            var result = await queryHost.ExecuteListQueryAsync(
                 queryParameter,
                 queryMetadata.SafeVersion,
                 queryMetadata.SafeThreshold,
@@ -2548,23 +2611,29 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         }
     }
 
-    private async Task<QueryExecutionMetadata> GetQueryExecutionMetadataAsync(bool waitForCatchUp)
+    private IProjectionActorHost CaptureQueryHost()
     {
-        var isCatchUpInProgress = await PrepareForQueryExecutionAsync(waitForCatchUp);
+        // Subscription or catch-up may have yielded to a durable rebuild after the initial barrier.
+        if (_needDurableRebuild || (_externalRebuild && _firstQueryGate.IsPending))
+            throw CreateTombstoneRebuildPendingException();
+        return _host!;
+    }
 
+    private static async Task<QueryExecutionMetadata> GetQueryExecutionMetadataAsync(IProjectionActorHost host, bool isCatchUpInProgress)
+    {
         int? safeVersion = null;
         string? safeThreshold = null;
         DateTime? safeThresholdTime = null;
         int? unsafeVersion = null;
 
         // A state the host cannot serve leaves its version unknown.
-        var (safeState, safeStateFailure) = await TaskFailureCapture.CaptureAsync(_host!.GetStateAsync(canGetUnsafeState: false));
+        var (safeState, safeStateFailure) = await TaskFailureCapture.CaptureAsync(host.GetStateAsync(canGetUnsafeState: false));
         if (safeStateFailure is null && safeState is not null)
         {
             safeVersion = safeState.Version;
         }
 
-        safeThreshold = _host.PeekCurrentSafeWindowThreshold();
+        safeThreshold = host.PeekCurrentSafeWindowThreshold();
         try
         {
             var safeThresholdId = new SortableUniqueId(safeThreshold);
@@ -2572,7 +2641,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         }
         catch { }
 
-        var (unsafeState, unsafeStateFailure) = await TaskFailureCapture.CaptureAsync(_host.GetStateAsync(canGetUnsafeState: true));
+        var (unsafeState, unsafeStateFailure) = await TaskFailureCapture.CaptureAsync(host.GetStateAsync(canGetUnsafeState: true));
         if (unsafeStateFailure is null && unsafeState is not null)
         {
             unsafeVersion = unsafeState.Version;
@@ -2588,6 +2657,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task<bool> PrepareForQueryExecutionAsync(bool waitForCatchUp)
     {
+        if (ReloadBlocked) return false;
         await StartSubscriptionAsync();
 
         if (_orleansStreamHandle == null || waitForCatchUp)
@@ -2627,7 +2697,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         _logger.LogDebug("[{ProjectorName}] Refreshing: Re-reading events from event store", projectorName);
 
         await EnsureInitializedAsync();
-        if (_restoreRetirementFailed)
+        if (_restoreRetirementFailed || ReloadBlocked)
         {
             return new CatchUpInvocationResult(
                 new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint),
@@ -2646,6 +2716,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             new CatchUpProductionObservation(_serviceId, projectorName, null, null));
         await using (await _catchUpExecutionGate.EnterAsync())
         {
+            using var applyLease = await EnterApplyAsync();
+            if (ReloadBlocked) throw Unavailable();
             await CatchUpProductionTestHooks.PublishAsync(
                 CatchUpProductionHookPoint.InvocationEnteredGate,
                 new CatchUpProductionObservation(_serviceId, projectorName, _catchUpProgress.StartLease, null));
@@ -2709,7 +2781,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             }
             _catchUpBatchSkipCount = 0;
 
-            MoveBufferedStreamEventsToPending(currentPosition);
+            await MoveBufferedStreamEventsToPendingAsync(currentPosition);
+            if (ReloadBlocked) throw Unavailable();
             var invocationProgress = _catchUpProgress;
             var invocationHost = _host;
 
@@ -2722,15 +2795,22 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 for (var i = 0; i < maxRefreshBatches && _catchUpProgress.IsActive &&
                     IsCurrentCatchUpBatch(invocationProgress, invocationHost); i++)
                 {
-                    var batch = await ProcessSingleCatchUpBatch();
-                    if (!IsCurrentCatchUpBatch(invocationProgress, invocationHost)) break;
+                    if (applyLease != null) _catchUpReadException = null;
+                    var batch = await ProcessBatchUnderGateAsync(applyLease);
+                    if (applyLease != null && _catchUpReadException != null)
+                    {
+                        // A failed read says nothing about the tail.
+                        break;
+                    }
+                    if (!IsCurrentCatchUpBatch(invocationProgress, invocationHost) ||
+                        (applyLease != null && (ReloadBlocked || !invocationProgress.IsActive))) break;
                     if (batch.LastFetchedPosition is { } batchCursor &&
                         (invocationReached is null || batchCursor.IsLaterThan(invocationReached)))
                     {
                         invocationReached = batchCursor;
                     }
 
-                    if (batch.FetchedCount == 0)
+                    if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
                     {
                         _catchUpProgress.ConsecutiveEmptyBatches++;
                         if (_catchUpProgress.ConsecutiveEmptyBatches >= MaxConsecutiveEmptyBatches)
@@ -2746,11 +2826,16 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             }
             finally
             {
-                // The in-call loop removed its timer. During a bounded episode, release progress on every exit
-                // (including the batch limit and public RefreshAsync failures) so the next poll can resume.
-                // Keep the default blocking path's behavior unchanged.
-                if (IsCurrentCatchUpBatch(invocationProgress, invocationHost) && BoundedWaitPending && _catchUpTimer is null)
-                    _catchUpProgress.IsActive = false;
+                // Bounded waits resume on the next poll. Otherwise an active external run needs
+                // its timer back to finish catch-up and drain buffered deliveries.
+                if (IsCurrentCatchUpBatch(invocationProgress, invocationHost) && _catchUpTimer is null)
+                {
+                    if (BoundedWaitPending)
+                        invocationProgress.IsActive = false;
+                    else if (applyLease != null && invocationProgress.IsActive && !_isDeactivating &&
+                             !ReloadBlocked && !_restoreRetirementFailed && !HasLiveProjectionFault)
+                        StartCatchUpTimer();
+                }
 
                 // RefreshAsync's in-call loop can fault the actor without going through the background failure handlers,
                 // so capture and persist the fault on this production path while preserving the original exception.
@@ -2854,10 +2939,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             // Merged host options carry the base hot-only values; the grain uses the resolved _hotCatchUpPersist* fields instead.
             _mergedActorOptions = mergedOptions; // retained so an operator reset can recreate a fresh host in-activation
 
-            _host = _actorHostFactory.Create(
-                projectorName,
-                mergedOptions,
-                _logger);
+            var initialHost = CreateProjectionHost(projectorName, mergedOptions);
+            using var activationLease = _restoredCatchUpPending
+                ? await (_externalApplyGate ??= new()).EnterAsync() : null;
+            _host = initialHost;
 
             _hostIsPristine = true;
             CaptureProjectionStatusWriterIdentity(projectorName);
@@ -2871,6 +2956,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             var durableRebuildPending = _stateStore.Committed is IRebuildMarkerState { RebuildRequired: true };
             if (durableRebuildPending)
             {
+                if (UsesExternalValues) _externalRebuild = true;
                 _logger.LogWarning(
                     "Durable rebuild marker set on activation: {ProjectorName} — forcing full ordered replay, skipping restore",
                     projectorName);
@@ -2894,6 +2980,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 {
                     if (slot.IsTombstoned)
                     {
+                        if (UsesExternalValues) _externalRebuild = true;
                         _logger.LogWarning(
                             "Checkpoint tombstone observed on activation: {ProjectorName} — forcing full ordered replay (rebuilt commit pending)",
                             projectorName);
@@ -3024,6 +3111,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                                 {
                                     _hostIsPristine = false;
                                     _eventsProcessed = record.EventsProcessed;
+                                    if (UsesExternalValues) _restoredEventsProcessed = _eventsProcessed;
                                     MarkProjectionStatusDirty(record.LastSortableUniqueId, record.LastSortableUniqueId);
                                     ClearProcessedEventCache();
 
@@ -3036,6 +3124,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
                                     // SEK-G18 (#1086): seed the last-persisted SafeWindowThreshold verbatim so a no-progress
                                     // re-persist writes the SAME value instead of a fresh wall-clock threshold (no drift).
+                                    if (UsesExternalValues) _durableSnapshotPosition = record.LastSortableUniqueId;
                                     _lastPersistedSafeWindowThreshold = record.SafeWindowThreshold;
 
                                     int? postSafeVersion = null;
@@ -3308,6 +3397,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     public override async Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
     {
+        using var applyLease = await EnterApplyAsync();
+        _reloadTimer?.Dispose();
         _isDeactivating = true;
         var projectorName = GetProjectorName();
         _logger.LogInformation(
@@ -3328,7 +3419,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // Persist state before deactivation
         try
         {
-            var persistResult = await PersistStateCoreAsync(isCompletionPersist: false);
+            var persistResult = ReloadBlocked ? PersistAttempt.Completed(true) : await PersistStateUnderGateAsync(isCompletionPersist: false);
             if (persistResult.Failure is { } persistFailure)
             {
                 _logger.LogError(
@@ -3381,7 +3472,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // Flush any remaining events
         try
         {
-            await FlushEventBufferAsync();
+            await FlushUnderGateAsync();
         }
         catch (Exception ex)
         {
@@ -3453,6 +3544,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         }
 
         await EnsureInitializedAsync();
+        using var applyLease = await EnterApplyAsync();
         if (_host is null)
         {
             throw new InvalidOperationException("Projection host not initialized");
@@ -3497,6 +3589,11 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // persists the fault again on rebuild (reset never skips or quarantines); a permanent clear is earned only when
         // the same position replays successfully.
         ClearLiveProjectionFault();
+        if (UsesExternalValues)
+        {
+            ClearExternalReload();
+            _retrySeconds = InitialRetrySeconds;
+        }
         RecreateHostForFullRebuild();
         _orderedRebuildFromFreshHost =
             _checkpointMutation is { IsCapable: true, PendingRebuiltCommit: true, AdoptedSlot.IsTombstoned: true };
@@ -3586,7 +3683,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
             var previousSlot = _checkpointMutation.AdoptedSlot;
             var heldGeneration = previousSlot?.Generation ?? 0;
+            if (ReloadBlocked) return PersistAttempt.Completed(false);
             var outcome = await _checkpointMutation.PersistAsync(request, stream, offloadThreshold);
+            if (UsesExternalValues && outcome.Failure is null && sameVersion && snapshotHost != null)
+                _durableSnapshotPosition = request.LastSortableUniqueId;
             var result = outcome.Failure is { } persistFailure
                 ? PersistAttempt.Failed(persistFailure)
                 : PersistAttempt.Completed(true);
@@ -3610,11 +3710,42 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         });
     }
 
+    // Arm before any restore or gate await. Only successful completion can release direct deliveries.
+    private IProjectionActorHost CreateProjectionHost(string name, GeneralMultiProjectionActorOptions options)
+    {
+        var host = _actorHostFactory.Create(name, options, _logger);
+        if (host is IRebuildSignalingHost { UsesExternalValues: true }) _restoredCatchUpPending = true;
+        return host;
+    }
+
     // Recreates a fresh actor host in the current activation and re-arms the first-query barrier, so the next query
     // rebuilds the projection from the beginning (external snapshot invalidated, checkpoint cleared). No deactivation
     // cycle is required and no early healthy answer is possible before the barrier's synchronous catch-up.
     private void RecreateHostForFullRebuild()
     {
+        ResetHostProgress();
+        if (UsesExternalValues)
+        {
+            _externalRebuild = true;
+            _durableSnapshotPosition = null;
+            _lastPersistedSafeWindowThreshold = null;
+            _catchUpStartPositions.Clear();
+        }
+
+        _host = CreateProjectionHost(GetProjectorName(), _mergedActorOptions ?? DefaultActorOptions);
+        _hostIsPristine = true;
+        // Recreation is synchronous; friend observers for this notification must complete synchronously.
+        CatchUpProductionTestHooks.PublishSynchronous(
+            CatchUpProductionHookPoint.HostRecreated,
+            new CatchUpProductionObservation(_serviceId, GetProjectorName(), null, null));
+        VerifyPinnedProjectionStatusWriterIdentityAfterHostRecreation();
+        _firstQueryGate.Arm();
+    }
+
+    private void ResetHostProgress()
+    {
+        _retryExternalReplay = false;
+        _restoredEventsProcessed = 0;
         _rebuildWarningLogged = false;
         // The replaced host stays blocked as superseded; drop the reference so its state can be collected.
         _staleCheckpointHost = null;
@@ -3623,6 +3754,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         _unsafeEventIds.Clear();
         _eventBuffer.Clear();
         _pendingStreamEvents.Clear();
+        _pendingExternalEvents.Clear();
+        _pendingExternalById.Clear();
         CompactRetainedCollections();
         _liveLastPosition = null;
         lock (_projectionStatusCursorGate)
@@ -3636,15 +3769,6 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         _catchUpTimer = null;
         _catchUpProgress = new CatchUpProgress { IsActive = false };
         ResetCatchUpPersistWindow(resetReadPath: true);
-
-        _host = _actorHostFactory.Create(GetProjectorName(), _mergedActorOptions ?? DefaultActorOptions, _logger);
-        _hostIsPristine = true;
-        // Recreation is synchronous; friend observers for this notification must complete synchronously.
-        CatchUpProductionTestHooks.PublishSynchronous(
-            CatchUpProductionHookPoint.HostRecreated,
-            new CatchUpProductionObservation(_serviceId, GetProjectorName(), null, null));
-        VerifyPinnedProjectionStatusWriterIdentityAfterHostRecreation();
-        _firstQueryGate.Arm();
     }
 
     private void CaptureProjectionStatusWriterIdentity(string projectorName)
@@ -4033,7 +4157,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     ///     exception is preserved) and is NOT marked complete, so the query fails closed and the next query retries —
     ///     no caller reaches empty/current state because a flag was cleared early.
     /// </summary>
-    private Task EnsureFirstQuerySyncCatchUpAsync() => _firstQueryGate.EnsureAsync(RunFirstQuerySyncCatchUpAsync);
+    private Task EnsureFirstQuerySyncCatchUpAsync() => ReloadBlocked ? Task.CompletedTask : _firstQueryGate.EnsureAsync(RunFirstQuerySyncCatchUpAsync);
 
     private bool TombstoneFailClosedPending =>
         _tombstoneFailClosedArmGeneration != 0
@@ -4095,12 +4219,18 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task AwaitFirstQueryCatchUpAsync()
     {
+        if (CanReadWhileReloading) return;
         if (!BoundedWaitPending)
         {
             while (_firstQueryGate.IsPending)
             {
+                if (CanReadWhileReloading) return;
                 if (await ResolveRebuildBeforeQueryAsync() is { } rebuildError) throw rebuildError;
-                await EnsureFirstQuerySyncCatchUpAsync();
+                try { await EnsureFirstQuerySyncCatchUpAsync(); }
+                catch (ExternalValueUnavailableException) when (CanReadWhileReloading)
+                {
+                    return;
+                }
                 if (BoundedWaitPending)
                 {
                     await AwaitFirstQueryCatchUpAsync();
@@ -4119,6 +4249,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         while (BoundedWaitPending && !HasLiveProjectionFault &&
                deadline.ElapsedMilliseconds < _firstQueryCatchUpMaxWaitMs)
         {
+            if (CanReadWhileReloading) return;
             await Task.Delay((int)Math.Max(1, Math.Min(20, _firstQueryCatchUpMaxWaitMs - deadline.ElapsedMilliseconds)));
         }
 
@@ -4162,6 +4293,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private void KickGateProgressIfNeeded(bool forceFull)
     {
+        if (ReloadBlocked) return;
+        // A busy owner will either start the run or leave the next poll to kick it.
+        using var lease = _externalApplyGate?.TryEnter();
+        if (_externalApplyGate != null && lease == null) return;
         // The idle Ensure owns progress while its authoritative read is pending, even with no timer.
         // Bounded polls must observe that attempt rather than recover it as stale and replace its run.
         if ((!forceFull || IsBoundedWaitEpisode) && (HasLiveProjectionFault ||
@@ -4289,6 +4424,9 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         // un-caught-up tail, so we must fail the query closed with the original exception rather than answer empty.
         var catchUpStore = GetCatchUpEventStore();
         var head = await catchUpStore.GetLatestSortableUniqueIdAsync();
+        // A timer can latch the host during either await. Keep the gate pending and let
+        // AwaitFirstQueryCatchUpAsync serve the current host only for an ordinary reload.
+        if (ReloadBlocked) throw Unavailable();
         if (string.IsNullOrEmpty(head))
         {
             return; // empty store: nothing durable to be behind on.
@@ -4312,6 +4450,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             // The barrier's job is done — swallow the rethrown reject and complete.
         }
 
+        if (ReloadBlocked) throw Unavailable();
         if (generation != _firstQueryGate.ArmGeneration) return;
 
         if (_host.CurrentFault is not null)
@@ -4440,6 +4579,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task RetryFaultPersistAsync()
     {
+        using var applyLease = await EnterApplyAsync();
         if (!_faultPersistFailed || _projectionFault is null)
         {
             _faultPersistRetryTimer?.Dispose();
@@ -4646,7 +4786,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             _catchUpProgress.BatchesProcessed + 1,
             _catchUpProgress.CurrentPosition?.Value ?? "beginning",
             _catchUpProgress.TargetPosition?.Value ?? "unknown",
-            _pendingStreamEvents.Count,
+            PendingStreamCount,
             _catchUpConsecutiveFailureCount,
             failureElapsed.TotalSeconds);
 
@@ -4669,6 +4809,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     public async Task<bool> OverwritePersistedStateVersionAsync(string newVersion)
     {
+        using var applyLease = await EnterApplyAsync();
+        if (ReloadBlocked) return false;
         try
         {
             var projectorName = GetProjectorName();
@@ -4752,6 +4894,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     public async Task<bool> DeleteExternalStateAsync()
     {
+        using var applyLease = await EnterApplyAsync();
+        if (ReloadBlocked) return false;
         if (_multiProjectionStateStore == null || _host == null) return false;
         // SEK-G20: admin delete is routed through the SAME capability-aware invalidation as a retrograde rebuild — on a
         // capable shared store it is a durable bump+tombstone (a stale peer cannot recreate/re-contaminate outside the
@@ -4801,6 +4945,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task CatchUpFromEventStoreAsync(bool forceFull = false)
     {
+        using var applyLease = await EnterApplyAsync();
+        if (ReloadBlocked || (UsesExternalValues && _isDeactivating)) return;
         if (_restoreRetirementFailed || (IsBoundedWaitEpisode && HasLiveProjectionFault))
         {
             return;
@@ -4875,7 +5021,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             if (!inheritedNewEvents) ResetCatchUpPersistWindow(resetReadPath: true);
             _catchUpBatchSkipCount = 0;
 
-            MoveBufferedStreamEventsToPending(currentPosition);
+            await MoveBufferedStreamEventsToPendingAsync(currentPosition);
+            if (ReloadBlocked) throw Unavailable();
 
             _logger.LogInformation(
                 MultiProjectionLogEvents.CatchUpStarted,
@@ -4883,7 +5030,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 projectorName,
                 currentPosition?.Value ?? "beginning",
                 currentPosition?.Value ?? "beginning",
-                _pendingStreamEvents.Count,
+                PendingStreamCount,
                 _catchUpBatchSize,
                 _serviceId);
 
@@ -4915,6 +5062,12 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             projectorName,
             _catchUpInterval.TotalMilliseconds);
 
+        if (_testCatchUpTimer != null)
+        {
+            _catchUpTimer = _testCatchUpTimer();
+            return;
+        }
+
         _catchUpTimer = this.RegisterGrainTimer(
             async () => await ProcessCatchUpBatchAsync(),
             new GrainTimerCreationOptions
@@ -4927,6 +5080,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task ProcessCatchUpBatchAsync()
     {
+        if (ReloadBlocked) return;
         var generation = _firstQueryGate.ArmGeneration;
         var scheduledRun = _catchUpProgress;
         if (!scheduledRun.IsActive)
@@ -4940,7 +5094,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         RenewCatchUpDeactivationDelay();
 
         var projectorName = GetProjectorName();
-        var lockAcquired = await CatchUpBatchSemaphore.WaitAsync(TimeSpan.Zero);
+        var external = UsesExternalValues;
+        var lockAcquired = external || await CatchUpBatchSemaphore.WaitAsync(TimeSpan.Zero);
         if (!lockAcquired)
         {
             _catchUpBatchSkipCount++;
@@ -4953,7 +5108,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 0,
                 _catchUpProgress.CurrentPosition?.Value ?? "beginning",
                 _catchUpProgress.TargetPosition?.Value ?? "unknown",
-                _pendingStreamEvents.Count);
+                PendingStreamCount);
             return;
         }
 
@@ -4963,6 +5118,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 CatchUpProductionHookPoint.BackgroundBeforeGate,
                 new CatchUpProductionObservation(_serviceId, projectorName, scheduledRun.StartLease, scheduledRun.CurrentPosition));
             await using var runLease = await _catchUpExecutionGate.EnterAsync();
+            using var applyLease = await EnterApplyAsync();
+            if (ReloadBlocked) return;
             await CatchUpProductionTestHooks.PublishAsync(
                 CatchUpProductionHookPoint.BackgroundEnteredGate,
                 new CatchUpProductionObservation(_serviceId, projectorName, scheduledRun.StartLease, scheduledRun.CurrentPosition));
@@ -4975,16 +5132,18 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             }
 
             // Process one batch
-            if (BoundedWaitPending) _catchUpReadException = null;
-            var batch = await ProcessSingleCatchUpBatch();
+            if (external || BoundedWaitPending) _catchUpReadException = null;
+            var batch = await ProcessBatchUnderGateAsync(applyLease);
+            if (external && (ReloadBlocked || !scheduledRun.IsActive)) return;
             if (!ReferenceEquals(scheduledRun, _catchUpProgress)) return;
             if (_catchUpReadException is { } readError)
             {
                 RecordBackgroundCatchUpFailure(readError, generation);
+                if (external) return; // Retry on the next tick without counting an empty tail.
             }
             ResetCatchUpFailureTracking();
 
-            if (batch.FetchedCount == 0)
+            if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
             {
                 _catchUpProgress.ConsecutiveEmptyBatches++;
                 if (_catchUpProgress.ConsecutiveEmptyBatches >= MaxConsecutiveEmptyBatches)
@@ -5002,8 +5161,11 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 // so that progress logging within that method sees the correct batch number.
             }
         }
+        catch (ExternalValueUnavailableException) when (external && ReloadBlocked) { }
         catch (Exception ex)
         {
+            using var applyLease = await EnterApplyAsync();
+            if (ReloadBlocked) return;
             // A read superseded by an interleaving rebuild must not count against, or stop, the replacement run.
             if (!ReferenceEquals(scheduledRun, _catchUpProgress)) return;
             RecordBackgroundCatchUpFailure(ex, generation);
@@ -5011,11 +5173,35 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         }
         finally
         {
-            CatchUpBatchSemaphore.Release();
+            if (!external) CatchUpBatchSemaphore.Release();
         }
     }
 
-    private async Task<int> ApplyHostEventsAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp)
+    private Task<int> ApplyHostEventsAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp) =>
+        UsesExternalValues ? ApplyExternalAsync(events, finishedCatchUp) : ApplyToHostAsync(events, finishedCatchUp);
+
+    private async Task<int> ApplyExternalAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp)
+    {
+        try
+        {
+            if (ReloadBlocked) throw Unavailable();
+            var count = await ApplyToHostAsync(events, finishedCatchUp);
+            if (ReloadBlocked) throw Unavailable();
+            return count;
+        }
+        catch (Exception ex) when (ex is ExternalValueUnavailableException || ReloadBlocked)
+        {
+            if (_reloadInProgress) throw;
+            _unavailable = ex as ExternalValueUnavailableException ?? Unavailable();
+            await ScheduleReloadAsync(events);
+            throw _unavailable;
+        }
+    }
+
+    private ExternalValueUnavailableException Unavailable() => _unavailable ??
+        new(new ExternalValueRef(GetProjectorName(), "state"), new InvalidOperationException("Reload required"));
+
+    private async Task<int> ApplyToHostAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp)
     {
         var host = _host;
         if (host is NativeProjectionActorHost)
@@ -5040,14 +5226,20 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task<CatchUpBatchResult> ProcessSingleCatchUpBatch()
     {
+        using var applyLease = await EnterApplyAsync();
+        return await ProcessBatchUnderGateAsync(applyLease);
+    }
+
+    private async Task<CatchUpBatchResult> ProcessBatchUnderGateAsync(ExternalValueApplyGate.Lease? lease)
+    {
         if (_host == null) return new CatchUpBatchResult(0, 0, null, null);
         _catchUpProgress.LastAttempt = DateTime.UtcNow;
-        return await ProcessSerializableBatch();
+        return await ProcessSerializableBatch(lease);
     }
 
     private void RecoverStaleCatchUpIfNeeded(string projectorName)
     {
-        if (!_catchUpProgress.IsActive)
+        if (!_catchUpProgress.IsActive || ReferenceEquals(_readingRun, _catchUpProgress))
         {
             return;
         }
@@ -5083,7 +5275,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     /// <summary>
     ///     Catch-up via ReadAllSerializableEventsAsync (cold/hot merge path).
     /// </summary>
-    private async Task<CatchUpBatchResult> ProcessSerializableBatch()
+    private async Task<CatchUpBatchResult> ProcessSerializableBatch(ExternalValueApplyGate.Lease? lease)
     {
         var run = _catchUpProgress;
         var host = _host;
@@ -5093,7 +5285,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         var isHybridCatchUp = hybridCatchUpStore is not null;
         var batchSize = ResolveCatchUpBatchSize(hybridCatchUpStore);
         var startPosition = _catchUpProgress.CurrentPosition?.Value ?? "beginning";
-        var pendingStreamEventsBefore = _pendingStreamEvents.Count;
+        var pendingStreamEventsBefore = PendingStreamCount;
         var batchNumber = _catchUpProgress.BatchesProcessed + 1;
 
         if (isHybridCatchUp && !_hybridCatchUpCheckLogged)
@@ -5107,7 +5299,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             _hybridCatchUpCheckLogged = true;
         }
 
-        if (catchUpStore is IStreamingSerializableEventStore streamingCatchUpStore)
+        if (lease is null && catchUpStore is IStreamingSerializableEventStore streamingCatchUpStore)
         {
             return await ProcessStreamingSerializableBatch(
                 run,
@@ -5134,12 +5326,30 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         Exception? readFailure;
         HybridReadBatchMetadata? hybridReadBatchMetadata = null;
         var readStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Dictionary<Guid, string>? evictions = null;
+        var retryAlreadyPending = _retryExternalReplay;
+        if (lease != null)
+        {
+            _readingRun = run;
+            lease.YieldForRead();
+        }
+        var acquired = false;
         try
         {
+            if (lease != null)
+            {
+                // First-query catch-up for external values can also wait here for the silo-wide read permit.
+                // The enumerable may perform lazy store I/O. Materialize it before returning the silo permit.
+                await CatchUpBatchSemaphore.WaitAsync();
+                acquired = true;
+            }
             using var projectionContext = HybridReadProjectionContext.Push(projectorName);
-            (eventsEnumerable, readFailure) = await TaskFailureCapture.CaptureAsync(catchUpStore.ReadAllSerializableEventsAsync(
-                _catchUpProgress.CurrentPosition,
-                batchSize));
+            async Task<IEnumerable<SerializableEvent>> ReadExternalBatchAsync() =>
+                (await catchUpStore.ReadAllSerializableEventsAsync(run.CurrentPosition, batchSize)).ToList();
+
+            (eventsEnumerable, readFailure) = await TaskFailureCapture.CaptureAsync(
+                lease != null ? ReadExternalBatchAsync() :
+                    catchUpStore.ReadAllSerializableEventsAsync(run.CurrentPosition, batchSize));
             hybridReadBatchMetadata = HybridReadProjectionContext.BatchMetadata;
         }
         catch (NotSupportedException)
@@ -5150,9 +5360,35 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         finally
         {
             readStopwatch.Stop();
+            if (acquired) CatchUpBatchSemaphore.Release();
+            if (lease != null)
+            {
+                await lease.ResumeAsync();
+                evictions = _evictedDuringRead;
+                _evictedDuringRead = null;
+                _readingRun = null;
+            }
         }
 
-        if (!IsCurrentCatchUpBatch(run, host)) return new CatchUpBatchResult(0, 0, null, null);
+        // A replacement or latch can supersede this read while the apply lease is yielded.
+        if (!IsCurrentCatchUpBatch(run, host) || (lease != null && (ReloadBlocked || !run.IsActive)))
+            return new CatchUpBatchResult(0, 0, null, null);
+
+        // Only a missing receipt covered by this batch can be skipped by advancing the cursor.
+        // Later receipts remain reachable on the next read.
+        if (evictions != null && readFailure is null && eventsEnumerable is IReadOnlyList<SerializableEvent> { Count: > 0 } batch)
+        {
+            foreach (var fetched in batch) evictions.Remove(fetched.Id);
+            var end = batch[^1].SortableUniqueIdValue;
+            if (evictions.Values.Any(position => string.CompareOrdinal(position, end) <= 0))
+                _retryExternalReplay = true;
+        }
+
+        if (lease != null && !retryAlreadyPending && _retryExternalReplay)
+        {
+            await ScheduleReloadAsync();
+            return new CatchUpBatchResult(0, 0, null, null);
+        }
 
         if (readFailure is { } exception)
         {
@@ -5179,6 +5415,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             projectorName);
 
         var events = eventsEnumerable as IReadOnlyList<SerializableEvent> ?? eventsEnumerable.ToList();
+        // An empty snapshot can predate a durable receipt evicted while the lease was yielded.
+        // Both catch-up loops must reread this cursor before draining newer pending receipts.
+        if (lease != null)
+            run.EmptyReadMissedEviction = events.Count == 0 && evictions is { Count: > 0 };
         if (events.Count == 0)
         {
             LogCatchUpBatchSummary(
@@ -5194,7 +5434,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                     FilteredCount: 0,
                     AppliedCount: 0,
                     PendingStreamEventsBefore: pendingStreamEventsBefore,
-                    PendingStreamEventsAfter: _pendingStreamEvents.Count,
+                    PendingStreamEventsAfter: PendingStreamCount,
                     ReadElapsedMs: readStopwatch.ElapsedMilliseconds,
                     ApplyElapsedMs: 0,
                     PersistElapsedMs: 0,
@@ -5216,7 +5456,8 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         RecordEventDeliveries(events, fromStream: false);
         // The registry cursor is the last event fetched, including events filtered out before projector application.
         // It is intentionally distinct from the applied-event count and checkpoint cursor.
-        MarkProjectionStatusDirty(events[^1].SortableUniqueIdValue);
+        // External batches publish traversal only on success in UpdateCatchUpProgressAfterBatch.
+        if (!UsesExternalValues) MarkProjectionStatusDirty(events[^1].SortableUniqueIdValue);
 
         var filtered = FilterByPositionAndProcessed(events, e => e.Id, e => e.SortableUniqueIdValue);
         var filteredCount = Math.Max(0, events.Count - filtered.Count);
@@ -5322,7 +5563,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         var appliedCount = 0;
         long applyElapsedMs = 0;
         HybridReadBatchMetadata? hybridReadBatchMetadata = null;
-        var pendingStreamEventsBefore = _pendingStreamEvents.Count;
+        var pendingStreamEventsBefore = PendingStreamCount;
         var batchNumber = _catchUpProgress.BatchesProcessed + 1;
         var eventTypeNames = new List<string>(Math.Min(batchSize, StreamingCatchUpApplyChunkSize));
 
@@ -5447,7 +5688,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                         FilteredCount: 0,
                         AppliedCount: 0,
                         PendingStreamEventsBefore: pendingStreamEventsBefore,
-                        PendingStreamEventsAfter: _pendingStreamEvents.Count,
+                        PendingStreamEventsAfter: PendingStreamCount,
                         ReadElapsedMs: readElapsedMs,
                         ApplyElapsedMs: applyElapsedMs,
                         PersistElapsedMs: 0,
@@ -5647,7 +5888,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             var persistStopwatch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                await PersistStateCoreAsync(isCompletionPersist: false);
+                await PersistStateUnderGateAsync(isCompletionPersist: false);
                 persistOutcome = _lastPersistOutcome;
             }
             finally
@@ -5675,7 +5916,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 FilteredCount: filteredCount,
                 AppliedCount: appliedCount,
                 PendingStreamEventsBefore: pendingStreamEventsBefore,
-                PendingStreamEventsAfter: _pendingStreamEvents.Count,
+                PendingStreamEventsAfter: PendingStreamCount,
                 ReadElapsedMs: readElapsedMs,
                 ApplyElapsedMs: applyElapsedMs,
                 PersistElapsedMs: persistElapsedMs,
@@ -5769,7 +6010,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
     {
         var progress = _catchUpProgress;
         var projectorName = GetProjectorName();
-        var pendingStreamEventsBefore = _pendingStreamEvents.Count;
+        var pendingStreamEventsBefore = PendingStreamCount;
         long safePromotionElapsedMs = 0;
         long persistElapsedMs = 0;
 
@@ -5779,10 +6020,18 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             _catchUpTimer?.Dispose();
             _catchUpTimer = null;
 
+            // Coalesce late evictions into one retry at the end of this replay.
+            // The durable rebuild marker remains armed until a complete pass succeeds.
+            if (_retryExternalReplay)
+            {
+                await ScheduleReloadAsync();
+                return;
+            }
+
             // Process all buffered events first. Event-bearing work stays in an in-progress host state; the single
             // empty completion pulse below is the only operation that marks this catch-up complete. The completion
             // path is explicitly allowed to drain while catch-up is active; timer re-entry remains guarded.
-            await FlushEventBufferAsync(
+            await FlushUnderGateAsync(
                 failOnSafePromotion: true,
                 allowDuringCatchUp: true);
             if (!ReferenceEquals(progress, _catchUpProgress) ||
@@ -5817,7 +6066,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             {
                 // Final persistence
                 var persistStopwatch = System.Diagnostics.Stopwatch.StartNew();
-                var persistResult = await PersistStateCoreAsync(isCompletionPersist: true);
+                var persistResult = await PersistStateUnderGateAsync(isCompletionPersist: true);
                 if (!ReferenceEquals(progress, _catchUpProgress) ||
                     _host is IRebuildSignalingHost { RebuildRequired: true }) return;
                 if (persistResult.Failure is { } persistFailure)
@@ -5849,6 +6098,12 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
             // An unfinished read retains this obligation across retries, including timerless refreshes.
             // Clear it only after all completion stages succeeded.
+            if (UsesExternalValues)
+            {
+                _retrySeconds = InitialRetrySeconds;
+                _externalRebuild = false;
+                _restoredCatchUpPending = false;
+            }
             _catchUpProgress.HadNewEvents = false;
             _catchUpProgress.IsActive = false;
 
@@ -5863,7 +6118,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 _catchUpProgress.CurrentPosition?.Value ?? "beginning",
                 _catchUpProgress.TargetPosition?.Value ?? "unknown",
                 pendingStreamEventsBefore,
-                _pendingStreamEvents.Count,
+                PendingStreamCount,
                 safePromotionElapsedMs,
                 persistElapsedMs,
                 (long)elapsed.TotalMilliseconds,
@@ -5884,6 +6139,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     private async Task TriggerSafePromotion(bool failOnFailure = false, string observingPath = "timer/empty-flush")
     {
+        if (ReloadBlocked) return;
         try
         {
             if (_host != null)
@@ -5917,18 +6173,26 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         }
     }
 
+    private SerializableEvent DequeuePendingReceipt()
+    {
+        if (_pendingExternalEvents.First is not { } first) return _pendingStreamEvents.Dequeue();
+        _pendingExternalEvents.RemoveFirst();
+        _pendingExternalById.Remove(first.Value.Id);
+        return first.Value;
+    }
+
     private async Task ProcessPendingStreamEvents()
     {
-        if (_pendingStreamEvents.Count == 0) return;
+        if (PendingStreamCount == 0) return;
 
         var projectorName = GetProjectorName();
         var events = new List<SerializableEvent>();
         var pendingEventIds = new HashSet<Guid>();
 
-        while (_pendingStreamEvents.Count > 0)
+        while (PendingStreamCount > 0)
         {
-            var ev = _pendingStreamEvents.Dequeue();
-            if (_processedEventIds.Contains(ev.Id) || !pendingEventIds.Add(ev.Id))
+            var ev = DequeuePendingReceipt();
+            if (!IsNewDelivery(ev) || !pendingEventIds.Add(ev.Id))
             {
                 continue;
             }
@@ -5949,15 +6213,18 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         var allEvents = events.OrderBy(e => e.SortableUniqueIdValue).ToList();
         if (allEvents.Count > 0 && _host != null)
         {
-            await ApplyHostEventsAsync(allEvents, finishedCatchUp: false);
-            _eventsProcessed += allEvents.Count;
-            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive;
+            var external = UsesExternalValues;
+            var accepted = await ApplyHostEventsAsync(allEvents, finishedCatchUp: false);
+            _eventsProcessed += external ? accepted : allEvents.Count;
+            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && (!external || accepted > 0);
             foreach (var ev in allEvents)
             {
                 TrackProcessedEventId(ev.Id);
             }
             _lastEventTime = DateTime.UtcNow;
-            _liveLastPosition = allEvents.Last().SortableUniqueIdValue;
+            var last = allEvents[^1].SortableUniqueIdValue;
+            if (!external || string.CompareOrdinal(last, _liveLastPosition) > 0)
+                _liveLastPosition = last;
             MarkProjectionStatusDirty(_liveLastPosition, _liveLastPosition);
         }
     }
@@ -6000,11 +6267,21 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         return SortableUniqueId.Generate(threshold, Guid.Empty);
     }
 
-    private void EnqueuePendingStreamEvents(IEnumerable<SerializableEvent> events, SortableUniqueId? currentPosition)
+    private async Task EnqueuePendingStreamEventsAsync(IEnumerable<SerializableEvent> events, SortableUniqueId? currentPosition)
     {
+        // A late commit can appear behind the cursor. Let the external-value actor
+        // resolve ordering after catch-up, with another ID check at drain time.
+        var usesExternalValues = UsesExternalValues;
         var buffered = 0;
         foreach (var ev in events)
         {
+            if (usesExternalValues)
+            {
+                if (!IsNewDelivery(ev) || _pendingExternalById.ContainsKey(ev.Id)) continue;
+                _pendingExternalById.Add(ev.Id, _pendingExternalEvents.AddLast(ev));
+                buffered++;
+                continue;
+            }
             if (currentPosition != null)
             {
                 var eventPos = new SortableUniqueId(ev.SortableUniqueIdValue);
@@ -6023,19 +6300,35 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 "[{ProjectorName}] Buffered {BufferedCount} stream events during catch-up (queue size: {QueueSize})",
                 GetProjectorName(),
                 buffered,
-                _pendingStreamEvents.Count);
+                PendingStreamCount);
         }
 
         if (_maxPendingStreamEvents > 0)
         {
-            while (_pendingStreamEvents.Count > _maxPendingStreamEvents)
+            while (PendingStreamCount > _maxPendingStreamEvents)
             {
-                _pendingStreamEvents.Dequeue();
+                var evicted = DequeuePendingReceipt();
+                if (!usesExternalValues || ExternalRecoveryBlockedByFault || !IsNewDelivery(evicted))
+                    continue;
+
+                var reading = ReferenceEquals(_readingRun, _catchUpProgress);
+                if (currentPosition != null && !new SortableUniqueId(evicted.SortableUniqueIdValue).IsLaterThan(currentPosition))
+                {
+                    if (_externalRebuild || reading)
+                    {
+                        _retryExternalReplay = true;
+                        continue;
+                    }
+                    // A late receipt behind the cursor cannot be recovered by continuing this run.
+                    await ScheduleReloadAsync([evicted], forceRebuild: true);
+                    return;
+                }
+                if (reading) (_evictedDuringRead ??= new())[evicted.Id] = evicted.SortableUniqueIdValue;
             }
         }
     }
 
-    private void MoveBufferedStreamEventsToPending(SortableUniqueId? currentPosition)
+    private async Task MoveBufferedStreamEventsToPendingAsync(SortableUniqueId? currentPosition)
     {
         List<SerializableEvent> buffered;
         lock (_eventBuffer)
@@ -6046,11 +6339,15 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             _unsafeEventIds.Clear();
         }
 
-        EnqueuePendingStreamEvents(buffered, currentPosition);
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(buffered)) return;
+        await EnqueuePendingStreamEventsAsync(buffered, currentPosition);
     }
 
     private void TrackProcessedEventId(Guid eventId)
     {
+        if (_pendingExternalById.Count > 0 && _pendingExternalById.Remove(eventId, out var node))
+            _pendingExternalEvents.Remove(node);
+
         if (!_processedEventIds.Add(eventId))
         {
             return;
@@ -6089,6 +6386,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
         _unsafeEventIds.TrimExcess();
         _pendingStreamEvents.TrimExcess();
+        _pendingExternalById.TrimExcess();
     }
 
     private void TryCompactAfterLargePersist(string projectorName, long persistedBytes)
@@ -6122,6 +6420,11 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         }
 
         if (_host == null || events.Count == 0) return;
+        using var applyLease = await EnterApplyAsync();
+        if (UsesExternalValues && await HandleExternalDeliveryAsync(events))
+        {
+            return;
+        }
 
         try
         {
@@ -6131,43 +6434,14 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 events.Count);
 
             // If catch-up is active, buffer events for later
-            if (_catchUpProgress.IsActive)
+            if (BufferDirectDeliveries)
             {
-                var buffered = 0;
-                foreach (var ev in events)
-                {
-                    var eventPos = new SortableUniqueId(ev.SortableUniqueIdValue);
-
-                    // Only buffer events that are newer than our catch-up position
-                    if (_catchUpProgress.CurrentPosition == null ||
-                        eventPos.IsLaterThan(_catchUpProgress.CurrentPosition))
-                    {
-                        _pendingStreamEvents.Enqueue(ev);
-                        buffered++;
-                    }
-                    // Else: duplicate event that will be caught up, ignore
-                }
-
-                if (buffered > 0)
-                {
-                    _logger.LogDebug(
-                        "[{ProjectorName}] Buffered {BufferedCount} stream events during catch-up (queue size: {QueueSize})",
-                        GetProjectorName(),
-                        buffered,
-                        _pendingStreamEvents.Count);
-                }
-
-                // Limit buffer size to prevent memory issues
-                while (_maxPendingStreamEvents > 0 && _pendingStreamEvents.Count > _maxPendingStreamEvents)
-                {
-                    _pendingStreamEvents.Dequeue();
-                }
-
+                await EnqueuePendingStreamEventsAsync(events, _catchUpProgress.CurrentPosition);
                 return;
             }
 
             // Normal processing mode - filter and process
-            var newEvents = events.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
+            var newEvents = events.Where(IsNewDelivery).ToList();
 
             if (newEvents.Count > 0)
             {
@@ -6208,9 +6482,10 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
             // Persist state after processing a batch if it's large enough
             if (_persistBatchSize > 0 && newEvents.Count >= _persistBatchSize)
             {
-                await PersistStateCoreAsync(isCompletionPersist: false);
+                await PersistStateUnderGateAsync(isCompletionPersist: false);
             }
         }
+        catch (ExternalValueUnavailableException) when (ReloadBlocked) { }
         catch (Exception ex)
         {
             await CaptureAndPersistProjectionFaultIfAnyAsync();
@@ -6236,7 +6511,14 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         bool failOnSafePromotion = false,
         bool allowDuringCatchUp = false)
     {
-        if (_catchUpProgress.IsActive && !allowDuringCatchUp)
+        using var applyLease = await EnterApplyAsync();
+        await FlushUnderGateAsync(failOnSafePromotion, allowDuringCatchUp);
+    }
+
+    private async Task FlushUnderGateAsync(bool failOnSafePromotion = false, bool allowDuringCatchUp = false)
+    {
+        if (ReloadBlocked) return;
+        if (BufferDirectDeliveries && !allowDuringCatchUp)
         {
             return;
         }
@@ -6282,6 +6564,11 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
         bool failOnFailure = false)
     {
         if (_host == null || events.Count == 0) return;
+        if (UsesExternalValues)
+        {
+            events.RemoveAll(ev => BehindSnapshot(ev.SortableUniqueIdValue));
+            if (events.Count == 0) return;
+        }
 
         try
         {
@@ -6330,6 +6617,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 await TriggerSafePromotion();
             }
         }
+        catch (ExternalValueUnavailableException) when (!failOnFailure && ReloadBlocked) { }
         catch (Exception ex) when (!failOnFailure)
         {
             await CaptureAndPersistProjectionFaultIfAnyAsync();
@@ -6353,8 +6641,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 "[StreamBatchObserver-{ProjectorName}] Received batch of {EventCount} events",
                 _grain.GetProjectorName(),
                 events.Count);
-            _grain.EnqueueStreamEvents(events);
-            return Task.CompletedTask;
+            return _grain.EnqueueStreamEventsAsync(events);
         }
 
         // Legacy batch method for compatibility
@@ -6365,8 +6652,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 "[StreamBatchObserver-{ProjectorName}] Received legacy batch of {EventCount} events",
                 _grain.GetProjectorName(),
                 events.Count);
-            _grain.EnqueueStreamEvents(events);
-            return Task.CompletedTask;
+            return _grain.EnqueueStreamEventsAsync(events);
         }
 
         public Task OnNextAsync(SerializableEvent item, StreamSequenceToken? token = null)
@@ -6376,8 +6662,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                 _grain.GetProjectorName(),
                 item.EventPayloadName,
                 item.Id);
-            _grain.EnqueueStreamEvents(new[] { item });
-            return Task.CompletedTask;
+            return _grain.EnqueueStreamEventsAsync(new[] { item });
         }
 
         public Task OnCompletedAsync()
@@ -6401,22 +6686,24 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
 
     // (removed test-only projector tag scoping)
 
-    internal void EnqueueStreamEvents(IEnumerable<SerializableEvent> events)
+    internal Task EnqueueStreamEventsAsync(IEnumerable<SerializableEvent> events) =>
+        UsesExternalValues ? DeliverStreamAsync(events) : BufferStreamEventsAsync(events);
+
+    private Task BufferStreamEventsAsync(IEnumerable<SerializableEvent> events)
     {
         var list = events as IList<SerializableEvent> ?? events.ToList();
-        if (list.Count == 0) return;
+        if (list.Count == 0) return Task.CompletedTask;
 
         // Track stream deliveries as they arrive (before dedupe) for the event statistics.
         RecordEventDeliveries(list, fromStream: true);
 
-        if (_catchUpProgress.IsActive)
+        if (BufferDirectDeliveries)
         {
-            EnqueuePendingStreamEvents(list, _catchUpProgress.CurrentPosition);
-            return;
+            return EnqueuePendingStreamEventsAsync(list, _catchUpProgress.CurrentPosition);
         }
 
-        var newEvents = list.Where(e => !_processedEventIds.Contains(e.Id)).ToList();
-        if (newEvents.Count == 0) return;
+        var newEvents = list.Where(IsNewDelivery).ToList();
+        if (newEvents.Count == 0) return Task.CompletedTask;
         list = newEvents;
 
         lock (_eventBuffer)
@@ -6447,6 +6734,7 @@ public class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifecyclePart
                     Interleave = true
                 });
         }
+        return Task.CompletedTask;
     }
 
     #region ILifecycleParticipant

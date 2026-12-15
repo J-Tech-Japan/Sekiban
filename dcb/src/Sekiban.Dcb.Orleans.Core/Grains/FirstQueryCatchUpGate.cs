@@ -34,11 +34,17 @@ internal sealed class FirstQueryCatchUpGate
     ///     Arm the gate so the next query runs the barrier. Resets any prior satisfied/in-flight state, so it can be
     ///     used both on a fresh activation (restored no fault descriptor) and to re-arm an operator rebuild in-activation.
     /// </summary>
-    public void Arm()
+    public void Arm() => Reset(armed: true);
+
+    // An in-place external restore explicitly permits snapshot-time reads. Supersede any
+    // first-query attempt bound to the failed host without waiting for it under the apply gate.
+    internal void AllowSnapshotReads() => Reset(armed: false);
+
+    private void Reset(bool armed)
     {
         lock (_sync)
         {
-            _armed = true;
+            _armed = armed;
             _satisfied = false;
             _inFlight = null;
             _armGeneration++;

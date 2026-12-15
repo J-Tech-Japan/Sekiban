@@ -40,6 +40,32 @@ public class ExternalValueRuntimeTests
         b.EventTypes.RegisterEventType<ManyRefs>();
         b.MultiProjectorTypes.RegisterProjectorWithExternalValues<Projection>();
     });
+    private sealed record BrokenRefs : IEventPayload, IReferencesExternalValues
+    {
+        public IEnumerable<ExternalValueRef> GetExternalValueRefs() => throw new FormatException();
+    }
+
+    private sealed class BrokenRegistry : IExternalValueProviderRegistry
+    {
+        public IReadOnlyCollection<string> ProviderNames => [];
+        public bool TryGet(string name, out IExternalValueProvider result) => throw new FormatException();
+        public IExternalValueProvider Get(string name) => throw new FormatException();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreparationExceptionsLatchBeforeIo(bool declaration)
+    {
+        var actor = new GeneralMultiProjectionActor(Domain(), Projection.MultiProjectorName,
+            new() { ExternalValueProviders = new BrokenRegistry() });
+        var error = await Assert.ThrowsAsync<ExternalValueUnavailableException>(() =>
+            actor.AddEventsAsync([Ev(payload: declaration ? new BrokenRefs() : new Referenced())]));
+        Assert.IsType<FormatException>(error.InnerException);
+        Assert.Equal(declaration ? Projection.MultiProjectorName : Ref.ProviderName, error.Reference.ProviderName);
+        Assert.True(Latched(actor));
+    }
+
     private sealed class Registry(params IExternalValueProvider[] providers) : IExternalValueProviderRegistry
     {
         private readonly Dictionary<string, IExternalValueProvider> _providers = providers.ToDictionary(p => p.ProviderName);

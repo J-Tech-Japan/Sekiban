@@ -32,6 +32,7 @@ public interface IMultiProjectionGrain : IGrainWithStringKey
 
     /// <summary>
     ///     Manually add events to the projection (mainly for testing)
+    ///     For projectors using external values, deliveries must already be durable in the event store. Reload replays only durable events.
     /// </summary>
     /// <param name="events">Events to add</param>
     /// <param name="finishedCatchUp">Whether catch-up is complete</param>

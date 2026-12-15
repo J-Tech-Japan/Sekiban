@@ -2073,6 +2073,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     private sealed class ProductionCatchUpProjectionHost : IProjectionActorHost, IRebuildSignalingHost
     {
+        public bool UsesExternalValues { get; init; }
+        public bool ExternalValueReloadRequired { get; set; }
+        public TaskCompletionSource<MultiProjectionState>? ParkedState { get; set; }
+        public int QueryCalls { get; private set; }
         public bool RebuildRequired { get; set; }
         public bool SignalOnPromotion { get; init; }
         public int SignalOnPromotionCall { get; init; }
@@ -2144,6 +2148,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public Task<MultiProjectionState> GetStateAsync(bool canGetUnsafeState = true)
         {
             StateCalls++;
+            if (ParkedState is { } parked) return parked.Task;
             if (SignalOnPromotion && (SignalOnPromotionCall == 0 || StateCalls == SignalOnPromotionCall)) RebuildRequired = true;
             if (StateCalls == 1 && FailInitialStateRead)
             {
@@ -2235,7 +2240,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             int? safeVersion,
             string? safeThreshold,
             DateTime? safeThresholdTime,
-            int? unsafeVersion) => throw new NotSupportedException();
+            int? unsafeVersion)
+        {
+            QueryCalls++;
+            return Task.FromResult(new SerializableQueryResult());
+        }
 
         public Task<SerializableListQueryResult> ExecuteListQueryAsync(
             SerializableQueryParameter query,
@@ -2366,17 +2375,21 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class CursorAwareProductionCatchUpEventStore(IReadOnlyList<SerializableEvent> events)
         : ProductionCatchUpEventStore([], events: events)
     {
+        public Func<Task>? AfterRead { get; set; }
+
         public override Task<string> GetLatestSortableUniqueIdAsync() =>
             Task.FromResult(Events.LastOrDefault()?.SortableUniqueIdValue ?? string.Empty);
 
         public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since = null) =>
             ReadAllSerializableEventsAsync(since, null);
 
-        public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
+        public override async Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount)
         {
             ReadSinceValuesStorage.Add(since?.Value);
             var remaining = Events.Where(ev => since is null || new SortableUniqueId(ev.SortableUniqueIdValue).IsLaterThan(since));
-            return Task.FromResult<IEnumerable<SerializableEvent>>(remaining.Take(maxCount ?? int.MaxValue).ToArray());
+            var batch = remaining.Take(maxCount ?? int.MaxValue).ToArray();
+            if (AfterRead != null) await AfterRead();
+            return batch;
         }
     }
 

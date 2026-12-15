@@ -15,6 +15,8 @@ namespace Sekiban.Dcb.Runtime.Native;
 /// </summary>
 internal interface IRebuildSignalingHost
 {
+    bool UsesExternalValues => false;
+    bool ExternalValueReloadRequired => false;
     bool RebuildRequired { get; }
 
     /// <summary>SEK-G20: the offending event id + position behind <see cref="RebuildRequired" /> (null if none).</summary>
@@ -48,8 +50,6 @@ public class NativeProjectionActorHost : IProjectionActorHost, IRebuildSignaling
         GeneralMultiProjectionActorOptions? options,
         ILogger? logger)
     {
-        if (domainTypes.MultiProjectorTypes is Sekiban.Dcb.Domains.IExternalValueMultiProjectorTypes external && external.UsesExternalValues(projectorName))
-            throw new NotSupportedException($"Projector '{projectorName}': the Orleans runtime for external values is not available in this version.");
         _domainTypes = domainTypes;
         _projectorName = projectorName;
         var resolvedLogger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
@@ -121,6 +121,22 @@ public class NativeProjectionActorHost : IProjectionActorHost, IRebuildSignaling
         return _actor.GetProjectionHeadStatusAsync();
     }
 
+    // GetSnapshotJsonAsync is a query. The actor deliberately refuses its persistence
+    // envelope builder while latched, so encode only the readable state, always inline.
+    internal async Task<string> ReadLatchedStateJsonAsync(bool canGetUnsafeState)
+    {
+        var state = await _actor.GetStateAsync(canGetUnsafeState);
+        var encoded = _domainTypes.MultiProjectorTypes.Serialize(
+            _projectorName, _domainTypes, PeekCurrentSafeWindowThreshold(), state.Payload);
+        var type = state.Payload.GetType();
+        var inline = SerializableMultiProjectionState.FromBytes(
+            encoded.Data, type.FullName ?? type.Name, _projectorName, GetProjectorVersion(),
+            state.LastSortableUniqueId, state.LastEventId, state.Version, state.IsCatchedUp, state.IsSafeState,
+            encoded.OriginalSizeBytes, encoded.CompressedSizeBytes);
+        return System.Text.Json.JsonSerializer.Serialize(
+            new SerializableMultiProjectionStateEnvelope(false, inline, null), _domainTypes.JsonSerializerOptions);
+    }
+
     public Task<bool> WriteSnapshotToStreamAsync(
         Stream target,
         bool canGetUnsafeState,
@@ -178,6 +194,8 @@ public class NativeProjectionActorHost : IProjectionActorHost, IRebuildSignaling
     }
 
     // SEK-G18 internal seam — not on the public IProjectionActorHost surface.
+    bool IRebuildSignalingHost.UsesExternalValues => _actor.UsesExternalValues;
+    bool IRebuildSignalingHost.ExternalValueReloadRequired => _actor.ExternalValueReloadRequired;
     bool IRebuildSignalingHost.RebuildRequired => _actor.RebuildRequired;
     string? IRebuildSignalingHost.RebuildOffendingEventId => _actor.RebuildOffendingEventId;
     string? IRebuildSignalingHost.RebuildOffendingPosition => _actor.RebuildOffendingPosition;
