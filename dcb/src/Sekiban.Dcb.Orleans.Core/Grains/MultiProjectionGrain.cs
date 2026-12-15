@@ -4424,6 +4424,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // un-caught-up tail, so we must fail the query closed with the original exception rather than answer empty.
         var catchUpStore = GetCatchUpEventStore();
         var head = await catchUpStore.GetLatestSortableUniqueIdAsync();
+        // A timer can latch the host during either await. Keep the gate pending and let
+        // AwaitFirstQueryCatchUpAsync serve the current host only for an ordinary reload.
+        if (ReloadBlocked) throw Unavailable();
         if (string.IsNullOrEmpty(head))
         {
             return; // empty store: nothing durable to be behind on.
@@ -4447,6 +4450,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // The barrier's job is done — swallow the rethrown reject and complete.
         }
 
+        if (ReloadBlocked) throw Unavailable();
         if (generation != _firstQueryGate.ArmGeneration) return;
 
         if (_host.CurrentFault is not null)

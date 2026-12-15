@@ -29,6 +29,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class DualReadStore(IReadOnlyList<SerializableEvent> events)
         : ProductionCatchUpEventStore([], events: events), IStreamingSerializableEventStore
     {
+        public Func<Task<string>>? ReadHead { get; set; }
+        public override Task<string> GetLatestSortableUniqueIdAsync() =>
+            ReadHead?.Invoke() ?? base.GetLatestSortableUniqueIdAsync();
+
         public bool FailEnumeration { get; set; }
 
         public override Task<IEnumerable<SerializableEvent>> ReadAllSerializableEventsAsync(SortableUniqueId? since, int? maxCount) =>
@@ -285,6 +289,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("corrupt")]
     [InlineData("activation-duplicate")]
     [InlineData("activation-duplicate-non-cas")]
+    [InlineData("head-reload")]
+    [InlineData("head-rebuild")]
     [InlineData("snapshot")]
     [InlineData("cache-eviction")]
     [InlineData("early")]
@@ -322,7 +328,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var committed = (activationDuplicate ? events[..2] : events[1..]).ToList();
         var nonCas = new CheckpointNonCapableFailClosedTests.NonCapableStore();
         var store = new CursorAwareProductionCatchUpEventStore(committed);
-        var lazyStore = scenario == "refresh-enumeration-failure" ? new DualReadStore(committed) : null;
+        var parkHead = scenario is "head-reload" or "head-rebuild";
+        var lazyStore = parkHead || scenario == "refresh-enumeration-failure" ? new DualReadStore(committed) : null;
         var snapshots = new ParkedCheckpointReadStore();
         var persistent = new RecordingPersistentState<MultiProjectionGrainState>();
         var retries = 0;
@@ -586,6 +593,31 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return;
         }
         await grain.AddEventsAsync([events[1]]);
+        if (parkHead)
+        {
+            SetPrivateField(grain, "_firstQueryCatchUpMaxWaitMs", 0);
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            var readingHead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var head = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lazyStore!.ReadHead = () => { readingHead.TrySetResult(); return head.Task; };
+            GetPrivateField<FirstQueryCatchUpGate>(grain, "_firstQueryGate").Arm();
+            var query = Query();
+            await readingHead.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            memory.SetUnavailable(true);
+            await Tick();
+            Assert.True(GetPrivateField<bool>(grain, "_reloadInProgress"));
+            if (scenario == "head-rebuild")
+            {
+                persistent.State.RebuildRequired = true;
+                GetPrivateField<CoordinatedGrainStateStore>(grain, "_stateStore").AdoptProviderStateAsCommitted();
+            }
+            head.SetResult(events[2].SortableUniqueIdValue);
+            if (scenario == "head-rebuild")
+                await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => query.WaitAsync(TimeSpan.FromSeconds(5)));
+            else
+                Assert.Equal("V", await query.WaitAsync(TimeSpan.FromSeconds(5)));
+            return;
+        }
         if (scenario is "refresh-read-failure" or "refresh-enumeration-failure")
         {
             committed.RemoveAt(1);
