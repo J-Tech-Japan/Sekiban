@@ -477,7 +477,8 @@ public enum MvCatchUpOutcome
     FailedRead = 4,
     PermanentUnsupported = 5,
     RetryableFailure = 6,
-    Superseded = 7
+    Superseded = 7,
+    ExternalValueUnavailable = 8
 }
 
 /// <summary>

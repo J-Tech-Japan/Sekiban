@@ -6,6 +6,10 @@ using Microsoft.Extensions.Options;
 using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.Domains;
+using Sekiban.Dcb.ExternalValues;
+using Sekiban.Dcb.InMemory;
+using Sekiban.Dcb.MaterializedView.Orleans;
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.MaterializedView.MySql;
 using Sekiban.Dcb.MaterializedView.Sqlite;
@@ -137,6 +141,9 @@ public sealed class MySqlMvIntegrationTests(MySqlMvFixture fixture)
     public Task LegacyRegistry_IsMigratedWithoutRowLoss() => MultiProviderAssertions.AssertLegacyRegistryMigratesAsync(fixture);
 
     [SkippableFact]
+    public Task ExternalValues_RetryAndDelete() => MultiProviderAssertions.ExternalValuesAsync(fixture);
+
+    [SkippableFact]
     public Task FixedAgedDescendingPairs_KillSequentialInlineLoss() =>
         MultiProviderAssertions.AssertFixedAgedDescendingPairsAsync(fixture);
 }
@@ -151,6 +158,9 @@ public sealed class SqlServerMvIntegrationTests(SqlServerMvFixture fixture)
     public Task LegacyRegistry_IsMigratedWithoutRowLoss() => MultiProviderAssertions.AssertLegacyRegistryMigratesAsync(fixture);
 
     [SkippableFact]
+    public Task ExternalValues_RetryAndDelete() => MultiProviderAssertions.ExternalValuesAsync(fixture);
+
+    [SkippableFact]
     public Task FixedAgedDescendingPairs_KillSequentialInlineLoss() =>
         MultiProviderAssertions.AssertFixedAgedDescendingPairsAsync(fixture);
 }
@@ -158,6 +168,14 @@ public sealed class SqlServerMvIntegrationTests(SqlServerMvFixture fixture)
 [Collection(nameof(SqliteMvCollection))]
 public sealed class SqliteMvIntegrationTests(SqliteMvFixture fixture)
 {
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task Native_grains_isolate_external_outages_and_configuration(bool filtered, bool missing) =>
+        MultiProviderAssertions.GrainIsolationAsync(fixture, filtered, missing);
+
     [SkippableFact]
     public Task CatchUp_MaterializesRowsAndRegistry() => MultiProviderAssertions.AssertProviderWorksAsync(fixture);
 
@@ -169,6 +187,9 @@ public sealed class SqliteMvIntegrationTests(SqliteMvFixture fixture)
         MultiProviderAssertions.AssertServiceIsolationAsync(fixture);
 
     [SkippableFact]
+    public Task ExternalValues_RetryAndDelete() => MultiProviderAssertions.ExternalValuesAsync(fixture);
+
+    [SkippableFact]
     public Task FixedAgedDescendingPairs_KillSequentialInlineLoss() =>
         MultiProviderAssertions.AssertFixedAgedDescendingPairsAsync(fixture);
 }
@@ -177,12 +198,147 @@ public sealed class SqliteMvIntegrationTests(SqliteMvFixture fixture)
 public sealed class PostgresMvIntegrationTests(PostgresMvFixture fixture)
 {
     [SkippableFact]
+    public Task ExternalValues_RetryAndDelete() => MultiProviderAssertions.ExternalValuesAsync(fixture);
+
+    [SkippableFact]
     public Task FixedAgedDescendingPairs_KillSequentialInlineLoss() =>
         MultiProviderAssertions.AssertFixedAgedDescendingPairsAsync(fixture);
 }
 
 internal static class MultiProviderAssertions
 {
+    private sealed record ExternalChange(string Id) : IEventPayload, IReferencesExternalValues
+    {
+        public IEnumerable<ExternalValueRef> GetExternalValueRefs() => [new("vault", Id)];
+    }
+
+    private sealed class ExternalView : IMvExternalValueProjector
+    {
+        public string ViewName => "ExternalItems";
+        public int ViewVersion => 1;
+        public string Table { get; private set; } = "";
+
+        public async Task InitializeAsync(IMvInitContext ctx, CancellationToken cancellationToken = default)
+        {
+            Table = ctx.RegisterTable("items").PhysicalName;
+            await ctx.ExecuteAsync($"DROP TABLE IF EXISTS {Table}", cancellationToken: cancellationToken);
+            await ctx.ExecuteAsync($"CREATE TABLE {Table} (id INTEGER NOT NULL PRIMARY KEY)", cancellationToken: cancellationToken);
+        }
+
+        public Task<IReadOnlyList<MvSqlStatement>> ApplyToViewAsync(Event ev, IMvApplyContext ctx, CancellationToken cancellationToken = default)
+        {
+            var change = (ExternalChange)ev.Payload;
+            var value = ((IMvExternalValueContext)ctx).Values.Get(new("vault", change.Id));
+            return Task.FromResult<IReadOnlyList<MvSqlStatement>>(
+                [new(value.IsPresent ? $"INSERT INTO {Table} (id) VALUES (1)" : $"DELETE FROM {Table}")]);
+        }
+    }
+
+    private class PlainView : IMaterializedViewProjector
+    {
+        public string ViewName => "Independent";
+        public int ViewVersion => 1;
+        public Task InitializeAsync(IMvInitContext ctx, CancellationToken cancellationToken = default)
+        {
+            var table = ctx.RegisterTable("items");
+            return ctx.ExecuteAsync($"CREATE TABLE IF NOT EXISTS {table.PhysicalName} (id INTEGER PRIMARY KEY)");
+        }
+
+        public Task<IReadOnlyList<MvSqlStatement>> ApplyToViewAsync(Event ev, IMvApplyContext ctx, CancellationToken cancellationToken = default)
+        {
+            Assert.Throws<InvalidOperationException>(() => ((IMvExternalValueContext)ctx).Values.Get(new("vault", "private-id")));
+            return Task.FromResult<IReadOnlyList<MvSqlStatement>>([]);
+        }
+    }
+
+    private sealed class FilteredView : PlainView, IMvExternalValueProjector
+    {
+        public bool UsesExternalValue(ExternalValueRef reference) => reference.ProviderName != "vault";
+    }
+
+    public static async Task GrainIsolationAsync(SqliteMvFixture fixture, bool filtered, bool missing)
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage ?? "SQLite fixture is unavailable.");
+        await fixture.ResetAsync();
+        const string service = MultiProviderFixtureBase.ServiceId;
+        var types = new SimpleEventTypes();
+        types.RegisterEventType<ExternalChange>();
+        var store = new InMemoryEventStoreFactory(types);
+        var change = new Event(new ExternalChange("private-id"), SortableUniqueId.Generate(DateTime.UnixEpoch.AddYears(54), Guid.Empty),
+            nameof(ExternalChange), Guid.NewGuid(), new EventMetadata("test", "test", "test"), []).ToSerializableEvent(types);
+        await store.CreateForService(service).WriteSerializableEventsAsync([change]);
+        var options = Options.Create(new MvOptions { ServiceId = service, SafeWindowMs = 0 });
+        var registry = new SqliteMvRegistryStore(fixture.ConnectionStringForTests);
+        var executor = new SqliteMvExecutor(store, registry, options, NullLogger<SqliteMvExecutor>.Instance, fixture.ConnectionStringForTests);
+        var calls = 0;
+        var offline = true;
+        using var services = new ServiceCollection().AddSekibanDcbExternalValueProvider(missing ? "other" : "vault", (_, _) =>
+        {
+            calls++;
+            if (offline) throw new InvalidOperationException("private-id");
+            return ValueTask.FromResult(ExternalValue.Present("ok"));
+        }).BuildServiceProvider();
+        var factory = new NativeMvApplyHostFactory([new ExternalView(), filtered ? new FilteredView() : new PlainView()],
+            types, fixture.Services.GetRequiredService<IMvStorageInfoProvider>(), services.GetRequiredService<IExternalValueProviderRegistry>());
+        async Task<MaterializedViewGrain> Start(string name)
+        {
+            var host = factory.Create(name, 1);
+            await executor.InitializeAsync(host, service);
+            return new MaterializedViewGrain(factory, executor, registry, null!, options, NullLogger<MaterializedViewGrain>.Instance,
+                MvGrainKey.Build(service, name, 1), host);
+        }
+        var affected = await Start("ExternalItems");
+        var healthy = await Start("Independent");
+        await affected.ProcessCatchUpTickAsync();
+        await healthy.ProcessCatchUpTickAsync();
+        var status = await affected.GetStatusAsync();
+        Assert.Equal(missing, status.CatchUpHalted);
+        Assert.DoesNotContain("private-id", status.LastError);
+        Assert.Null(status.CurrentPosition);
+        Assert.Equal(change.SortableUniqueIdValue, (await healthy.GetStatusAsync()).CurrentPosition);
+        Assert.Equal(missing ? 0 : 1, calls);
+        if (missing) return;
+        await affected.RefreshAsync();
+        Assert.Equal(2, calls);
+        offline = false;
+        affected.UtcNow = () => DateTimeOffset.UtcNow.AddMinutes(1);
+        await affected.ProcessCatchUpTickAsync();
+        Assert.Equal(change.SortableUniqueIdValue, (await affected.GetStatusAsync()).CurrentPosition);
+    }
+
+    public static async Task ExternalValuesAsync(MultiProviderFixtureBase fixture)
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage ?? "Integration fixture is unavailable.");
+        await fixture.ResetAsync();
+        var types = new SimpleEventTypes();
+        types.RegisterEventType<ExternalChange>();
+        SerializableEvent Change(string id, int minute) => new Event(new ExternalChange(id),
+            SortableUniqueId.Generate(DateTime.UnixEpoch.AddYears(54).AddMinutes(minute), Guid.Empty),
+            nameof(ExternalChange), Guid.NewGuid(), new EventMetadata("test", "test", "test"), []).ToSerializableEvent(types);
+        var view = new ExternalView();
+        var offline = true;
+        using var services = new ServiceCollection().AddSekibanDcbExternalValueProvider("vault", (id, _) =>
+            offline ? throw new InvalidOperationException() :
+            ValueTask.FromResult(id == "delete" ? ExternalValue.Absent : ExternalValue.Present("ok"))).BuildServiceProvider();
+        var host = new NativeMvApplyHostFactory([view], types, fixture.Services.GetRequiredService<IMvStorageInfoProvider>(),
+            services.GetRequiredService<IExternalValueProviderRegistry>()).Create(view.ViewName, 1);
+        var executor = fixture.Executor;
+        await executor.InitializeAsync(host);
+        var create = Change("create", 1);
+        await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => executor.ApplySerializableEventsAsync(host, [create]));
+        async Task<int> Count()
+        {
+            await using var connection = await fixture.OpenConnectionAsync();
+            return await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {view.Table}");
+        }
+        Assert.Equal(0, await Count());
+        offline = false;
+        Assert.Equal(1, await executor.ApplySerializableEventsAsync(host, [create]));
+        Assert.Equal(1, await Count());
+        Assert.Equal(1, await executor.ApplySerializableEventsAsync(host, [Change("delete", 2)]));
+        Assert.Equal(0, await Count());
+    }
+
     public static async Task AssertLegacyRegistryMigratesAsync(MultiProviderFixtureBase fixture)
     {
         Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage ?? "Integration fixture is unavailable.");

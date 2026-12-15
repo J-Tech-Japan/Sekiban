@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Orleans.Streams;
@@ -10,6 +11,7 @@ using Sekiban.Dcb.Actors;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.MaterializedView.Orleans;
 using Sekiban.Dcb.Orleans.ServiceId;
@@ -21,8 +23,134 @@ using Xunit;
 
 namespace Sekiban.Dcb.Orleans.Tests;
 
+[Collection(nameof(MaterializedViewGrainTests))]
 public class MaterializedViewGrainTests : IAsyncLifetime
 {
+    [Collection(nameof(MaterializedViewGrainTests))]
+    public sealed class ExternalValueTicks
+    {
+        private sealed class GrainLog : ILogger<MaterializedViewGrain>
+        {
+            public List<string> Messages { get; } = [];
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception) + exception);
+        }
+
+        private readonly GrainLog _log = new();
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        private readonly FakeMvRegistryStore _registry = new();
+        private readonly FakeMvExecutor _executor;
+        private readonly MaterializedViewGrain _grain;
+        private readonly SerializableEvent _hint = CreateFixedAgedEvent(1, DateTime.UnixEpoch.AddYears(54));
+        private static readonly MvCatchUpResult Outage = new(0, false)
+        {
+            Outcome = MvCatchUpOutcome.ExternalValueUnavailable,
+            ErrorMessage = "External value provider 'vault' is unavailable.",
+            IsRetryable = true
+        };
+
+        public ExternalValueTicks()
+        {
+            _executor = new(_registry);
+            _grain = CreateGrain(new TestMaterializedViewProjector(), _executor);
+        }
+
+        private MaterializedViewGrain CreateGrain(IMaterializedViewProjector projector, FakeMvExecutor executor)
+        {
+            var host = new NativeMvApplyHost(projector, new SimpleEventTypes());
+            return new MaterializedViewGrain(null!, executor, _registry, null!,
+                Options.Create(new MvOptions
+                {
+                    PollInterval = TimeSpan.FromSeconds(3),
+                    CatchUpStallThreshold = TimeSpan.FromSeconds(5),
+                    MaxConsecutiveFailuresBeforeStop = 2
+                }), _log,
+                MvGrainKey.Build("orders", host.ViewName, host.ViewVersion), host) { UtcNow = () => _now };
+        }
+
+        [Theory]
+        [InlineData(MvCatchUpOutcome.Empty)]
+        [InlineData(MvCatchUpOutcome.NoProgress)]
+        public async Task Hints_and_stall_recovery_respect_retry_deadlines_and_pause_both_budgets(MvCatchUpOutcome outcome)
+        {
+            var waiting = new MvCatchUpResult(0, false) { Outcome = outcome };
+            _executor.ScriptedCatchUpResults.Enqueue(waiting);
+            await _grain.OnStreamBatchAsync([_hint]);
+            await _grain.ProcessCatchUpTickAsync();
+            _now = _now.AddSeconds(3);
+            foreach (var seconds in new[] { 3, 3, 4, 8, 16, 32, 60, 60 })
+            {
+                var before = _executor.CatchUpCalls;
+                _executor.ScriptedCatchUpResults.Enqueue(Outage);
+                await _grain.ProcessCatchUpTickAsync();
+                Assert.Equal(before + 1, _executor.CatchUpCalls);
+                var status = await _grain.GetStatusAsync();
+                Assert.False(status.CatchUpHalted);
+                Assert.True(status.CatchUpInProgress);
+                Assert.True(status.BufferedEventCount > 0);
+                Assert.Equal(Outage.ErrorMessage, status.LastError);
+                _now = _now.AddSeconds(seconds).AddTicks(-1);
+                await _grain.OnStreamBatchAsync([_hint]);
+                await _grain.ProcessCatchUpTickAsync();
+                Assert.Equal(before + 1, _executor.CatchUpCalls);
+                _now = _now.AddTicks(1);
+            }
+
+            _executor.ScriptedCatchUpResults.Enqueue(waiting);
+            await _grain.ProcessCatchUpTickAsync();
+            Assert.False((await _grain.GetStatusAsync()).CatchUpHalted);
+            _now = _now.AddSeconds(3);
+            _executor.ScriptedCatchUpResults.Enqueue(Outage);
+            await _grain.ProcessCatchUpTickAsync();
+            _now = _now.AddSeconds(3);
+            _executor.ScriptedCatchUpResults.Enqueue(new(1, false, _hint.SortableUniqueIdValue));
+            await _grain.ProcessCatchUpTickAsync();
+            var recovered = await _grain.GetStatusAsync();
+            Assert.Equal(_hint.SortableUniqueIdValue, recovered.CurrentPosition);
+            Assert.Null(recovered.LastError);
+            Assert.False(recovered.CatchUpHalted);
+        }
+
+        [Fact]
+        public async Task Refresh_bypasses_retry_once_and_wrapped_exceptions_are_redacted()
+        {
+            _executor.NextException = new InvalidOperationException("private-id",
+                new ExternalValueUnavailableException(new("vault", "private-id"), new Exception("private-id")));
+            await _grain.ProcessCatchUpTickAsync();
+            Assert.Equal(Outage.ErrorMessage, (await _grain.GetStatusAsync()).LastError);
+            Assert.Contains(Outage.ErrorMessage, _log.Messages);
+            Assert.DoesNotContain(_log.Messages, message => message.Contains("private-id"));
+            for (var i = 1; i <= 4; i++)
+            {
+                _executor.ScriptedCatchUpResults.Enqueue(Outage);
+                await _grain.RefreshAsync();
+                Assert.Equal(i + 1, _executor.CatchUpCalls);
+                var status = await _grain.GetStatusAsync();
+                Assert.True(status.CatchUpInProgress);
+                Assert.False(status.CatchUpHalted);
+                Assert.Equal(Outage.ErrorMessage, status.LastError);
+            }
+        }
+
+        [Fact]
+        public async Task Outage_preserves_consecutive_failures()
+        {
+            var failure = new MvCatchUpResult(0, false) { Outcome = MvCatchUpOutcome.RetryableFailure, IsRetryable = true };
+            foreach (var result in new[] { failure, Outage, Outage })
+            {
+                _executor.ScriptedCatchUpResults.Enqueue(result);
+                await _grain.ProcessCatchUpTickAsync();
+                Assert.False((await _grain.GetStatusAsync()).CatchUpHalted);
+                _now = _now.AddSeconds(3);
+            }
+            _executor.ScriptedCatchUpResults.Enqueue(failure);
+            await _grain.ProcessCatchUpTickAsync();
+            Assert.True((await _grain.GetStatusAsync()).CatchUpHalted);
+        }
+    }
+
     private static readonly FakeMvRegistryStore SharedRegistry = new();
     private static readonly FakeMvExecutor SharedExecutor = new(SharedRegistry);
     private static readonly TestProjectionStatusStore SharedStatusStore = new();
@@ -1052,6 +1180,7 @@ public class MaterializedViewGrainTests : IAsyncLifetime
         public HashSet<Guid> AppliedEventIds { get; } = [];
         public int AppliedEventExecutionCount { get; private set; }
         public List<string> ServiceIds { get; } = [];
+        public Exception? NextException { get; set; }
         public Queue<MvCatchUpResult> ScriptedCatchUpResults { get; } = [];
         public int CatchUpCalls { get; private set; }
         public int ApplySerializableEventsCalls { get; private set; }
@@ -1171,6 +1300,11 @@ public class MaterializedViewGrainTests : IAsyncLifetime
                     await BlockedCatchUpRelease.Task.WaitAsync(cancellationToken);
                 }
 
+                if (NextException is { } error)
+                {
+                    NextException = null;
+                    throw error;
+                }
                 if (ScriptedCatchUpResults.TryDequeue(out var scripted))
                 {
                     return scripted;

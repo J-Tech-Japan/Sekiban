@@ -14,6 +14,27 @@ internal static class GuardApiBaseline
             throw new InvalidOperationException("The additive Superseded = 7 baseline is missing.");
         }
 
+        const string external = "Sekiban.Dcb.ExternalValues.";
+        var context = candidate.GetType(ns + "IMvExternalValueContext", true)!;
+        var projector = candidate.GetType(ns + "IMvExternalValueProjector", true)!;
+        var filter = projector.GetMethod("UsesExternalValue");
+        var factory = candidate.GetType(ns + "NativeMvApplyHostFactory", true)!;
+        if (!Equals(outcome.GetField("ExternalValueUnavailable")?.GetRawConstantValue(), 8) ||
+            !context.IsInterface || !projector.IsInterface ||
+            context.GetProperty("Values")?.PropertyType.FullName != external + "IExternalValueAccessor" ||
+            context.GetProperty("Providers")?.PropertyType.FullName != external + "IExternalValueProviderRegistry" ||
+            !projector.GetInterfaces().Any(type => type.FullName == external + "IExternalValueProjector") ||
+            !projector.GetInterfaces().Any(type => type.FullName == ns + "IMaterializedViewProjector") ||
+            filter is not { IsAbstract: false, ReturnType.FullName: "System.Boolean" } ||
+            filter.GetParameters().Single().ParameterType.FullName != external + "ExternalValueRef" ||
+            !factory.GetConstructors().Any(ctor => ctor.GetParameters() is [var views, var events, var storage, var providers] &&
+                views.ParameterType.GetGenericTypeDefinition().FullName == "System.Collections.Generic.IEnumerable`1" &&
+                views.ParameterType.GenericTypeArguments.Single().FullName == ns + "IMaterializedViewProjector" &&
+                events.ParameterType.FullName == "Sekiban.Dcb.Domains.IEventTypes" &&
+                storage.ParameterType.FullName == ns + "IMvStorageInfoProvider" &&
+                providers.ParameterType.FullName == external + "IExternalValueProviderRegistry"))
+            throw new InvalidOperationException("The additive external value baseline changed.");
+
         var registry = candidate.GetType(ns + "IMvRegistryStore", throwOnError: true)!;
         var capability = registry.GetProperty("SupportsApplyLocking");
         if (capability?.PropertyType.FullName != "System.Boolean" ||
