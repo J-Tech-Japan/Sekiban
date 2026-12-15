@@ -10,7 +10,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Dapper" Version="2.1.66" />
+        <PackageReference Include="Dapper" Version="2.1.100" />
         <PackageReference Include="ResultBoxes" Version="0.4.1" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
         <PackageReference Include="Microsoft.Orleans.TestingHost" Version="$(MicrosoftOrleansVersion)" />

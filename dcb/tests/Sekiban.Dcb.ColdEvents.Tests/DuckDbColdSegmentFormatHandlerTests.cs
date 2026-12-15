@@ -37,6 +37,7 @@ public class DuckDbColdSegmentFormatHandlerTests
             await builder.AppendAsync(events[1], CancellationToken.None);
             await builder.AppendAsync(events[2], CancellationToken.None);
             var artifact = await builder.CompleteAsync("default", CancellationToken.None);
+            DuckDbStorageCompatibilityTests.AssertStorageVersion(artifact.FilePath, 67);
 
             var readEvents = new List<SerializableEvent>();
             await using var stream = File.OpenRead(artifact.FilePath);

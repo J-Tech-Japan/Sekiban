@@ -261,14 +261,14 @@ class Fixture:
     def fixture_dependencies(self,id,runtime):
         deps=[]
         if id in self.RUNTIME_DEPENDENCY: deps=[(self.RUNTIME_DEPENDENCY[id],runtime)]
-        if id=='Sekiban.Dcb.Orleans.AzureQueue': deps=[('Azure.Storage.Queues','12.25.0'),('Microsoft.Orleans.Streaming.AzureStorage','10.4.2')]
+        if id=='Sekiban.Dcb.Orleans.AzureQueue': deps=[('Azure.Storage.Queues','12.28.2'),('Microsoft.Orleans.Streaming.AzureStorage','10.4.2')]
         if id in self.resultboxes: deps=deps+[('ResultBoxes','0.4.1')]
         return deps
 
     def package(self,path,id,template=False,version=None):
         version=version or self.version
         groups=''
-        for framework, runtime in [('net10.0','10.0.15'),('net11.0','11.0.0')]:
+        for framework, runtime in [('net10.0','10.0.16'),('net11.0','11.0.1')]:
             deps=self.fixture_dependencies(id,runtime)
             groups+=f'<group targetFramework="{framework}">'+''.join(f'<dependency id="{n}" version="{v}" />' for n,v in deps)+'</group>'
         with zipfile.ZipFile(path,'w') as archive:
@@ -791,21 +791,27 @@ def later_release_cases(source, root):
 
 
 def package_group_cases(source, root):
-    f = Fixture(source, root/'package-groups', VERSIONS[0])
+    f = Fixture(source, root/'package-groups', '11.0.1')
     feed = f.root/'library-feed'
     feed.mkdir()
     for id in f.ids:
         shutil.copy2(f.local/f'{id}.{f.version}.nupkg', feed)
     command = [f.dotnet, str(f.dll), 'packages', '--directory', str(feed), '--expected-version', f.version]
     run(command, f.repo, f.env)
-    cases = [(CORE_PACKAGE, 'third-net9-group', 'must have exactly net10.0 and net11.0 dependency groups',
+    cases = [(CORE_PACKAGE, 'expected-sibling', None, b'</group>',
+              f'<dependency id="Sekiban.Dcb.Core.Model" version="{f.version}" /></group>'.encode()),
+             (CORE_PACKAGE, 'wrong-sibling', 'must use sibling version',
+              b'</group>', b'<dependency id="Sekiban.Dcb.Core.Model" version="11.0.0" /></group>'),
+             (CORE_PACKAGE, 'external-net10-11', 'External.Library in net10.0',
+              b'</group>', b'<dependency id="External.Library" version="11.0.1" /></group>'),
+             (CORE_PACKAGE, 'third-net9-group', 'must have exactly net10.0 and net11.0 dependency groups',
               b'</dependencies>', b'<group targetFramework="net9.0" /></dependencies>'),
-             (CORE_PACKAGE, 'wrong-net11-version', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
-              b'version="11.0.0"', b'version="10.0.15"'),
-             ('Sekiban.Dcb.Postgres', 'postgres-rc-ef-core-on-net11', 'Microsoft.EntityFrameworkCore.Relational in net11.0 must be 11.0.0.',
-              b'version="11.0.0"', b'version="11.0.0-rc.3.26522.148"'),
-             (CORE_PACKAGE, 'rc-outside-postgres', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.0.',
-              b'version="11.0.0"', b'version="11.0.0-rc.3.26522.148"')]
+             (CORE_PACKAGE, 'wrong-net11-version', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.1.',
+              b'version="11.0.1"', b'version="10.0.16"'),
+             ('Sekiban.Dcb.Postgres', 'postgres-rc-ef-core-on-net11', 'Microsoft.EntityFrameworkCore.Relational in net11.0 must be 11.0.1.',
+              b'version="11.0.1"', b'version="11.0.0-rc.3.26522.148"'),
+             (CORE_PACKAGE, 'rc-outside-postgres', 'Microsoft.Extensions.Logging.Abstractions in net11.0 must be 11.0.1.',
+              b'version="11.0.1"', b'version="11.0.0-rc.3.26522.148"')]
     for package_id, case, reason, before, after in cases:
         path = feed/f'{package_id}.{f.version}.nupkg'
         original = path.read_bytes()
@@ -819,10 +825,11 @@ def package_group_cases(source, root):
         try:
             run(command, f.repo, f.env)
         except Failure as error:
-            if reason not in str(error): raise
+            if not reason or reason not in str(error): raise
             print(f'PASS rejects {case}: {reason}', flush=True)
         else:
-            raise Failure(case+' unexpectedly passed')
+            if reason: raise Failure(case+' unexpectedly passed')
+            print(f'PASS accepts {case}', flush=True)
         finally:
             path.write_bytes(original)
     resultboxes_ratchet_cases(f, feed, command)
@@ -908,7 +915,7 @@ def main():
         # Always run the incremental build: MSBuild detects missing/stale outputs,
         # including changed sources and project/import inputs, for every caller.
         build_host=root/'build-host'; build_host.mkdir()
-        write_json(build_host/'global.json',{'sdk':{'version':'11.0.100','rollForward':'latestPatch','allowPrerelease':False}})
+        write_json(build_host/'global.json',{'sdk':{'version':'11.0.101','rollForward':'latestPatch','allowPrerelease':False}})
         print(run(['dotnet','build',str(source/REL/'Sekiban.Dcb.TemplateValidation.csproj'),
                    '-c','Release','--nologo','-p:NuGetAudit=false'],build_host),flush=True)
         package_group_cases(source, root)

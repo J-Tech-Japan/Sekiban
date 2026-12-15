@@ -53,7 +53,7 @@ for required in \
   '<group targetFramework="net10.0">' \
   'id="Sekiban.Dcb.Core" version="'$version'"' \
   'id="Sekiban.Dcb.Orleans.Core" version="'$version'"' \
-  'id="Azure.Storage.Queues" version="12.25.0"' \
+  'id="Azure.Storage.Queues" version="12.28.2"' \
   'id="Microsoft.Orleans.Streaming.AzureStorage" version="10.4.2"'; do
   grep -Fq "$required" <<<"$nuspec" || {
     echo "Azure Queue package nuspec is missing: $required" >&2

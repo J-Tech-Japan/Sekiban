@@ -58,18 +58,18 @@ internal static class PackageArtifactValidator
             var groups = document.Descendants().Where(element => element.Name.LocalName == "group" && element.Parent?.Name.LocalName == "dependencies").ToArray();
             Assert(groups.Length == 2 && groups.Select(group => group.Attribute("targetFramework")?.Value).ToHashSet().SetEquals(["net10.0", "net11.0"]),
                 $"{id} must have exactly net10.0 and net11.0 dependency groups, without net9.0.");
-            ValidateFrameworkGroups(id,
+            ValidateFrameworkGroups(id, expectedVersion,
                 groups.Single(group => group.Attribute("targetFramework")?.Value == "net10.0"),
                 groups.Single(group => group.Attribute("targetFramework")?.Value == "net11.0"));
         }
         Assert(ids.SetEquals(PackageManifest.PackageIds), "The local package feed is not the exact DCB package set.");
         foreach (var tfm in new[] { "net10.0", "net11.0" })
         {
-            var runtimeVersion = tfm == "net10.0" ? "10.0.15" : "11.0.0";
+            var runtimeVersion = tfm == "net10.0" ? "10.0.16" : "11.0.1";
             ValidateDependency(nuspecs[PostgresPackageId], tfm, "Microsoft.EntityFrameworkCore.Relational", runtimeVersion);
             ValidateDependency(nuspecs["Sekiban.Dcb.Core"], tfm, "Microsoft.Extensions.Logging.Abstractions", runtimeVersion);
             ValidateDependency(nuspecs["Sekiban.Dcb.Sqlite"], tfm, "Microsoft.Data.Sqlite", runtimeVersion);
-            ValidateDependency(nuspecs[AzureQueuePackageId], tfm, "Azure.Storage.Queues", "12.25.0");
+            ValidateDependency(nuspecs[AzureQueuePackageId], tfm, "Azure.Storage.Queues", "12.28.2");
             ValidateDependency(nuspecs[AzureQueuePackageId], tfm, "Microsoft.Orleans.Streaming.AzureStorage", "10.4.2");
         }
         Assert(!DependencyIds(nuspecs["Sekiban.Dcb.Orleans.Core"]).Any(IsAzureDependency),
@@ -78,20 +78,17 @@ internal static class PackageArtifactValidator
         Console.WriteLine($"Package artifact validation passed: {ids.Count} packages, net10.0 groups on the 10.x platform line, net11.0 groups differing only by the 11.x platform upgrades, PostgreSQL relational closure, Azure-free Core, Azure Queue groups, and the ResultBoxes ratchet ({ResultBoxesAllowedPackageIds.Length} allowed).");
     }
 
-    // The 11 line keeps the net10.0 group on the 10.x platform packages and moves the platform
-    // packages that ship an 11.x release to that release on net11.0 (all GA: Microsoft.Extensions,
-    // EF Core, Microsoft.Data.Sqlite, Npgsql and Npgsql.EntityFrameworkCore.PostgreSQL 11.0.0).
     private static string? ElevenLineVersion(string dependencyId) =>
         dependencyId.StartsWith("Microsoft.Extensions.", StringComparison.Ordinal) ||
         dependencyId.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal) ||
-        dependencyId is "Microsoft.Data.Sqlite" or "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "11.0.0"
+        dependencyId == "Microsoft.Data.Sqlite" ? "11.0.1"
+        : dependencyId is "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "11.0.0"
         : null;
 
-    // The net10.0 group must carry exactly the 10 line's versions (what main ships).
     private static string TenLineVersion(string dependencyId) =>
-        dependencyId is "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "10.0.3" : "10.0.15";
+        dependencyId is "Npgsql" or "Npgsql.EntityFrameworkCore.PostgreSQL" ? "10.0.4" : "10.0.16";
 
-    private static void ValidateFrameworkGroups(string id, XElement net10, XElement net11)
+    private static void ValidateFrameworkGroups(string id, string expectedVersion, XElement net10, XElement net11)
     {
         static Dictionary<string, XElement> Index(XElement group) =>
             group.Elements().Where(element => element.Name.LocalName == "dependency")
@@ -108,6 +105,20 @@ internal static class PackageArtifactValidator
             $"{id} must declare the same dependency IDs on net10.0 and net11.0.");
         foreach (var (dependencyId, net10Dependency) in net10Dependencies)
         {
+            var version = net10Dependency.Attribute("version")?.Value ?? "";
+            if (PackageManifest.PackageIds.Contains(dependencyId, StringComparer.OrdinalIgnoreCase))
+            {
+                Assert(version == expectedVersion,
+                    $"{id}: {dependencyId} in net10.0 must use sibling version {expectedVersion}, found {version}.");
+            }
+            else
+            {
+                // Check the lower bound for both plain versions and NuGet ranges.
+                var minimum = version.TrimStart(' ', '[', '(');
+                Assert(!minimum.StartsWith("11.", StringComparison.Ordinal) && minimum != "11",
+                    $"{id}: {dependencyId} in net10.0 must not require 11.x, found {version}.");
+            }
+
             var net11Dependency = net11Dependencies[dependencyId];
             var eleven = ElevenLineVersion(dependencyId);
             if (eleven is null)

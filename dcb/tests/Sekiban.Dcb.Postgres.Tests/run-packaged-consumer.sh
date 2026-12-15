@@ -70,8 +70,8 @@ mkdir -p "$DOTNET_CLI_HOME" "$NUGET_HTTP_CACHE_PATH" "$NUGET_PACKAGES"
 net11_host="$temp_root/net11-host"
 net10_host="$temp_root/net10-host"
 mkdir -p "$net11_host" "$net10_host"
-printf '%s\n' '{"sdk":{"version":"11.0.100","rollForward":"latestPatch","allowPrerelease":false}}' > "$net11_host/global.json"
-printf '%s\n' '{"sdk":{"version":"11.0.100","rollForward":"latestPatch","allowPrerelease":false}}' > "$net10_host/global.json"
+printf '%s\n' '{"sdk":{"version":"11.0.101","rollForward":"latestPatch","allowPrerelease":false}}' > "$net11_host/global.json"
+printf '%s\n' '{"sdk":{"version":"11.0.101","rollForward":"latestPatch","allowPrerelease":false}}' > "$net10_host/global.json"
 run_net11() { (cd "$net11_host" && dotnet "$@"); }
 run_net10() { (cd "$net10_host" && dotnet "$@"); }
 
@@ -201,8 +201,8 @@ for package_name in Sekiban.Dcb.Core.Model Sekiban.Dcb.Core Sekiban.Dcb.Postgres
   assert_package "$feed/$package_name.$version.nupkg"
 done
 postgres_package="$feed/Sekiban.Dcb.Postgres.$version.nupkg"
-assert_nuspec_dependency "$postgres_package" '11.0' '11.0.0'
-assert_nuspec_dependency "$postgres_package" '10.0' '10.0.15'
+assert_nuspec_dependency "$postgres_package" '11.0' '11.0.1'
+assert_nuspec_dependency "$postgres_package" '10.0' '10.0.16'
 if unzip -p "$postgres_package" '*.nuspec' | grep -q 'Microsoft.EntityFrameworkCore.Design'; then
   echo 'EF Core Design leaked into the Sekiban.Dcb.Postgres nuspec.' >&2
   exit 1
@@ -211,7 +211,7 @@ if unzip -p "$postgres_package" '*.nuspec' | grep -q 'targetFramework="net9.0"';
   echo 'Unexpected net9.0 dependency group.' >&2
   exit 1
 fi
-echo "nuspec: Relational 10.0.15 on net10.0 and 11.0.0 on net11.0 present; EF Core Design absent"
+echo "nuspec: Relational 10.0.16 on net10.0 and 11.0.1 on net11.0 present; EF Core Design absent"
 
 consumer_project="$repo_root/dcb/tests/Sekiban.Dcb.Postgres.PackagedConsumer/Sekiban.Dcb.Postgres.PackagedConsumer.csproj"
 
@@ -221,11 +221,10 @@ run_consumer() {
   local config="$3"
   local cache="$4"
   local tfm="$5"
-  # Npgsql.EntityFrameworkCore.PostgreSQL 11 brings Relational 11.0.0 transitively (the same
-  # version as the direct reference), so a missing direct reference stays masked at runtime. Check the direct closure as
-  # well; the net10 mutant still exercises the assembly failure.
+  # Npgsql EF 11 pulls in Relational >= 11.0.0, which can mask a missing direct
+  # reference at runtime. Check the direct 11.0.1 dependency in the mutant too.
   if [[ "$label" == mutant && "$tfm" == net11.0 ]]; then
-    (assert_nuspec_dependency "$mutant_feed/Sekiban.Dcb.Postgres.$package_version.nupkg" '11.0' '11.0.0') || return 1
+    (assert_nuspec_dependency "$mutant_feed/Sekiban.Dcb.Postgres.$package_version.nupkg" '11.0' '11.0.1') || return 1
   fi
   local output_root="$temp_root/consumer-$label-$tfm"
   local output="$output_root/Release/$tfm/Sekiban.Dcb.Postgres.PackagedConsumer.dll"
@@ -281,7 +280,7 @@ for project_root in \
 done
 mutant_project="$mutant_root/dcb/src/Sekiban.Dcb.Postgres/Sekiban.Dcb.Postgres.csproj"
 before_mutant_refs="$(grep -c 'Microsoft.EntityFrameworkCore.Relational' "$mutant_project")"
-perl -0pi -e 's/^\s*<PackageReference Include="Microsoft\.EntityFrameworkCore\.Relational" Version="(?:10\.0\.15|11\.0\.0)"\/>\s*\n//mg' "$mutant_project"
+perl -0pi -e 's/^\s*<PackageReference Include="Microsoft\.EntityFrameworkCore\.Relational" Version="(?:10\.0\.16|11\.0\.1)"\/>\s*\n//mg' "$mutant_project"
 after_mutant_refs="$(grep -c 'Microsoft.EntityFrameworkCore.Relational' "$mutant_project" || true)"
 if [[ "$before_mutant_refs" != 2 || "$after_mutant_refs" != 0 ]]; then
   echo "Omission mutant removed an unexpected number of Relational references: before=$before_mutant_refs after=$after_mutant_refs" >&2
