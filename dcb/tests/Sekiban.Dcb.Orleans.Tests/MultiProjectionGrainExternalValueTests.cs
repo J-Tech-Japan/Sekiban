@@ -41,6 +41,36 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     }
 
     [Fact]
+    public async Task External_refresh_at_batch_limit_resumes_on_timer_and_drains_buffered_delivery()
+    {
+        var store = new ProductionCatchUpEventStore(Enumerable.Repeat(1, 20_001).ToArray());
+        var host = new ProductionCatchUpProjectionHost
+        {
+            UsesExternalValues = true, AllowApply = true, FailInitialStateRead = false
+        };
+        var grain = CreateGrain(store, host, processedEvents: []);
+        SetPrivateField(grain, "_firstQueryCatchUpMaxWaitMs", 0);
+        SetPrivateField(grain, "_catchUpBatchSize", 1);
+        SetPrivateField(grain, "_testCatchUpTimer", (Func<IDisposable>)(() => new ManuallyTickedCatchUpTimer(grain)));
+        AttachDeactivationRuntime(grain);
+
+        await grain.RefreshAsync();
+
+        Assert.Equal(20_000, host.AppliedEventIds.Count);
+        Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
+        var timer = GetPrivateField<ManuallyTickedCatchUpTimer>(grain, "_catchUpTimer");
+        var delivery = CreatePendingEvent(40_000);
+        await grain.AddEventsAsync([delivery]);
+        var pending = GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents");
+        Assert.Equal(delivery.Id, Assert.Single(pending).Id);
+        for (var i = 0; i < 8 && !timer.IsDisposed; i++) await timer.TickAsync();
+
+        Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
+        Assert.Empty(pending);
+        Assert.Equal(store.Events.Select(e => e.Id).Append(delivery.Id), host.AppliedEventIds);
+    }
+
+    [Fact]
     public async Task External_parked_read_is_discarded_after_query_replaces_host()
     {
         var store = new ParkedRebuildStore([CreatePendingEvent(100)]);

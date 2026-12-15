@@ -2799,10 +2799,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     var batch = await ProcessBatchUnderGateAsync(applyLease);
                     if (applyLease != null && _catchUpReadException != null)
                     {
-                        // Retry this cursor on a timer. A failed read says nothing about the tail.
-                        if (!BoundedWaitPending && invocationProgress.IsActive && !ReloadBlocked &&
-                            IsCurrentCatchUpBatch(invocationProgress, invocationHost))
-                            StartCatchUpTimer();
+                        // A failed read says nothing about the tail.
                         break;
                     }
                     if (!IsCurrentCatchUpBatch(invocationProgress, invocationHost) ||
@@ -2829,11 +2826,16 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
             finally
             {
-                // The in-call loop removed its timer. During a bounded episode, release progress on every exit
-                // (including the batch limit and public RefreshAsync failures) so the next poll can resume.
-                // Keep the default blocking path's behavior unchanged.
-                if (IsCurrentCatchUpBatch(invocationProgress, invocationHost) && BoundedWaitPending && _catchUpTimer is null)
-                    _catchUpProgress.IsActive = false;
+                // Bounded waits resume on the next poll. Otherwise an active external run needs
+                // its timer back to finish catch-up and drain buffered deliveries.
+                if (IsCurrentCatchUpBatch(invocationProgress, invocationHost) && _catchUpTimer is null)
+                {
+                    if (BoundedWaitPending)
+                        invocationProgress.IsActive = false;
+                    else if (applyLease != null && invocationProgress.IsActive && !_isDeactivating &&
+                             !ReloadBlocked && !_restoreRetirementFailed && !HasLiveProjectionFault)
+                        StartCatchUpTimer();
+                }
 
                 // RefreshAsync's in-call loop can fault the actor without going through the background failure handlers,
                 // so capture and persist the fault on this production path while preserving the original exception.
