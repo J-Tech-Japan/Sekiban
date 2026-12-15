@@ -92,12 +92,18 @@ internal static class PackageArtifactValidator
     {
         var minimum = version.Trim();
         if (minimum.StartsWith('[') || minimum.StartsWith('('))
+        {
+            Assert(minimum.Length >= 2 && minimum[^1] is ']' or ')', $"Invalid dependency range '{version}'.");
             minimum = minimum[1..^1].Split(',', 2)[0].Trim();
+        }
 
         // An omitted version or an upper-only range has no minimum.
         if (minimum.Length == 0) return null;
         var end = minimum.IndexOfAny(['.', '-', '+']);
-        return int.Parse(end < 0 ? minimum : minimum[..end], System.Globalization.CultureInfo.InvariantCulture);
+        Assert(int.TryParse(end < 0 ? minimum : minimum[..end], System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var major),
+            $"Cannot parse minimum major version from '{version}'.");
+        return major;
     }
 
     private static void ValidateFrameworkGroups(string id, string expectedVersion, XElement net10, XElement net11)
@@ -125,13 +131,8 @@ internal static class PackageArtifactValidator
             }
             else
             {
-                // These existing pins have independent release lines above the platform major.
-                var independentPin = (dependencyId, version) is
-                    ("Azure.Storage.Queues", "12.28.2") or
-                    ("Azure.Storage.Blobs", "12.30.2") or
-                    ("Newtonsoft.Json", "13.0.4");
-                Assert(independentPin || MinimumMajor(version) is not >= 11,
-                    $"{id}: {dependencyId} in net10.0 must not require 11.x or higher, found {version}.");
+                Assert(MinimumMajor(version) != 11,
+                    $"{id}: {dependencyId} in net10.0 must not require 11.x, found {version}.");
             }
 
             var net11Dependency = net11Dependencies[dependencyId];
