@@ -108,7 +108,7 @@ public partial class MultiProjectionGrain
     }
 
     private IEnumerable<SerializableEvent> UnprocessedReceipts() =>
-        _eventBuffer.Concat(_pendingStreamEvents).Where(ev => !_processedEventIds.Contains(ev.Id));
+        _eventBuffer.Concat(_pendingExternalEvents).Where(ev => !_processedEventIds.Contains(ev.Id));
 
     private async Task ScheduleReloadAsync(IEnumerable<SerializableEvent>? failed = null, bool forceRebuild = false)
     {

@@ -225,6 +225,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private readonly CatchUpRunExecutionGate _catchUpExecutionGate = new();
     private IDisposable? _catchUpTimer;
     private readonly Queue<SerializableEvent> _pendingStreamEvents = new();
+    // Replay can outlive the processed-ID cache. Unlink matching receipts as each batch commits.
+    private readonly LinkedList<SerializableEvent> _pendingExternalEvents = new();
+    private readonly Dictionary<Guid, LinkedListNode<SerializableEvent>> _pendingExternalById = new();
+    private int PendingStreamCount => (_pendingStreamEvents?.Count ?? 0) + (_pendingExternalEvents?.Count ?? 0);
+
     private Dictionary<Guid, string>? _evictedDuringRead;
     private const int DefaultCatchUpBatchSize = 500;
     private const int MaxConsecutiveEmptyBatches = 5; // More batches before considering complete
@@ -1243,7 +1248,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _catchUpProgress.ConsecutiveEmptyBatches,
             _catchUpProgress.StartTime,
             _catchUpProgress.LastAttempt,
-            _pendingStreamEvents.Count);
+            PendingStreamCount);
         return Task.FromResult(status);
     }
 
@@ -1289,8 +1294,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             CatchUpTargetSortableUniqueId: NormalizeSortableUniqueId(_catchUpProgress.TargetPosition?.Value)
                 ?? NormalizeSortableUniqueId(catchUpStatus?.TargetSortableUniqueId)
                 ?? currentLastSortableUniqueId,
-            PendingStreamEventCount: _pendingStreamEvents.Count > 0
-                ? _pendingStreamEvents.Count
+            PendingStreamEventCount: PendingStreamCount > 0
+                ? PendingStreamCount
                 : catchUpStatus?.PendingStreamEventCount ?? 0);
     }
 
@@ -1303,7 +1308,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // Safe access - return defaults if not initialized
         var lastPersistTime = _stateStore.Committed.LastPersistTime;
         var lastSortableUniqueId = _stateStore.Committed.LastSortableUniqueId;
-        var pendingCount = _pendingStreamEvents?.Count ?? 0;
+        var pendingCount = PendingStreamCount;
         var isCatchUpActive = _catchUpProgress?.IsActive ?? false;
 
         return Task.FromResult(new MultiProjectionHealthStatus(
@@ -3747,6 +3752,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         _unsafeEventIds.Clear();
         _eventBuffer.Clear();
         _pendingStreamEvents.Clear();
+        _pendingExternalEvents.Clear();
+        _pendingExternalById.Clear();
         CompactRetainedCollections();
         _liveLastPosition = null;
         lock (_projectionStatusCursorGate)
@@ -4773,7 +4780,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _catchUpProgress.BatchesProcessed + 1,
             _catchUpProgress.CurrentPosition?.Value ?? "beginning",
             _catchUpProgress.TargetPosition?.Value ?? "unknown",
-            _pendingStreamEvents.Count,
+            PendingStreamCount,
             _catchUpConsecutiveFailureCount,
             failureElapsed.TotalSeconds);
 
@@ -5017,7 +5024,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 projectorName,
                 currentPosition?.Value ?? "beginning",
                 currentPosition?.Value ?? "beginning",
-                _pendingStreamEvents.Count,
+                PendingStreamCount,
                 _catchUpBatchSize,
                 _serviceId);
 
@@ -5095,7 +5102,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 0,
                 _catchUpProgress.CurrentPosition?.Value ?? "beginning",
                 _catchUpProgress.TargetPosition?.Value ?? "unknown",
-                _pendingStreamEvents.Count);
+                PendingStreamCount);
             return;
         }
 
@@ -5272,7 +5279,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var isHybridCatchUp = hybridCatchUpStore is not null;
         var batchSize = ResolveCatchUpBatchSize(hybridCatchUpStore);
         var startPosition = _catchUpProgress.CurrentPosition?.Value ?? "beginning";
-        var pendingStreamEventsBefore = _pendingStreamEvents.Count;
+        var pendingStreamEventsBefore = PendingStreamCount;
         var batchNumber = _catchUpProgress.BatchesProcessed + 1;
 
         if (isHybridCatchUp && !_hybridCatchUpCheckLogged)
@@ -5421,7 +5428,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     FilteredCount: 0,
                     AppliedCount: 0,
                     PendingStreamEventsBefore: pendingStreamEventsBefore,
-                    PendingStreamEventsAfter: _pendingStreamEvents.Count,
+                    PendingStreamEventsAfter: PendingStreamCount,
                     ReadElapsedMs: readStopwatch.ElapsedMilliseconds,
                     ApplyElapsedMs: 0,
                     PersistElapsedMs: 0,
@@ -5550,7 +5557,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var appliedCount = 0;
         long applyElapsedMs = 0;
         HybridReadBatchMetadata? hybridReadBatchMetadata = null;
-        var pendingStreamEventsBefore = _pendingStreamEvents.Count;
+        var pendingStreamEventsBefore = PendingStreamCount;
         var batchNumber = _catchUpProgress.BatchesProcessed + 1;
         var eventTypeNames = new List<string>(Math.Min(batchSize, StreamingCatchUpApplyChunkSize));
 
@@ -5675,7 +5682,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         FilteredCount: 0,
                         AppliedCount: 0,
                         PendingStreamEventsBefore: pendingStreamEventsBefore,
-                        PendingStreamEventsAfter: _pendingStreamEvents.Count,
+                        PendingStreamEventsAfter: PendingStreamCount,
                         ReadElapsedMs: readElapsedMs,
                         ApplyElapsedMs: applyElapsedMs,
                         PersistElapsedMs: 0,
@@ -5903,7 +5910,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 FilteredCount: filteredCount,
                 AppliedCount: appliedCount,
                 PendingStreamEventsBefore: pendingStreamEventsBefore,
-                PendingStreamEventsAfter: _pendingStreamEvents.Count,
+                PendingStreamEventsAfter: PendingStreamCount,
                 ReadElapsedMs: readElapsedMs,
                 ApplyElapsedMs: applyElapsedMs,
                 PersistElapsedMs: persistElapsedMs,
@@ -5997,7 +6004,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         var progress = _catchUpProgress;
         var projectorName = GetProjectorName();
-        var pendingStreamEventsBefore = _pendingStreamEvents.Count;
+        var pendingStreamEventsBefore = PendingStreamCount;
         long safePromotionElapsedMs = 0;
         long persistElapsedMs = 0;
 
@@ -6105,7 +6112,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 _catchUpProgress.CurrentPosition?.Value ?? "beginning",
                 _catchUpProgress.TargetPosition?.Value ?? "unknown",
                 pendingStreamEventsBefore,
-                _pendingStreamEvents.Count,
+                PendingStreamCount,
                 safePromotionElapsedMs,
                 persistElapsedMs,
                 (long)elapsed.TotalMilliseconds,
@@ -6160,17 +6167,25 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
     }
 
+    private SerializableEvent DequeuePendingReceipt()
+    {
+        if (_pendingExternalEvents.First is not { } first) return _pendingStreamEvents.Dequeue();
+        _pendingExternalEvents.RemoveFirst();
+        _pendingExternalById.Remove(first.Value.Id);
+        return first.Value;
+    }
+
     private async Task ProcessPendingStreamEvents()
     {
-        if (_pendingStreamEvents.Count == 0) return;
+        if (PendingStreamCount == 0) return;
 
         var projectorName = GetProjectorName();
         var events = new List<SerializableEvent>();
         var pendingEventIds = new HashSet<Guid>();
 
-        while (_pendingStreamEvents.Count > 0)
+        while (PendingStreamCount > 0)
         {
-            var ev = _pendingStreamEvents.Dequeue();
+            var ev = DequeuePendingReceipt();
             if (_processedEventIds.Contains(ev.Id) || !pendingEventIds.Add(ev.Id))
             {
                 continue;
@@ -6192,15 +6207,18 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var allEvents = events.OrderBy(e => e.SortableUniqueIdValue).ToList();
         if (allEvents.Count > 0 && _host != null)
         {
-            await ApplyHostEventsAsync(allEvents, finishedCatchUp: false);
-            _eventsProcessed += allEvents.Count;
-            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive;
+            var external = UsesExternalValues;
+            var accepted = await ApplyHostEventsAsync(allEvents, finishedCatchUp: false);
+            _eventsProcessed += external ? accepted : allEvents.Count;
+            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && (!external || accepted > 0);
             foreach (var ev in allEvents)
             {
                 TrackProcessedEventId(ev.Id);
             }
             _lastEventTime = DateTime.UtcNow;
-            _liveLastPosition = allEvents.Last().SortableUniqueIdValue;
+            var last = allEvents[^1].SortableUniqueIdValue;
+            if (!external || string.CompareOrdinal(last, _liveLastPosition) > 0)
+                _liveLastPosition = last;
             MarkProjectionStatusDirty(_liveLastPosition, _liveLastPosition);
         }
     }
@@ -6253,9 +6271,12 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             if (usesExternalValues)
             {
-                if (_processedEventIds.Contains(ev.Id)) continue;
+                if (_processedEventIds.Contains(ev.Id) || _pendingExternalById.ContainsKey(ev.Id)) continue;
+                _pendingExternalById.Add(ev.Id, _pendingExternalEvents.AddLast(ev));
+                buffered++;
+                continue;
             }
-            else if (currentPosition != null)
+            if (currentPosition != null)
             {
                 var eventPos = new SortableUniqueId(ev.SortableUniqueIdValue);
                 if (!eventPos.IsLaterThan(currentPosition))
@@ -6273,14 +6294,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 "[{ProjectorName}] Buffered {BufferedCount} stream events during catch-up (queue size: {QueueSize})",
                 GetProjectorName(),
                 buffered,
-                _pendingStreamEvents.Count);
+                PendingStreamCount);
         }
 
         if (_maxPendingStreamEvents > 0)
         {
-            while (_pendingStreamEvents.Count > _maxPendingStreamEvents)
+            while (PendingStreamCount > _maxPendingStreamEvents)
             {
-                var evicted = _pendingStreamEvents.Dequeue();
+                var evicted = DequeuePendingReceipt();
                 if (!usesExternalValues || ExternalRecoveryBlockedByFault || _processedEventIds.Contains(evicted.Id))
                     continue;
 
@@ -6318,6 +6339,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     private void TrackProcessedEventId(Guid eventId)
     {
+        if (_pendingExternalById.Count > 0 && _pendingExternalById.Remove(eventId, out var node))
+            _pendingExternalEvents.Remove(node);
+
         if (!_processedEventIds.Add(eventId))
         {
             return;
@@ -6356,6 +6380,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         _unsafeEventIds.TrimExcess();
         _pendingStreamEvents.TrimExcess();
+        _pendingExternalById.TrimExcess();
     }
 
     private void TryCompactAfterLargePersist(string projectorName, long persistedBytes)

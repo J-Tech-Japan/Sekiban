@@ -99,7 +99,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         release.SetResult();
         await Task.WhenAll(rebuild, add).WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(0, replacement.AppliedEventCount);
-        Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents"));
+        Assert.Single(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents"));
         await InvokePrivateTaskAsync(grain, "CompleteCatchUp").WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(1, replacement.AppliedEventCount);
         parked.SetResult(new MultiProjectionState(new TestProjectionPayload(), "production-catch-up", "v1", "", Guid.Empty, 1));
@@ -160,7 +160,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         if (path == "timer") await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
         if (path == "pending")
         {
-            GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents").Enqueue(events[0]);
+            await InvokePrivateTaskAsync(grain, "EnqueuePendingStreamEventsAsync", [new[] { events[0] }, null]);
             await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
             var progress = GetPrivateField<object>(grain, "_catchUpProgress");
             progress.GetType().GetProperty("CurrentPosition")!.SetValue(progress, new SortableUniqueId(events[^1].SortableUniqueIdValue));
@@ -255,6 +255,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("corrupt")]
     [InlineData("reset")]
     [InlineData("snapshot")]
+    [InlineData("cache-eviction")]
     [InlineData("early")]
     [InlineData("late-stream")]
     [InlineData("late-add")]
@@ -320,6 +321,34 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        if (scenario == "cache-eviction")
+        {
+            committed.Insert(0, events[0]);
+            SetPrivateField(grain, "_processedEventIdCacheSize", 1);
+            SetPrivateField(grain, "_catchUpBatchSize", 1);
+            await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
+            await grain.ProcessEventBatch([events[0]]);
+            var pending = GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents");
+            Assert.Equal(events[0].Id, Assert.Single(pending).Id);
+            await Tick();
+            Assert.Empty(pending);
+            await Tick();
+            await Tick();
+            Assert.DoesNotContain(events[0].Id, GetPrivateField<HashSet<Guid>>(grain, "_processedEventIds"));
+            // A fresh duplicate after eviction reaches the drain and is rejected by the native wrapper.
+            await InvokePrivateTaskAsync(grain, "EnqueuePendingStreamEventsAsync", [new[] { events[0] }, null]);
+            Assert.Equal(events[0].Id, Assert.Single(pending).Id);
+            SetPrivateField(grain, "_liveLastPosition", events[2].SortableUniqueIdValue);
+            for (var i = 0; i < 5; i++) await Tick();
+            Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
+            Assert.Empty(pending);
+            Assert.Equal(3L, GetPrivateField<long>(grain, "_eventsProcessed"));
+            Assert.Equal(events[2].SortableUniqueIdValue, GetPrivateField<string>(grain, "_liveLastPosition"));
+            Assert.True(await grain.PersistStateAsync());
+            Assert.Equal(3L, persistent.State.EventsProcessed);
+            Assert.Equal("VVV", await Query());
+            return;
+        }
         if (scenario == "final-empty-overflow")
         {
             committed.Clear();
@@ -341,7 +370,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             var status = await grain.GetCatchUpStatusAsync();
             Assert.True(status.IsActive);
             Assert.Equal(0, status.ConsecutiveEmptyBatches);
-            Assert.Equal(events[2].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+            Assert.Equal(events[2].Id, Assert.Single(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents")).Id);
             Assert.Equal(events[0].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
             await Tick();
             Assert.Equal(events[1].SortableUniqueIdValue, GetCatchUpCurrentPosition(grain));
@@ -366,7 +395,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 await InvokePrivateTaskAsync(grain, "FlushEventBufferAsync", [false, false]);
             }
 
-            var pending = GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents");
+            var pending = GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents");
             Assert.Equal(events[2].Id, Assert.Single(pending).Id);
             Assert.Equal("VV", await Query());
             Assert.Null(store.ReadSinceValues.First());
@@ -409,7 +438,10 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             SetPrivateField(grain, "_hotCatchUpPersistMaxFetchedEvents", 1);
             await InvokePrivateTaskAsync(grain, "CatchUpFromEventStoreAsync", [false]);
             if (scenario == "processed-pending")
+            {
                 await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [events[1..2]]);
+                Assert.Equal(events[1].Id, Assert.Single(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents")).Id);
+            }
             await Tick();
             Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
             if (scenario == "retry-with-older-receipt")
@@ -430,7 +462,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                     await InvokePrivateTaskAsync(grain, "EnqueuePendingStreamEventsAsync",
                         [new[] { events[2], missed, events[0] }, new SortableUniqueId(events[1].SortableUniqueIdValue)]);
                     Assert.Contains(missed.Id, GetPrivateField<Dictionary<Guid, string>>(grain, "_evictedDuringRead").Keys);
-                    Assert.Equal(events[0].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+                    Assert.Equal(events[0].Id, Assert.Single(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents")).Id);
                     observedRetry = true;
                 };
                 await Tick();
@@ -464,7 +496,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             }
             else
             {
-                Assert.Equal(events[1].Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+                Assert.Empty(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents"));
+                Assert.Empty(GetPrivateField<Dictionary<Guid, LinkedListNode<SerializableEvent>>>(grain, "_pendingExternalById"));
                 memory.SetUnavailable(true);
                 await Tick();
                 Assert.Equal(1, retries);
@@ -507,7 +540,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             var timer = GetPrivateField<ManuallyTickedCatchUpTimer>(grain, "_catchUpTimer");
             Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
             await grain.AddEventsAsync([events[2]]);
-            var pending = GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents");
+            var pending = GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents");
             Assert.Equal(events[2].Id, Assert.Single(pending).Id);
             store.AfterRead = null;
             for (var i = 0; i < 8 && !timer.IsDisposed; i++) await timer.TickAsync();
@@ -667,7 +700,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             await grain.AddEventsAsync([c]);
             await grain.PersistStateAsync();
             Assert.Equal(events[1].SortableUniqueIdValue, persistent.State.LastSortableUniqueId);
-            Assert.Equal(c.Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+            Assert.Equal(c.Id, Assert.Single(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents")).Id);
 
             // Restart from the durable checkpoint before the old read can apply anything.
             store.AfterRead = null;
@@ -760,7 +793,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 new EventMetadata("aggregate", "command", "test"), [], "Referenced");
             committed.Insert(1, late);
             await InvokePrivateTaskAsync(grain, "DeliverStreamAsync", [new[] { late }]);
-            Assert.Equal(late.Id, Assert.Single(GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents")).Id);
+            Assert.Equal(late.Id, Assert.Single(GetPrivateField<LinkedList<SerializableEvent>>(grain, "_pendingExternalEvents")).Id);
         }
         if (scenario == "poison")
         {
