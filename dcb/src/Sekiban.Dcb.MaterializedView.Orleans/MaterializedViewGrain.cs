@@ -1262,12 +1262,13 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private async Task<bool> HasSettledEpochChangedAsync(CancellationToken cancellationToken)
     {
-        var entries = await _registryStore.GetEntriesAsync(
+        var entries = await _registryStore.GetCommittedEntriesAsync(
                 _serviceId!,
                 _host!.ViewName,
                 _host.ViewVersion,
                 cancellationToken)
             .ConfigureAwait(false);
+        MvVersionRetiredException.ThrowIfRetired(entries);
         var active = await _registryStore.GetActiveAsync(
                 _serviceId!,
                 _host.ViewName,
@@ -1278,12 +1279,13 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private async Task CaptureSettledEpochAsync(CancellationToken cancellationToken)
     {
-        var entries = await _registryStore.GetEntriesAsync(
+        var entries = await _registryStore.GetCommittedEntriesAsync(
                 _serviceId!,
                 _host!.ViewName,
                 _host.ViewVersion,
                 cancellationToken)
             .ConfigureAwait(false);
+        MvVersionRetiredException.ThrowIfRetired(entries);
         var active = await _registryStore.GetActiveAsync(
                 _serviceId!,
                 _host.ViewName,

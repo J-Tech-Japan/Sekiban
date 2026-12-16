@@ -107,6 +107,17 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersi
             candidate.ViewName,
             async () =>
             {
+                try
+                {
+                    if (await MvQueryRead.IsRetiredAsync(_registry, capabilities, identity, cancellationToken).ConfigureAwait(false))
+                        throw new MvVersionRetiredException();
+                }
+                catch (System.Data.Common.DbException) when (capabilities.AllowsInfrastructureEnsure)
+                {
+                    // First preparation can precede registry creation. Initialization checks again under lock.
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
                 await _executor.InitializeAsync(candidate, exactServiceId, cancellationToken).ConfigureAwait(false);
                 await _executor.CaptureTargetCheckpointAsync(candidate, exactServiceId, cancellationToken).ConfigureAwait(false);
                 return true;
@@ -135,6 +146,9 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersi
             candidate.ViewName,
             async () =>
             {
+                if (await MvQueryRead.IsRetiredAsync(_registry, capabilities, identity, cancellationToken).ConfigureAwait(false))
+                    throw new MvVersionRetiredException();
+
                 var result = await _executor.TryActivateAsync(candidate, exactServiceId, cancellationToken)
                     .ConfigureAwait(false);
                 if (result.Succeeded)
@@ -426,10 +440,11 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersi
             return;
         }
 
-        var entries = await _registry.GetEntriesAsync(serviceId, viewName, viewVersion, cancellationToken)
+        var entries = await _registry.GetCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken)
             .ConfigureAwait(false);
         var active = await _registry.GetActiveAsync(serviceId, viewName, cancellationToken).ConfigureAwait(false);
-        if (entries.Count == 0 || active is null || active.ActiveVersion != viewVersion)
+        if (entries.Count == 0 || entries.Any(entry => entry.Status == MvStatus.Retired) ||
+            active is null || active.ActiveVersion != viewVersion)
         {
             return;
         }

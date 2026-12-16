@@ -708,8 +708,15 @@ public abstract partial class MvApplyRegistryGuardTests
                 WHERE service_id = @Service AND view_name = @ViewName AND view_version = 1
                 """, new { Service, host.ViewName });
         await Registry.SetActiveAsync(Service, host.ViewName, 2);
+        var coordinator = Retirement(executor, Registry);
         Assert.Equal(MvRetirementOutcome.Retired,
-            (await Retirement(executor, Registry).RetireAsync(host.ViewName, 1, 2)).Outcome);
+            (await coordinator.RetireAsync(host.ViewName, 1, 2)).Outcome);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => coordinator.PrepareGenerationAsync(host));
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => coordinator.SwitchAsync(host));
+        var reverse = await coordinator.ForceReverseAsync(host, 2, 1, "rollback");
+        Assert.False(reverse.Succeeded);
+        Assert.Equal(MvActivationFailureReason.UnsafeLifecycle, reverse.FailureReason);
+
         var before = malformed ? null : await EntriesAsync(host);
         var table = VerifiedBatchSafetySupport.CounterTableName();
         await connection.ExecuteAsync($"DROP TABLE {table}");

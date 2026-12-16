@@ -12,12 +12,12 @@ internal static class MvQueryRead
 
     internal static Task<IReadOnlyList<MvRegistryEntry>> GetCommittedEntriesAsync(
         this IMvRegistryStore store, string serviceId, string viewName, int version, CancellationToken ct,
-        ReadKind kind = ReadKind.Committed) =>
+        ReadKind kind = ReadKind.CheckRetirementFirst) =>
         RunAsync(() => store.GetEntriesAsync(serviceId, viewName, version, ct), kind);
 
     internal static Task<IReadOnlyList<MvRegistryEntry>> InspectCommittedEntriesAsync(
         this IMvReadOnlyMvInspector inspector, string serviceId, string viewName, int version, CancellationToken ct,
-        ReadKind kind = ReadKind.Committed) =>
+        ReadKind kind = ReadKind.CheckRetirementFirst) =>
         RunAsync(() => inspector.ReadRegistryEntriesAsync(serviceId, viewName, version, ct), kind);
 
     internal static async Task<bool> IsRetiredAsync(IMvRegistryStore store, MvModeCapabilities capabilities,
