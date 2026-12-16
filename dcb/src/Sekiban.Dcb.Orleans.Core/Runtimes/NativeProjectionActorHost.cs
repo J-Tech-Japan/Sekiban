@@ -17,6 +17,7 @@ internal interface IRebuildSignalingHost
 {
     bool UsesExternalValues => false;
     bool ExternalValueReloadRequired => false;
+    (long Head, long Earlier) IncludedEvents => default;
     bool RebuildRequired { get; }
 
     /// <summary>SEK-G20: the offending event id + position behind <see cref="RebuildRequired" /> (null if none).</summary>
@@ -196,10 +197,25 @@ public class NativeProjectionActorHost : IProjectionActorHost, IRebuildSignaling
     // SEK-G18 internal seam — not on the public IProjectionActorHost surface.
     bool IRebuildSignalingHost.UsesExternalValues => _actor.UsesExternalValues;
     bool IRebuildSignalingHost.ExternalValueReloadRequired => _actor.ExternalValueReloadRequired;
-    bool IRebuildSignalingHost.RebuildRequired => _actor.RebuildRequired;
-    string? IRebuildSignalingHost.RebuildOffendingEventId => _actor.RebuildOffendingEventId;
-    string? IRebuildSignalingHost.RebuildOffendingPosition => _actor.RebuildOffendingPosition;
-    string? IRebuildSignalingHost.RebuildReason => _actor.RebuildReason;
+    (long Head, long Earlier) IRebuildSignalingHost.IncludedEvents => _actor.IncludedEvents;
+
+    private (long Head, long Earlier) _loggedIncludedEvents;
+
+    internal (long Head, long Earlier) TakeIncludedEventCounts()
+    {
+        var current = ((IRebuildSignalingHost)this).IncludedEvents;
+        var previous = _loggedIncludedEvents;
+        _loggedIncludedEvents = current;
+        return (current.Head - previous.Head, current.Earlier - previous.Earlier);
+    }
+
+    private SerializableEvent? _testRebuild;
+    internal void SignalRebuildForTest(SerializableEvent offending) => _testRebuild = offending;
+
+    bool IRebuildSignalingHost.RebuildRequired => _testRebuild != null || _actor.RebuildRequired;
+    string? IRebuildSignalingHost.RebuildOffendingEventId => _testRebuild?.Id.ToString() ?? _actor.RebuildOffendingEventId;
+    string? IRebuildSignalingHost.RebuildOffendingPosition => _testRebuild?.SortableUniqueIdValue ?? _actor.RebuildOffendingPosition;
+    string? IRebuildSignalingHost.RebuildReason => _testRebuild != null ? "explicit test rebuild" : _actor.RebuildReason;
     string? IRebuildSignalingHost.RebuildSafeHeadPosition => _actor.RebuildSafeHeadPosition;
     string? IRebuildSignalingHost.RebuildSafeHeadEventId => _actor.RebuildSafeHeadEventId;
     DateTime? IRebuildSignalingHost.RebuildSignaledAtUtc => _actor.RebuildSignaledAtUtc;

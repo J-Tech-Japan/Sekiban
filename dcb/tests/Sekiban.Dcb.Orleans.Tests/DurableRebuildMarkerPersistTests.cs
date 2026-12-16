@@ -591,7 +591,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         await WaitForIdleAsync(grain);
         var earlier = ToSerializable(CreateEvent(new Counted("earlier"), t0.AddSeconds(-31)));
         await Env.EventStore.WriteSerializableEventsAsync(new[] { earlier }).AsResultBoxAsync();
-        await grain.AddEventsAsync(new[] { earlier });
+        await RebuildTestTrigger.DeliverAsync(grain, earlier);
     }
 
     private static Task WaitForIdleAsync(IMultiProjectionGrain grain) =>

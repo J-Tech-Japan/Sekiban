@@ -114,6 +114,21 @@ internal sealed record CatchUpProductionObservation(
 /// </summary>
 internal static class CatchUpProductionTestHooks
 {
+    // Single-use receipt trigger for in-process cluster tests of durable rebuild machinery.
+    private static readonly ConcurrentDictionary<Guid, byte> RebuildReceipts = new();
+
+    internal static void RequestRebuildOnReceipt(Guid id) => RebuildReceipts.TryAdd(id, 0);
+
+    internal static void CheckRebuildReceipt(Runtime.Native.NativeProjectionActorHost host,
+        IReadOnlyList<Events.SerializableEvent> events)
+    {
+        if (RebuildReceipts.IsEmpty) return;
+        foreach (var ev in events)
+        {
+            if (RebuildReceipts.TryRemove(ev.Id, out _)) host.SignalRebuildForTest(ev);
+        }
+    }
+
     private static readonly ConcurrentDictionary<string, Func<CatchUpProductionHookPoint, CatchUpProductionObservation, Task>>
         Observers = new(StringComparer.Ordinal);
 

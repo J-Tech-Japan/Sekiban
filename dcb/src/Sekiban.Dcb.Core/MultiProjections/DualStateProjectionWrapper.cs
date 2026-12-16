@@ -10,6 +10,11 @@ namespace Sekiban.Dcb.MultiProjections;
 /// <summary>
 ///     Wrapper class that adapts traditional IMultiProjectionPayload implementations
 ///     to work with the ISafeAndUnsafeStateAccessor interface by managing safe and unsafe states internally.
+///     After restore or live compaction, events through the safe head are already included. A restored
+///     <see cref="Guid.Empty"/> head matches by sortable id alone, relying on sortable ids being unique in practice.
+///     Strictly earlier events now count as warning-level skips in place of the SEK-G18 rebuild signal.
+///     A late commit outside the safe window requires an explicit operator rebuild. Only the Orleans grain
+///     logs the counters. Other runtimes using GeneralMultiProjectionActor directly only count these skips.
 /// </summary>
 public class DualStateProjectionWrapper<T>
     : ISafeAndUnsafeStateAccessor<T>, IMultiProjectionPayload, IDualStateAccessor, IDualStateRebuildSignals, IExternalValueEventProcessor
@@ -41,7 +46,7 @@ public class DualStateProjectionWrapper<T>
 
     private void ReleaseIncrementalValues()
     {
-        if (!_useIncrementalSafePromotion || _rebuildRequired || _eventValues is null) return;
+        if (!_useIncrementalSafePromotion || _eventValues is null) return;
         foreach (var id in _eventValues.Keys.Where(id => !_bufferedEvents.ContainsKey(id)).ToArray())
             _eventValues.Remove(id);
     }
@@ -70,31 +75,20 @@ public class DualStateProjectionWrapper<T>
     private SortableUniqueId? _lastSafeWindowThreshold;
     private DcbDomainTypes? _lastDomainTypes;
 
-    // SEK-G18 integrity-guard signal: an out-of-global-order safe promotion / arrival was observed that the incremental
-    // path cannot reorder. The grain/host must respond with a full ordered rebuild from the authoritative event store.
-    private bool _rebuildRequired;
+    private bool _restoredHeadWithoutEventId;
+    private long _headRedeliveries;
+    private long _earlierRedeliveries;
 
-    // SEK-G20: the identity of the offending event that forced the rebuild signal (out-of-global-order safe promotion on
-    // a compacted baseline). Retained so the durable rebuild marker / a non-capable-store G14 fault carries FULL context
-    // (projector + event id + position), not just a boolean.
-    private string? _rebuildOffendingEventId;
-    private string? _rebuildOffendingPosition;
-
-    private string? _rebuildReason;
-    private string? _rebuildSafeHeadPosition;
-    private string? _rebuildSafeHeadEventId;
-    private DateTime? _rebuildSignaledAtUtc;
-
-    private void SignalRebuild(Event offending, string reason)
+    private bool SkipIncluded(Event ev)
     {
-        if (_rebuildRequired) return;
-        _rebuildReason = reason;
-        _rebuildSafeHeadPosition = _safeLastSortableUniqueId;
-        _rebuildSafeHeadEventId = _safeLastEventId.ToString();
-        _rebuildSignaledAtUtc = DateTime.UtcNow;
-        _rebuildRequired = true;
-        _rebuildOffendingEventId = offending.Id.ToString();
-        _rebuildOffendingPosition = offending.SortableUniqueIdValue;
+        if (string.IsNullOrEmpty(_safeLastSortableUniqueId)) return false;
+        var comparison = _restoredHeadWithoutEventId
+            ? string.CompareOrdinal(ev.SortableUniqueIdValue, _safeLastSortableUniqueId)
+            : SafeEventOrderKey.From(ev).CompareTo(new SafeEventOrderKey(_safeLastSortableUniqueId, _safeLastEventId));
+        if (comparison > 0) return false;
+        if (comparison == 0) _headRedeliveries++;
+        else _earlierRedeliveries++;
+        return true;
     }
 
     // Safe state - events older than SafeWindow
@@ -257,6 +251,7 @@ public class DualStateProjectionWrapper<T>
         _unsafeProjector = unsafeProjector;
         _verifySafeStateIsolation = verifySafeStateIsolation;
         _useIncrementalSafePromotion = true;
+        _restoredHeadWithoutEventId = initialLastEventId == Guid.Empty;
         if (_isolatesProjectionInput && domainTypes is not null)
         {
             _lastDomainTypes = domainTypes;
@@ -296,16 +291,16 @@ public class DualStateProjectionWrapper<T>
         Sekiban.Dcb.Runtime.ProjectionEventApplicationScope.ObserveNativeWrapper();
 
         // Check if this event has already been processed (duplicate prevention)
-        var eventTime = new SortableUniqueId(evt.SortableUniqueIdValue);
-        var isInSafeWindow = !eventTime.IsEarlierThanOrEqual(safeWindowThreshold);
-
-        if (_processedEventIds.Contains(evt.Id))
+        if (!_processedEventIds.Add(evt.Id))
         {
             // Event already processed, skip it
             return this;
         }
 
-        _processedEventIds.Add(evt.Id);
+        if (_useIncrementalSafePromotion && SkipIncluded(evt)) return this;
+
+        var eventTime = new SortableUniqueId(evt.SortableUniqueIdValue);
+        var isInSafeWindow = !eventTime.IsEarlierThanOrEqual(safeWindowThreshold);
 
         if (isInSafeWindow)
         {
@@ -341,28 +336,16 @@ public class DualStateProjectionWrapper<T>
             // Older buffered events are necessarily safe too. Use the normal promotion path so the
             // safe version and served baseline advance together before folding this arrival.
             ProcessBufferedEvents(safeWindowThreshold, domainTypes, SafeEventOrderKey.From(evt));
-            if (_rebuildRequired) return this;
         }
         _allSafeEvents[SafeEventOrderKey.From(evt)] = evt;
 
         if (_useIncrementalSafePromotion)
         {
-            if (IsStrictlyAfterSafeHead(evt))
-            {
-                ProjectSafeInOrder(evt, domainTypes);
-                _safeVersion++;
-                ReconcileServedState(safeWindowThreshold, domainTypes);
-                _servedStateDirty = false;
-            }
-            else
-            {
-                // Compacted/incremental baseline: the full history is gone, so the wrapper cannot reorder locally. Signal
-                // a full ordered rebuild from the authoritative event store (SEK-G18 integrity guard) rather than fold
-                // out of order or rebuild a compacted baseline from the initial payload.
-                SignalRebuild(evt, "safe arrival behind safe head");
-                _servedStateDirty = true;
-            }
-            if (!_rebuildRequired) Sekiban.Dcb.Runtime.ProjectionEventApplicationScope.RecordAppliedEvent();
+            ProjectSafeInOrder(evt, domainTypes);
+            _safeVersion++;
+            ReconcileServedState(safeWindowThreshold, domainTypes);
+            _servedStateDirty = false;
+            Sekiban.Dcb.Runtime.ProjectionEventApplicationScope.RecordAppliedEvent();
             return this;
         }
 
@@ -414,14 +397,14 @@ public class DualStateProjectionWrapper<T>
 
     // SEK-G18 internal seam (not on the public IDualStateAccessor surface).
     bool IDualStateRebuildSignals.IsServedIdenticalToSafe =>
-        !_rebuildRequired && !_safeHistoryDirty && !_servedStateDirty && _bufferedEvents.Count == 0;
-    bool IDualStateRebuildSignals.RebuildRequired => _rebuildRequired;
-    string? IDualStateRebuildSignals.RebuildOffendingEventId => _rebuildOffendingEventId;
-    string? IDualStateRebuildSignals.RebuildOffendingPosition => _rebuildOffendingPosition;
-    string? IDualStateRebuildSignals.RebuildReason => _rebuildReason;
-    string? IDualStateRebuildSignals.RebuildSafeHeadPosition => _rebuildSafeHeadPosition;
-    string? IDualStateRebuildSignals.RebuildSafeHeadEventId => _rebuildSafeHeadEventId;
-    DateTime? IDualStateRebuildSignals.RebuildSignaledAtUtc => _rebuildSignaledAtUtc;
+        !RebuildRequiredForTest && !_safeHistoryDirty && !_servedStateDirty && _bufferedEvents.Count == 0;
+    // Independent trigger for actor/builder fail-closed tests. Redelivery never requests a rebuild.
+    internal bool RebuildRequiredForTest { get; set; }
+    bool IDualStateRebuildSignals.RebuildRequired => RebuildRequiredForTest;
+    string? IDualStateRebuildSignals.RebuildOffendingEventId => null;
+    string? IDualStateRebuildSignals.RebuildOffendingPosition => null;
+    (long Head, long Earlier) IDualStateRebuildSignals.IncludedEvents => (_headRedeliveries, _earlierRedeliveries);
+
     IDualStateAccessor IDualStateAccessor.ProcessEventAs(
         Event evt, SortableUniqueId safeWindowThreshold, DcbDomainTypes domainTypes)
     {
@@ -442,11 +425,6 @@ public class DualStateProjectionWrapper<T>
         // Compaction is a consumption boundary too. A dirty fresh history must be repaired and its payload/metadata
         // published before the history is cleared and the wrapper switches to the compacted incremental mode.
         ConsumeUsingRememberedContext();
-        if (_rebuildRequired)
-        {
-            return;
-        }
-
         _allSafeEvents.Clear();
         RebuildProcessedEventIdsFromBufferedEvents();
         _useIncrementalSafePromotion = true;
@@ -484,55 +462,53 @@ public class DualStateProjectionWrapper<T>
         // the sorted collection makes arrival insertion O(log N) rather than re-sorting and re-folding N events per arrival.
         if (eventsToProcess.Count > 0)
         {
-            foreach (var ev in eventsToProcess)
-            {
-                _allSafeEvents[SafeEventOrderKey.From(ev)] = ev;
-            }
-
             if (_useIncrementalSafePromotion)
             {
+                var previousVersion = _safeVersion;
                 ApplyEventsIncrementally(eventsToProcess, domainTypes);
-
-                // Do not advance the safe version if the incremental guard tripped — a full rebuild will re-establish it.
-                if (!_rebuildRequired)
-                {
-                    _safeVersion += eventsToProcess.Count;
-                }
-
-                _servedStateDirty = true;
-            }
-            else if (_safeHistoryDirty)
-            {
-                // A later promotion must not fold onto a stale safe payload after a prior out-of-order arrival. It remains
-                // in the sorted history for the one deferred repair at the consumption boundary below.
-                _servedStateDirty = true;
+                _servedStateDirty |= _safeVersion != previousVersion;
             }
             else
             {
-                var orderedPromotions = eventsToProcess
-                    .OrderBy(SafeEventOrderKey.From)
-                    .ToList();
-
-                if (!IsStrictlyAfterSafeHead(orderedPromotions[0]))
-                {
-                    MarkSafeHistoryDirty(orderedPromotions[0]);
-                }
-                else
-                {
-                    foreach (var ev in orderedPromotions)
-                    {
-                        ProjectSafeInOrder(ev, domainTypes);
-                        _safeVersion++;
-                    }
-
-                    _servedStateDirty = true;
-                }
+                foreach (var ev in eventsToProcess)
+                    _allSafeEvents[SafeEventOrderKey.From(ev)] = ev;
+                PromoteFreshEvents(eventsToProcess, domainTypes);
             }
         }
 
-        // This is deliberately unconditional, including a zero-event promotion: a dirty safe history may have been
-        // created by ProcessEvent before the caller reached this consumption boundary.
+        // A dirty fresh history needs repair even on a zero-event promotion.
         ConsumeServedState(safeWindowThreshold, domainTypes);
+    }
+
+    private void PromoteFreshEvents(List<Event> eventsToProcess, DcbDomainTypes domainTypes)
+    {
+        if (_safeHistoryDirty)
+        {
+            // A later promotion must not fold onto a stale safe payload after a prior out-of-order arrival. It remains
+            // in the sorted history for the one deferred repair at the consumption boundary below.
+            _servedStateDirty = true;
+        }
+        else
+        {
+            var orderedPromotions = eventsToProcess
+                .OrderBy(SafeEventOrderKey.From)
+                .ToList();
+
+            if (!IsStrictlyAfterSafeHead(orderedPromotions[0]))
+            {
+                MarkSafeHistoryDirty(orderedPromotions[0]);
+            }
+            else
+            {
+                foreach (var ev in orderedPromotions)
+                {
+                    ProjectSafeInOrder(ev, domainTypes);
+                    _safeVersion++;
+                }
+
+                _servedStateDirty = true;
+            }
+        }
     }
 
     private void RememberConsumptionContext(SortableUniqueId safeWindowThreshold, DcbDomainTypes domainTypes)
@@ -566,11 +542,6 @@ public class DualStateProjectionWrapper<T>
     /// </summary>
     private void ConsumeServedState(SortableUniqueId safeWindowThreshold, DcbDomainTypes domainTypes)
     {
-        if (_rebuildRequired)
-        {
-            return;
-        }
-
         if (!_safeHistoryDirty)
         {
             if (_servedStateDirty)
@@ -679,6 +650,7 @@ public class DualStateProjectionWrapper<T>
             ZeroThreshold);
 
         _safeProjector = (T)safeProjected;
+        _restoredHeadWithoutEventId = false;
         _safeLastEventId = evt.Id;
         _safeLastSortableUniqueId = evt.SortableUniqueIdValue;
         CaptureSafeStateFingerprint(domainTypes);
@@ -766,16 +738,10 @@ public class DualStateProjectionWrapper<T>
     ///     <see cref="IMutatesProjectionInput" /> are isolated through the snapshot serialization path, including an
     ///     empty-buffer reconcile, so the safe and served backing fields never share a marker payload instance.
     ///     Verification mode detects undeclared mutation by comparing serialized bytes; non-deterministic serialization can
-    ///     therefore report a false positive. When a rebuild is pending, reconciliation is skipped (queries are gated on
-    ///     rebuild by the grain/host).
+    ///     therefore report a false positive.
     /// </summary>
     private void ReconcileServedState(SortableUniqueId safeWindowThreshold, DcbDomainTypes domainTypes)
     {
-        if (_rebuildRequired)
-        {
-            return;
-        }
-
         VerifySafeStateUnchanged(domainTypes, "before reconcile");
 
         if (_bufferedEvents.Count == 0 && _isolatesProjectionInput)
@@ -944,18 +910,14 @@ public class DualStateProjectionWrapper<T>
 
         foreach (var ev in events)
         {
-            // SEK-G18 integrity guard: an incrementally-promoted event MUST sort strictly after the held safe head.
-            // If it does not, the incremental (fold-onto-baseline) path cannot reorder it into the safe payload, so signal
-            // a full ordered rebuild rather than folding it out of global order.
-            if (!IsStrictlyAfterSafeHead(ev))
-            {
-                SignalRebuild(ev, "promotion behind safe head");
-                return;
-            }
+            _processedEventIds.Add(ev.Id);
+            if (SkipIncluded(ev)) continue;
 
             try
             {
                 ProjectSafeInOrder(ev, domainTypes);
+                _allSafeEvents[SafeEventOrderKey.From(ev)] = ev;
+                _safeVersion++;
             }
             catch (Exception exception)
             {

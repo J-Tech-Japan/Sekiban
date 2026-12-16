@@ -66,7 +66,7 @@ public class CheckpointCasNoBypassTests : IAsyncLifetime
         // baseline sets RebuildRequired, which drives invalidate (bump+tombstone) + rebuilt commit.
         var earlier = ToSerializable(CreateEvent(new Counted("earlier"), DateTime.UtcNow.AddSeconds(-31)));
         await Shared.EventStore.WriteSerializableEventsAsync(new[] { earlier }).AsResultBoxAsync();
-        await grain.AddEventsAsync(new[] { earlier });
+        await RebuildTestTrigger.DeliverAsync(grain, earlier);
 
         // Drive the rebuild to completion via queries (fail-closed until rebuilt), then persist the rebuilt checkpoint.
         for (var i = 0; i < 40; i++)

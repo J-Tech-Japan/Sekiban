@@ -1375,6 +1375,12 @@ public class GeneralMultiProjectionActor
     internal string? RebuildOffendingPosition =>
         _singleStateAccessor is IDualStateRebuildSignals signals ? signals.RebuildOffendingPosition : null;
 
+    internal (long Head, long Earlier) IncludedEvents => _usesExternalValues
+        ? WithState(() => IncludedEventsCore)
+        : IncludedEventsCore;
+    private (long Head, long Earlier) IncludedEventsCore =>
+        (_singleStateAccessor as IDualStateRebuildSignals)?.IncludedEvents ?? default;
+
     internal string? RebuildReason =>
         _singleStateAccessor is IDualStateRebuildSignals signals ? signals.RebuildReason : null;
     internal string? RebuildSafeHeadPosition =>

@@ -133,10 +133,8 @@ public class SafeWindowConvergenceTests
     }
 
     [Fact]
-    public void IncrementalPath_OutOfOrderSafeArrival_SignalsRebuildRequired()
+    public void IncrementalPath_EarlierSafeArrival_IsIncluded()
     {
-        // A restored (incremental / compacted-baseline) wrapper cannot reorder locally, so an out-of-global-order
-        // already-safe arrival must set RebuildRequired for the grain/host to replay from the authoritative store.
         var restored = FirstWinsProjector.GenerateInitialPayload();
         var accessor = (IDualStateAccessor)DualStateProjectionWrapperFactory.CreateFromRestoredSnapshot(
             restored,
@@ -154,7 +152,8 @@ public class SafeWindowConvergenceTests
 
         // Then a globally-EARLIER already-safe event arrives out of order — incremental path cannot reorder it.
         accessor.ProcessEventAs(CreateEvent(new CreatedWithId("t", "A"), DateTime.UtcNow.AddSeconds(-9)), threshold, _domainTypes);
-        Assert.True(ReadRebuildRequired(accessor));
+        Assert.False(ReadRebuildRequired(accessor));
+        Assert.Equal(1, accessor.SafeVersion);
     }
 
     // The rebuild signal is an INTERNAL seam (IDualStateRebuildSignals) — no public API. Read it via reflection for the

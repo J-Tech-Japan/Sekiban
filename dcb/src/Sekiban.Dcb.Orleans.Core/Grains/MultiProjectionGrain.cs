@@ -1417,14 +1417,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         if (newEvents.Count > 0)
         {
-            await ApplyHostEventsAsync(newEvents, finishedCatchUp);
-            _eventsProcessed += newEvents.Count;
+            var applied = await ApplyHostEventsAsync(newEvents, finishedCatchUp);
+            _eventsProcessed += applied;
 
             var lastApplied = newEvents
                 .OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal)
                 .Last()
                 .SortableUniqueIdValue;
-            MarkProjectionStatusDirty(lastApplied, lastApplied);
+            MarkProjectionStatusDirty(lastApplied, applied > 0 ? lastApplied : null);
 
             // Mark events as processed
             foreach (var ev in newEvents)
@@ -2325,6 +2325,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             try
             {
                 _host.ForcePromoteAllBufferedEvents();
+                LogIncludedEvents(_host);
             }
             catch { }
         }
@@ -5181,20 +5182,39 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private ExternalValueUnavailableException Unavailable() => _unavailable ??
         new(new ExternalValueRef(GetProjectorName(), "state"), new InvalidOperationException("Reload required"));
 
+    private void LogIncludedEvents(IProjectionActorHost host)
+    {
+        if (host is not NativeProjectionActorHost native) return;
+        var (head, earlier) = native.TakeIncludedEventCounts();
+        if (head > 0)
+            _logger.LogDebug("[{ProjectorName}] Skipped {Count} redeliveries at the safe head", GetProjectorName(), head);
+        if (earlier > 0)
+            _logger.LogWarning("[{ProjectorName}] Skipped {Count} events before the safe head. Late commits outside the safe window require an explicit rebuild.",
+                GetProjectorName(), earlier);
+    }
+
     private async Task<int> ApplyToHostAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp)
     {
         var host = _host;
-        if (host is NativeProjectionActorHost)
+        if (host is NativeProjectionActorHost native)
         {
             using var receipts = ProjectionEventApplicationScope.Begin(() =>
             {
                 if (ReferenceEquals(host, _host)) _hostIsPristine = false;
             });
-            await host.AddSerializableEventsAsync(events, finishedCatchUp);
-            // Successful non-empty applications also cover native projectors that supply their own accessor.
-            // Wrapper receipts additionally clear pristine as each event succeeds, before a later event can fail.
-            if (ReferenceEquals(host, _host) && events.Count > 0) _hostIsPristine = false;
-            // Custom accessors outside the native wrapper retain their existing submitted-count semantics.
+            try
+            {
+                await host.AddSerializableEventsAsync(events, finishedCatchUp);
+                CatchUpProductionTestHooks.CheckRebuildReceipt(native, events);
+            }
+            finally
+            {
+                LogIncludedEvents(native);
+            }
+            // Native wrapper receipts clear pristine on each successful apply. Custom accessors
+            // have no receipts and retain submitted-count semantics for successful batches.
+            if (!receipts.ObservedNativeWrapper && ReferenceEquals(host, _host) && events.Count > 0)
+                _hostIsPristine = false;
             return receipts.ObservedNativeWrapper ? receipts.AppliedCount : events.Count;
         }
 
@@ -6023,7 +6043,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (!ReferenceEquals(progress, _catchUpProgress)) return;
             if (_host is IRebuildSignalingHost { RebuildRequired: true })
             {
-                // Applying a pending receipt behind the safe head only signals; start the rebuild in this turn so a
+                // A pending receipt signaled a rebuild. Start the rebuild in this turn so a
                 // query waiting on this catch-up cannot settle on the incomplete host.
                 await TriggerDurableFullRebuildAsync("catch-up completion");
                 return;
@@ -6131,6 +6151,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
                 // Get the current safe state to trigger promotion
                 var (state, safeStateFailure) = await TaskFailureCapture.CaptureAsync(_host.GetStateAsync(canGetUnsafeState: false));
+                LogIncludedEvents(_host);
                 await RebuildProjectionIfSignaledAsync(observingPath);
                 if (safeStateFailure is null && state is not null)
                 {
@@ -6195,8 +6216,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             var external = UsesExternalValues;
             var accepted = await ApplyHostEventsAsync(allEvents, finishedCatchUp: false);
-            _eventsProcessed += external ? accepted : allEvents.Count;
-            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && (!external || accepted > 0);
+            _eventsProcessed += accepted;
+            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && accepted > 0;
             foreach (var ev in allEvents)
             {
                 TrackProcessedEventId(ev.Id);
@@ -6426,8 +6447,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (newEvents.Count > 0)
             {
                 // Delegate to host - host handles safe/unsafe internally
-                await ApplyHostEventsAsync(newEvents, true);
-                _eventsProcessed += newEvents.Count;
+                var applied = await ApplyHostEventsAsync(newEvents, true);
+                _eventsProcessed += applied;
 
                 // Mark all events as processed
                 foreach (var ev in newEvents)
@@ -6559,9 +6580,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 "[{ProjectorName}] Processing {EventCount} buffered events",
                 projectorName,
                 events.Count);
-            await ApplyHostEventsAsync(events, finishedCatchUp);
-            _eventsProcessed += events.Count;
-            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive;
+            var applied = await ApplyHostEventsAsync(events, finishedCatchUp);
+            _eventsProcessed += applied;
+            _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && applied > 0;
             _lastEventTime = DateTime.UtcNow;
 
             foreach (var ev in events)

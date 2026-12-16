@@ -850,7 +850,12 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             store.AfterRead = async () =>
             {
                 committed.Insert(1, middle);
-                if (scenario == "restored-persist") await grain.ProcessEventBatch([middle]);
+                if (scenario == "restored-persist")
+                {
+                    // Preserve this persist/replay interleaving independently of the redelivery policy.
+                    CatchUpProductionTestHooks.RequestRebuildOnReceipt(middle.Id);
+                    await grain.ProcessEventBatch([middle]);
+                }
                 else await grain.ProcessEventBatch([middle, events[2]]);
             };
             await Tick();

@@ -55,9 +55,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         try
         {
             await store.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            // Signal a genuinely late event on the held host while the read is parked. The interleaving
+            // Signal an explicit rebuild on the held host while the read is parked. The interleaving
             // persist must observe that signal and recreate the host before it captures any snapshot.
-            await host.AddSerializableEventsAsync([events[0]]);
+            Assert.IsType<NativeProjectionActorHost>(host).SignalRebuildForTest(events[0]);
             Assert.True(Assert.IsAssignableFrom<IRebuildSignalingHost>(host).RebuildRequired);
             await grain.PersistStateAsync().AsResultBoxAsync();
             var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
@@ -121,7 +121,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         try
         {
             await store.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await host.AddSerializableEventsAsync([events[0]]);
+            Assert.IsType<NativeProjectionActorHost>(host).SignalRebuildForTest(events[0]);
             Assert.True(Assert.IsAssignableFrom<IRebuildSignalingHost>(host).RebuildRequired);
             await grain.PersistStateAsync().AsResultBoxAsync();
             var replacement = GetPrivateField<IProjectionActorHost>(grain, "_host");
@@ -223,7 +223,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [Theory]
     [InlineData(0)]
     [InlineData(100)]
-    public async Task First_query_completion_pending_late_receipt_starts_rebuild_before_query_can_settle(int waitMs)
+    public async Task First_query_completion_pending_explicit_rebuild_starts_rebuild_before_query_can_settle(int waitMs)
     {
         using var services = CreateNativeRebuildServices();
         var factory = services.GetRequiredService<IProjectionActorHostFactory>();
@@ -231,7 +231,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var name = ForceFullResumeClusterTests.CountProjector.MultiProjectorName;
         var host = factory.Create(name, options);
         var events = CreateNativeRebuildEvents();
-        // A compacted safe head makes this a genuinely late arrival, rather than a reorderable fresh history.
+        // Keep the compacted baseline. The queued receipt explicitly signals a rebuild.
         await host.AddSerializableEventsAsync([events[1]]);
         host.ForcePromoteAllBufferedEvents();
         host.CompactSafeHistory();
@@ -265,6 +265,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 {
                     // The read starts at the existing head and returns no events. Only the pending-receipt
                     // drain in CompleteCatchUp can see this earlier, previously unapplied stream event.
+                    CatchUpProductionTestHooks.RequestRebuildOnReceipt(events[0].Id);
                     GetPrivateField<Queue<SerializableEvent>>(grain, "_pendingStreamEvents").Enqueue(events[0]);
                 }
                 else if (invocations == 2)
@@ -334,6 +335,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         SetPrivateField(grain, "_grainKey", name);
         AttachDeactivationRuntime(grain);
         store.PersistentState.FailNextFaultWrite = true;
+        CatchUpProductionTestHooks.RequestRebuildOnReceipt(events[0].Id);
         await grain.ProcessEventBatch([events[0]]);
         Assert.True(Assert.IsAssignableFrom<IRebuildSignalingHost>(host).RebuildRequired);
         Assert.Equal(1, store.PersistentState.FailedFaultWrites);
@@ -368,6 +370,45 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False(answer.IsSuccess);
         Assert.Contains("SEK-G20", answer.GetException().Message);
         Assert.Empty((await checkpoints.ListAllAsync()));
+    }
+
+    [Fact]
+    public async Task Restored_safe_redeliveries_do_not_apply_dirty_the_host_or_write_a_marker()
+    {
+        using var services = CreateNativeRebuildServices();
+        var factory = services.GetRequiredService<IProjectionActorHostFactory>();
+        var name = ForceFullResumeClusterTests.CountProjector.MultiProjectorName;
+        var options = new GeneralMultiProjectionActorOptions { SafeWindowMs = 0, PersistIntervalSeconds = 0 };
+        var source = factory.Create(name, options);
+        var events = CreateNativeRebuildEvents();
+        await source.AddSerializableEventsAsync(events);
+        source.ForcePromoteAllBufferedEvents();
+        using var snapshot = new MemoryStream();
+        Assert.True(await source.WriteSnapshotForPersistenceToStreamAsync(snapshot, false, 1000000, default));
+        snapshot.Position = 0;
+        var restored = factory.Create(name, options);
+        Assert.True(await restored.RestoreSnapshotFromStreamAsync(snapshot, default));
+        var store = new CursorAwareProductionCatchUpEventStore(events);
+        var log = new CatchUpCompletionLogger();
+        var grain = CreateGrain(store, restored, processedEvents: [], actorOptions: options, hostFactory: factory, logger: log);
+        SetPrivateField(grain, "_projectorName", name);
+        SetPrivateField(grain, "_grainKey", name);
+        SetPrivateField(grain, "_eventsProcessed", 2L);
+        SetPrivateField(grain, "_subscriptionResolver", new InProcessSubscriptionResolver());
+        SetActiveCatchUp(grain, new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint));
+        SetPrivateField(grain, "_catchUpTimer", new NoOpDisposable());
+        var before = await grain.GetStateAsync(false);
+        await grain.AddEventsAsync(events);
+        var after = await grain.GetStateAsync(false);
+        Assert.Equal(2, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(after.Payload).Count);
+        Assert.Equal(before.Payload, after.Payload);
+        Assert.Equal(before.Version, after.Version);
+        Assert.Equal((1L, 1L), Assert.IsAssignableFrom<IRebuildSignalingHost>(restored).IncludedEvents);
+        Assert.Equal([(LogLevel.Debug, 1L), (LogLevel.Warning, 1L)], log.IncludedEvents.ToArray());
+        Assert.True(GetPrivateField<bool>(grain, "_hostIsPristine"));
+        Assert.Equal(2L, GetPrivateField<long>(grain, "_eventsProcessed"));
+        Assert.Equal(0, store.PersistentState.WriteCalls);
+        Assert.False(store.PersistentState.State.RebuildRequired);
     }
 
     private static ServiceProvider CreateNativeRebuildServices() => new ServiceCollection()
@@ -707,5 +748,15 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             }
             return new SerializableEventStreamReadResult(events.Length, events.LastOrDefault()?.SortableUniqueIdValue);
         }
+    }
+}
+
+internal static class RebuildTestTrigger
+{
+    internal static Task DeliverAsync(IMultiProjectionGrain grain, SerializableEvent receipt)
+    {
+        // The event provides the offending context. Its position alone never signals a rebuild.
+        CatchUpProductionTestHooks.RequestRebuildOnReceipt(receipt.Id);
+        return grain.AddEventsAsync([receipt]);
     }
 }

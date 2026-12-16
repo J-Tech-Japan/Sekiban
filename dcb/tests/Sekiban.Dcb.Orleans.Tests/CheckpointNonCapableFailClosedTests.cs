@@ -65,7 +65,7 @@ public class CheckpointNonCapableFailClosedTests : IAsyncLifetime
         // NON-capable store this fails closed to the G14 fault path.
         var earlier = ToSerializable(CreateEvent(new Counted("earlier"), DateTime.UtcNow.AddSeconds(-31)));
         await Shared.EventStore.WriteSerializableEventsAsync(new[] { earlier }).AsResultBoxAsync();
-        await grain.AddEventsAsync(new[] { earlier });
+        await RebuildTestTrigger.DeliverAsync(grain, earlier);
 
         // All query surfaces fail closed (a persisted fault requiring operator reset); never a silent rebuild that could
         // re-contaminate a shared row.

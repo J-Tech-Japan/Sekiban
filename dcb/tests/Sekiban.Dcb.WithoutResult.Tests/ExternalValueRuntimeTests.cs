@@ -86,6 +86,13 @@ public class ExternalValueRuntimeTests
         SortableUniqueId.Generate(DateTime.UtcNow.AddMilliseconds(offset), Guid.NewGuid()),
         (payload ?? new Referenced()).GetType().Name, Guid.NewGuid(), new("", "", ""), []);
     private static async Task<string> Text(GeneralMultiProjectionActor a) => Assert.IsType<Projection>((await a.GetStateAsync()).Payload).Text;
+    private static void RequireRebuild(GeneralMultiProjectionActor actor)
+    {
+        var wrapper = Wrapper(actor);
+        wrapper.GetType().GetProperty("RebuildRequiredForTest", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(wrapper, true);
+    }
+
     private static object Wrapper(GeneralMultiProjectionActor a) => typeof(GeneralMultiProjectionActor)
         .GetField("_singleStateAccessor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(a)!;
     private static int Count(GeneralMultiProjectionActor a) => (int)Wrapper(a).GetType()
@@ -290,7 +297,7 @@ public class ExternalValueRuntimeTests
     }
 
     [Fact]
-    public async Task LateSafeArrivalAfterCompactionRebuildsBeforeServing()
+    public async Task ExplicitRebuildAfterCompactionRebuildsBeforeServing()
     {
         var p = Values(); var d = Domain(); var store = new Sekiban.Dcb.Testing.InMemoryEventStore(d.EventTypes);
         var first = Ev(-90000); await store.WriteSerializableEventsAsync([first.ToSerializableEvent(d.EventTypes)]);
@@ -298,6 +305,8 @@ public class ExternalValueRuntimeTests
         var old = await host.GetActorAsync<GeneralMultiProjectionActor>(Projection.MultiProjectorName); old.CompactSafeHistory();
         var late = Ev(-100000, new NoRefs()); await store.WriteSerializableEventsAsync([late.ToSerializableEvent(d.EventTypes)]);
         await old.AddEventsAsync([late]);
+        Assert.Equal("V", await Text(old));
+        RequireRebuild(old);
         await Assert.ThrowsAsync<InvalidOperationException>(() => old.GetStateAsync());
         var current = await host.GetActorAsync<GeneralMultiProjectionActor>(Projection.MultiProjectorName);
         Assert.NotSame(old, current); Assert.Equal("NV", await Text(current));
@@ -495,6 +504,7 @@ public class ExternalValueRuntimeTests
         if (rebuild)
         {
             await a.AddEventsAsync([Ev(-80000)]); a.CompactSafeHistory();
+            RequireRebuild(a);
         }
         await store.WriteSerializableEventsAsync([Ev(-90000).ToSerializableEvent(d.EventTypes)]);
         var builder = new MultiProjectionStateBuilder(new Registry(p), d, store, new Sekiban.Dcb.Testing.InMemoryMultiProjectionStateStore());
