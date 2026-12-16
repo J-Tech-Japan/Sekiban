@@ -462,7 +462,7 @@ public abstract partial class MvApplyRegistryGuardTests(MultiProviderFixtureBase
     private class LegacyRegistryDecorator(IMvRegistryStore inner) : IMvRegistryStore
     {
         protected IMvRegistryStore Inner => inner;
-        public Task EnsureInfrastructureAsync(CancellationToken ct = default) => inner.EnsureInfrastructureAsync(ct);
+        public virtual Task EnsureInfrastructureAsync(CancellationToken ct = default) => inner.EnsureInfrastructureAsync(ct);
         public virtual Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? tx = null, CancellationToken ct = default) => inner.RegisterAsync(entry, tx, ct);
         public virtual Task UpdatePositionAsync(MvPositionUpdate update, IDbTransaction? tx = null, CancellationToken ct = default) => inner.UpdatePositionAsync(update, tx, ct);
         public Task MarkStreamReceivedAsync(string service, string view, int version, string position, DateTimeOffset at, IDbTransaction? tx = null, CancellationToken ct = default) => inner.MarkStreamReceivedAsync(service, view, version, position, at, tx, ct);

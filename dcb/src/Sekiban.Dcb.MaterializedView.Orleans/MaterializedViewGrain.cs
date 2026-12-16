@@ -230,7 +230,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 : await _registryStore.GetEntriesAsync(_serviceId!, _viewName!, _viewVersion, ct);
             if (entries.Any(row => row.Status == MvStatus.Retired)) MarkRetired();
         }
-        catch (System.Data.Common.DbException) when (!_started)
+        catch (Exception ex) when (!_started && ex is System.Data.Common.DbException or MvInitializationException)
         {
             // Initialization handles missing infrastructure and checks retirement under lock.
             ct.ThrowIfCancellationRequested();

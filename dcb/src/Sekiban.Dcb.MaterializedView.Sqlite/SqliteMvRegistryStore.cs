@@ -106,6 +106,7 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
         await connection.ExecuteAsync(new CommandDefinition(pragmaSql, cancellationToken: cancellationToken)).ConfigureAwait(false);
         // BEGIN IMMEDIATE takes SQLite's database-wide writer lock before inspecting migration columns.
         // Projector initialization already uses the provider's default immediate transaction.
+        MvLifecycleTestHooks.AttemptingSqliteWrite(MvDbType.Sqlite);
         await using var transaction = connection.BeginTransaction(deferred: false);
         await connection.ExecuteAsync(new CommandDefinition(registrySql, cancellationToken: cancellationToken)).ConfigureAwait(false);
         await EnsureCheckpointColumnsAsync(connection, cancellationToken).ConfigureAwait(false);
@@ -173,8 +174,6 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
 
     public async Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? transaction = null, CancellationToken cancellationToken = default)
     {
-        if (entry.Status == MvStatus.Retired)
-            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(entry));
         const string sql = """
             INSERT INTO sekiban_mv_registry (
                 service_id,
@@ -246,32 +245,8 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
                 metadata = COALESCE(excluded.metadata, sekiban_mv_registry.metadata);
             """;
 
-        var parameters = new
-        {
-            entry.ServiceId,
-            entry.ViewName,
-            entry.ViewVersion,
-            entry.LogicalTable,
-            entry.PhysicalTable,
-            Status = entry.Status.ToString().ToLowerInvariant(),
-            CurrentPosition = entry.EffectiveCurrentPosition,
-            TargetPosition = entry.EffectiveTargetPosition,
-            CurrentCheckpointTruth = MvCheckpointTruthCodec.Encode(entry.CurrentCheckpointTruth),
-            TargetCheckpointTruth = MvCheckpointTruthCodec.Encode(entry.TargetCheckpointTruth),
-            entry.LastSortableUniqueId,
-            entry.AppliedEventVersion,
-            entry.LastAppliedSource,
-            LastAppliedAt = SerializeDate(entry.LastAppliedAt),
-            entry.LastStreamReceivedSortableUniqueId,
-            LastStreamReceivedAt = SerializeDate(entry.LastStreamReceivedAt),
-            entry.LastStreamAppliedSortableUniqueId,
-            entry.LastCatchUpSortableUniqueId,
-            LastUpdated = SerializeDate(entry.LastUpdated),
-            entry.Metadata
-        };
-
-        await GuardWriteAsync(new(entry.ServiceId, entry.ViewName, entry.ViewVersion), transaction,
-            tx => tx.Connection!.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: cancellationToken)),
+        await RegisterGuardedAsync(entry, transaction,
+            (tx, parameters) => tx.Connection!.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: cancellationToken)),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -391,8 +366,7 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
         IDbTransaction? transaction = null,
         CancellationToken cancellationToken = default)
     {
-        if (status == MvStatus.Retired)
-            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(status));
+        RejectRetired(status, nameof(status));
         const string sql = """
             UPDATE sekiban_mv_registry
             SET status = @Status,
@@ -583,99 +557,19 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
         CancellationToken cancellationToken = default) =>
         SetLegacyActiveAsync(serviceId, viewName, activeVersion, transaction, cancellationToken);
 
-    public async Task<MvActivationResult> TryActivateAsync(
+    public Task<MvActivationResult> TryActivateAsync(
         MvActivationRequest request,
         IDbTransaction? transaction = null,
-        CancellationToken cancellationToken = default)
-    {
-        var validation = ValidateActivationRequest(request);
-        if (validation is not null)
-        {
-            return validation;
-        }
-
-        if (transaction is not null)
-        {
-            return await TryActivateWithSavepointAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-        }
-
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var localTransaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var result = await TryActivateInTransactionAsync(localTransaction, request, cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded)
-        {
-            await localTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-            return result;
-        }
-
-        await localTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return result;
-    }
+        CancellationToken cancellationToken = default) =>
+        ActivateAsync(request, transaction, TryActivateWithSavepointAsync, TryActivateInTransactionAsync, cancellationToken);
 
     private async Task<MvActivationResult> TryActivateInTransactionAsync(
         IDbTransaction transaction,
         MvActivationRequest request,
         CancellationToken cancellationToken)
     {
-        const string lockRegistrySql = """
-            UPDATE sekiban_mv_registry
-            SET last_updated = last_updated
-            WHERE service_id = @ServiceId
-              AND view_name = @ViewName;
-            """;
-        const string fenceCandidatesSql = """
-            UPDATE sekiban_mv_registry
-            SET last_updated = last_updated
-            WHERE service_id = @ServiceId
-              AND view_name = @ViewName
-              AND view_version = @ViewVersion;
-            """;
-        const string matchingCandidatesSql = """
-            SELECT COUNT(*)
-            FROM sekiban_mv_registry
-            WHERE service_id = @ServiceId
-              AND view_name = @ViewName
-              AND view_version = @ViewVersion
-              AND status <> 'retired'
-              AND status = @ExpectedStatus
-              AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
-              AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;
-            """;
-        var parameters = new
-        {
-            request.ServiceId,
-            request.ViewName,
-            request.ViewVersion,
-            request.ExpectedActiveVersion,
-            request.ExpectedActiveGeneration,
-            request.CandidateCount,
-            ExpectedStatus = request.ExpectedStatus.ToString().ToLowerInvariant(),
-            request.ExpectedCurrentCheckpointTruth,
-            request.ExpectedTargetCheckpointTruth,
-            ActivatedAt = SerializeDate(DateTimeOffset.UtcNow)
-        };
-        await transaction.Connection!.ExecuteAsync(
-                new CommandDefinition(lockRegistrySql, parameters, transaction, cancellationToken: cancellationToken))
-            .ConfigureAwait(false);
-        await MvLifecycleTestHooks.InvokeAfterRegistryLockAsync(
-                MvLifecycleLockPoint.ActivationRegistry,
-                cancellationToken)
-            .ConfigureAwait(false);
-        var fencedCandidates = await transaction.Connection!.ExecuteAsync(
-                new CommandDefinition(fenceCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
-            .ConfigureAwait(false);
-        if (await MvLifecycleSql.IsRetiredAsync((System.Data.Common.DbTransaction)transaction, MvDbType.Sqlite,
-                new(request.ServiceId, request.ViewName, request.ViewVersion), cancellationToken, lockActive: true)
-                .ConfigureAwait(false))
-            return CandidateSnapshotChanged();
-        var matchingCandidates = await transaction.Connection!.ExecuteScalarAsync<int>(
-                new CommandDefinition(matchingCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
-            .ConfigureAwait(false);
-        if (fencedCandidates != request.CandidateCount || matchingCandidates != request.CandidateCount)
-        {
-            return CandidateSnapshotChanged();
-        }
+        var parameters = await LockActivationAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        if (parameters is null) return CandidateSnapshotChanged();
 
         const string insertSql = """
             INSERT INTO sekiban_mv_active (
@@ -793,62 +687,6 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
         MvActivationResult.Rejected(
             MvActivationFailureReason.ConcurrentSuperseded,
             "The expected active pointer, generation, or candidate snapshot changed before activation.");
-
-    private static MvActivationResult? ValidateActivationRequest(MvActivationRequest request)
-    {
-        if (request.ExpectedActiveGeneration < 0)
-        {
-            return MvActivationResult.Rejected(
-                MvActivationFailureReason.ExpectedGenerationConflict,
-                "The expected active generation cannot be negative.");
-        }
-
-        if (request.CandidateCount <= 0 || request.ExpectedStatus != MvStatus.Ready)
-        {
-            return MvActivationResult.Rejected(
-                MvActivationFailureReason.UnsafeLifecycle,
-                "Atomic activation accepts only a non-empty Ready candidate snapshot.");
-        }
-
-        try
-        {
-            var current = MvCheckpointTruthCodec.Decode(request.ExpectedCurrentCheckpointTruth);
-            var target = MvCheckpointTruthCodec.Decode(request.ExpectedTargetCheckpointTruth);
-            if (!current.IsKnown)
-            {
-                return MvActivationResult.Rejected(
-                    MvActivationFailureReason.CurrentCheckpointUnknown,
-                    "Atomic activation requires Known current checkpoint truth.");
-            }
-
-            if (current.Provenance is null || current.Provenance.Kind == MvCheckpointProvenanceKind.LegacyCompatibility)
-            {
-                return MvActivationResult.Rejected(
-                    MvActivationFailureReason.MissingProvenance,
-                    "Atomic activation requires non-legacy current checkpoint provenance.");
-            }
-
-            if (!target.IsKnown || target.Provenance?.Kind != MvCheckpointProvenanceKind.AuthoritativeTargetCapture)
-            {
-                return MvActivationResult.Rejected(
-                    MvActivationFailureReason.TargetUnknown,
-                    "Atomic activation requires an authoritative Known target checkpoint.");
-            }
-
-            if (!current.Satisfies(target))
-            {
-                return MvActivationResult.Rejected(
-                    MvActivationFailureReason.BehindTarget,
-                    "Atomic activation requires the current checkpoint to satisfy the target.");
-            }
-        }
-        catch (MvCheckpointMalformedException ex)
-        {
-            return MvActivationResult.Rejected(MvActivationFailureReason.ProviderFailure, ex.Message);
-        }
-
-        return null;
-    }
 
     private async Task ExecuteAsync(
         string sql,

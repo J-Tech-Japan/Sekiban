@@ -12,6 +12,22 @@ internal static class MvLifecycleTestHooks
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyLockRead = new();
     private static readonly AsyncLocal<Func<CancellationToken, Task<IReadOnlyList<MvRegistryEntry>>>?> LockReadOverride = new();
 
+    internal enum LockKind { Initialization, Registry, SqliteWriter }
+
+    private static readonly AsyncLocal<Action<LockKind>?> LockAttempt = new();
+    internal static IDisposable PushLockAttempt(Action<LockKind> hook) => Push(LockAttempt, hook);
+    internal static void AttemptingSqliteWrite(MvDbType? provider)
+    {
+        // BEGIN IMMEDIATE blocks synchronously, before a Task is returned.
+        if (provider == MvDbType.Sqlite) LockAttempt.Value?.Invoke(LockKind.SqliteWriter);
+    }
+
+    internal static T ObserveLock<T>(T pending, LockKind kind = LockKind.Initialization) where T : Task
+    {
+        if (!pending.IsCompleted) LockAttempt.Value?.Invoke(kind);
+        return pending;
+    }
+
     private static readonly AsyncLocal<Action?> BeforeApplyOpen = new();
     internal static IDisposable PushBeforeApplyOpen(Action hook) => Push(BeforeApplyOpen, hook);
     internal static void InvokeBeforeApplyOpen() => BeforeApplyOpen.Value?.Invoke();

@@ -428,7 +428,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         {
             // Keep the MySQL session lock through rollback, even after an implicit DDL commit.
             if (initializationLock is not null && transaction.Connection is not null)
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                await RollbackPreservingFailureAsync(transaction).ConfigureAwait(false);
             throw;
         }
         RecordTransactionCommitted();

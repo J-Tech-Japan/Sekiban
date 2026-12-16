@@ -5,12 +5,15 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using MySqlConnector;
 using Orleans.TestingHost;
+using Sekiban.Dcb.MaterializedView.MySql;
 using Sekiban.Dcb.MaterializedView.Orleans;
 using Sekiban.Dcb.MaterializedView.Postgres;
 using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Testing;
 using Xunit;
+using LockKind = Sekiban.Dcb.MaterializedView.MvLifecycleTestHooks.LockKind;
 using Transactions = System.Transactions;
 
 namespace Sekiban.Dcb.MaterializedView.MultiProvider.Tests;
@@ -19,7 +22,60 @@ namespace Sekiban.Dcb.MaterializedView.MultiProvider.Tests;
 public sealed class PostgresMvRetirementTests(PostgresMvFixture fixture) : MvRetirementTests(fixture);
 
 [Collection(nameof(MySqlMvCollection))]
-public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetirementTests(fixture);
+public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetirementTests(fixture)
+{
+    [SkippableFact]
+    public async Task QueryNeverIssuesRolledBackSwitch()
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage);
+        await fixture.ResetAsync();
+        const string service = MultiProviderFixtureBase.ServiceId;
+        var projector = new CrossProviderWeatherForecastMvV1();
+        var view = projector.ViewName;
+        var registry = fixture.Services.GetRequiredService<IMvRegistryStore>();
+        await registry.EnsureInfrastructureAsync();
+        foreach (var version in new[] { 1, 2 })
+            await registry.RegisterAsync(new MvRegistryEntry
+            {
+                ServiceId = service, ViewName = view, ViewVersion = version, LogicalTable = "main",
+                PhysicalTable = $"table{version}", Status = MvStatus.Ready, LastUpdated = DateTimeOffset.UtcNow
+            });
+        await registry.SetActiveAsync(service, view, 1);
+
+        // Reuse exactly one reader session without resetting its isolation on checkout.
+        var cs = new MySqlConnectionStringBuilder(fixture.ConnectionStringForTests)
+        {
+            Pooling = true, MaximumPoolSize = 1, ConnectionReset = false
+        }.ConnectionString;
+        await using (var reader = new MySqlConnection(cs))
+        {
+            await reader.OpenAsync();
+            await reader.ExecuteAsync("SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED");
+        }
+        var dirty = new MySqlMvRegistryStore(cs);
+        await using var writer = await fixture.OpenConnectionAsync();
+        await using var tx = await writer.BeginTransactionAsync();
+        await writer.ExecuteAsync("""
+            UPDATE sekiban_mv_active SET active_version = 2, active_generation = active_generation + 1
+            WHERE service_id = @service AND view_name = @view
+            """, new { service, view }, tx);
+        Assert.Equal(2, (await dirty.GetActiveAsync(service, view))!.ActiveVersion);
+        var client = DispatchProxy.Create<IClusterClient, QueryProxy>();
+        var grain = DispatchProxy.Create<IMaterializedViewGrain, QueryProxy>();
+        ((QueryProxy)(object)client).GetGrain = key =>
+        {
+            Assert.Equal(MvGrainKey.Build(service, view, 1), key);
+            return grain;
+        };
+        ((QueryProxy)(object)grain).Start = () => Task.CompletedTask;
+        var accessor = new MvOrleansQueryAccessor(client, dirty, new DefaultServiceIdProvider(),
+            fixture.Services.GetRequiredService<IMvStorageInfoProvider>());
+        var context = await accessor.GetAsync(projector, service);
+        await tx.RollbackAsync();
+        Assert.Equal(1, context.ViewVersion);
+        Assert.Equal(await registry.GetActiveAsync(service, view), context.ActivePointer);
+    }
+}
 
 [Collection(nameof(SqlServerMvCollection))]
 public sealed class SqlServerMvRetirementTests(SqlServerMvFixture fixture) : MvRetirementTests(fixture);
@@ -376,9 +432,27 @@ internal static partial class MvGenerationSwitchAssertions
         var retirement = retireFirst ? Task.Run(Retire) : null;
         var competitor = retireFirst ? null : Task.Run(Compete);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        retirement ??= Task.Run(Retire);
-        competitor ??= Task.Run(Compete);
-        release.TrySetResult();
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            // When activation holds the rows, retirement can still take the initialization lock.
+            // Wait for the first lock that the two operations actually share, in either order.
+            var contested = fixture.DatabaseTypeForTests == MvDbType.Sqlite ? LockKind.SqliteWriter
+                : operation is "activate" or "force" ? LockKind.Registry : LockKind.Initialization;
+            using var observe = MvLifecycleTestHooks.PushLockAttempt(kind =>
+            {
+                if (kind == contested) attempted.TrySetResult();
+            });
+            retirement ??= Task.Run(Retire);
+            competitor ??= Task.Run(Compete);
+            await attempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(retirement.IsCompleted);
+            Assert.False(competitor.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         Assert.Equal(!retireFirst, await competitor);
         var staysActive = !retireFirst && operation is "legacy" or "activate" or "force";
         Assert.Equal(staysActive ? MvRetirementOutcome.RejectedActiveMismatch : MvRetirementOutcome.Retired,
@@ -411,9 +485,23 @@ public abstract partial class MvApplyRegistryGuardTests
         }
     }
 
-    private sealed class EmptyOnce(IMvRegistryStore store) : LegacyRegistryDecorator(store)
+    private sealed class EmptyOnce(IMvRegistryStore store, Func<Task>? beforeEnsure = null) : LegacyRegistryDecorator(store)
     {
         private bool _empty = true;
+        public int Registrations { get; private set; }
+
+        public override async Task EnsureInfrastructureAsync(CancellationToken ct = default)
+        {
+            if (beforeEnsure is not null) await beforeEnsure();
+            await base.EnsureInfrastructureAsync(ct);
+        }
+
+        public override Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? tx = null, CancellationToken ct = default)
+        {
+            Registrations++;
+            return base.RegisterAsync(entry, tx, ct);
+        }
+
         public override Task<IReadOnlyList<MvRegistryEntry>> GetEntriesAsync(
             string service, string view, int version, CancellationToken ct = default)
         {
@@ -433,9 +521,8 @@ public abstract partial class MvApplyRegistryGuardTests
             {
                 Options = @"-c default_transaction_isolation=repeatable\ read"
             }.ConnectionString;
-        IMvExecutor Decorated()
+        IMvExecutor Decorated(EmptyOnce store)
         {
-            var store = new EmptyOnce(Registry);
             var options = Options.Create(new MvOptions { ServiceId = Service });
             return fixture.DatabaseTypeForTests == MvDbType.Postgres
                 ? new PostgresMvExecutor(fixture.EventStoreFactory, store, options, NullLogger<PostgresMvExecutor>.Instance, cs)
@@ -447,14 +534,24 @@ public abstract partial class MvApplyRegistryGuardTests
             await CreateExecutor(MvInitializationMode.CreateOrEnsure, registry: decorator).InitializeAsync(host, Service);
             Assert.True(decorator.Checked);
         }
-        var executor = Decorated();
-        await executor.InitializeAsync(host, Service);
-        await executor.ApplySerializableEventsAsync(host, [], Service);
+        var fresh = new EmptyOnce(Registry);
+        await Decorated(fresh).ApplySerializableEventsAsync(host, [], Service);
+        Assert.True(fresh.Registrations > 0);
+
         await Registry.SetActiveAsync(Service, host.ViewName, 2);
-        Assert.Equal(MvRetirementOutcome.Retired,
-            (await Retirement(fixture.Executor, Registry).RetireAsync(host.ViewName, 1, 2)).Outcome);
-        await Assert.ThrowsAsync<MvVersionRetiredException>(() => Decorated().ApplySerializableEventsAsync(host, [], Service));
-        await Assert.ThrowsAsync<MvVersionRetiredException>(() => executor.InitializeAsync(host, Service));
+        var retired = false;
+        var stale = new EmptyOnce(Registry, async () =>
+        {
+            // Preliminary inspection saw live rows. Commit before either initialization lock.
+            var result = await Retirement(fixture.Executor, Registry).RetireAsync(host.ViewName, 1, 2);
+            Assert.Equal(MvRetirementOutcome.Retired, result.Outcome);
+            retired = true;
+        });
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() =>
+            Decorated(stale).ApplySerializableEventsAsync(host, [], Service));
+        Assert.True(retired);
+        Assert.Equal(0, stale.Registrations);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => Decorated(fresh).InitializeAsync(host, Service));
     }
 
     [SkippableTheory]

@@ -50,9 +50,9 @@ internal static class MvLifecycleSql
         MvTransitionIdentity id, int expectedActiveVersion, CancellationToken ct)
     {
         var parameters = Parameters(id);
-        await MvDbCommandHelper.CountRowsAsync(tx,
+        await MvLifecycleTestHooks.ObserveLock(MvDbCommandHelper.CountRowsAsync(tx,
             LockRead(db, "logical_table", "sekiban_mv_registry", View + " ORDER BY view_version, logical_table"),
-            parameters, ct).ConfigureAwait(false);
+            parameters, ct), MvLifecycleTestHooks.LockKind.Registry).ConfigureAwait(false);
         await MvLifecycleTestHooks.InvokeAfterRegistryLockAsync(MvLifecycleLockPoint.Retirement, ct).ConfigureAwait(false);
         var active = await LockActiveAsync(tx, db, id, ct).ConfigureAwait(false);
         if (active is null) return MvRetirementOutcome.RejectedNoActiveVersion;

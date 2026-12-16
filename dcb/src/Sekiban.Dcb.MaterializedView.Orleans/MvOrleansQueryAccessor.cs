@@ -1,4 +1,3 @@
-using System.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 using Sekiban.Dcb.ServiceId;
 
@@ -118,8 +117,8 @@ public sealed class MvOrleansQueryAccessor : IMvOrleansQueryAccessor
 
         async Task<MvActiveEntry> ReadPointerAsync()
         {
-            using var scope = SuppressCallerTransaction();
-            return await _registryStore.GetActiveAsync(serviceId, projector.ViewName, cancellationToken).ConfigureAwait(false) ??
+            return await MvQueryRead.RunAsync(() =>
+                _registryStore.GetActiveAsync(serviceId, projector.ViewName, cancellationToken)).ConfigureAwait(false) ??
                 throw new InvalidOperationException($"Materialized view '{projector.ViewName}' has no active generation.");
         }
     }
@@ -134,16 +133,9 @@ public sealed class MvOrleansQueryAccessor : IMvOrleansQueryAccessor
         return entries;
     }
 
-    // A caller's repeatable-read snapshot can hide a retirement committed during grain startup.
-    private static TransactionScope SuppressCallerTransaction() =>
-        new(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-
-    private async Task<IReadOnlyList<MvRegistryEntry>> ReadEntriesAsync(
-        string serviceId, string viewName, int version, CancellationToken ct)
-    {
-        using var scope = SuppressCallerTransaction();
-        return await _registryStore.GetEntriesAsync(serviceId, viewName, version, ct).ConfigureAwait(false);
-    }
+    private Task<IReadOnlyList<MvRegistryEntry>> ReadEntriesAsync(
+        string serviceId, string viewName, int version, CancellationToken ct) =>
+        MvQueryRead.RunAsync(() => _registryStore.GetEntriesAsync(serviceId, viewName, version, ct));
 
     private static void Validate(IReadOnlyList<MvRegistryEntry> entries, int version)
     {

@@ -85,8 +85,14 @@ internal static class MvApplyRegistryLockReader
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         command.CommandText = MvLifecycleTestHooks.ApplyLockDisabled ? options.UnlockedSql : options.Sql;
+        return await ReadRowsAsync(command, mapRow, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyList<T>> ReadRowsAsync<T>(
+        DbCommand command, Func<IReadOnlyDictionary<string, object?>, T> mapRow, CancellationToken cancellationToken)
+    {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var entries = new List<MvRegistryEntry>();
+        var entries = new List<T>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
@@ -97,7 +103,7 @@ internal static class MvApplyRegistryLockReader
         return entries;
     }
 
-    private static void AddParameter(DbCommand command, string name, object value)
+    internal static void AddParameter(DbCommand command, string name, object value)
     {
         var parameter = command.CreateParameter();
         parameter.ParameterName = name;
