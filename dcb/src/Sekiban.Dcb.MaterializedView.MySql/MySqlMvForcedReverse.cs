@@ -30,7 +30,15 @@ public sealed partial class MySqlMvRegistryStore
             ORDER BY view_version, logical_table FOR UPDATE;
             """);
 
-    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql;
+    internal override async Task<IAsyncDisposable?> AcquireWriteLockAsync(
+        MySqlConnection connection, System.Data.Common.DbTransaction? transaction, CancellationToken ct)
+    {
+        return await MySqlMvInitializationLock.AcquireAsync(connection, transaction, ct).ConfigureAwait(false);
+    }
+
+    internal override MvDbType? Provider => MvDbType.MySql;
+
+    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql with { Provider = MvDbType.MySql };
     protected override string LegacySetActiveSql => LegacyActiveUpsertSql;
     protected override MySqlConnection CreateForcedReverseConnection() => new(_connectionString);
     protected override object FormatForcedReverseTimestamp(DateTimeOffset value) => value.UtcDateTime;

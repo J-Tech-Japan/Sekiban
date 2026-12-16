@@ -54,7 +54,7 @@ public sealed partial class PostgresMvRegistryStore
             request,
             transaction,
             CreateForcedReverseConnection,
-            ActiveStatusRestoreSql,
+            ActiveStatusRestoreSql with { Provider = MvDbType.Postgres },
             FormatForcedReverseTimestamp(DateTimeOffset.UtcNow),
             cancellationToken);
 }

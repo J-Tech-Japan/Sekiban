@@ -17,6 +17,8 @@ public sealed class SqlServerMvExecutor : MvExecutorBase<SqlConnection>, IMvExec
     private readonly IEventStore? _legacyEventStore;
     private readonly IServiceIdProvider? _legacyServiceIdProvider;
 
+    internal override bool SupportsVersionRetirement => true;
+
     protected override MvDbType DatabaseType => MvDbType.SqlServer;
 
     /// <summary>

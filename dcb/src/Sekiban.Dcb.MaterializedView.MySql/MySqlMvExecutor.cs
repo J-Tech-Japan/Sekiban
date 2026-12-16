@@ -17,6 +17,8 @@ public sealed class MySqlMvExecutor : MvExecutorBase<MySqlConnection>, IMvExecut
     private readonly IEventStore? _legacyEventStore;
     private readonly IServiceIdProvider? _legacyServiceIdProvider;
 
+    internal override bool SupportsVersionRetirement => true;
+
     protected override MvDbType DatabaseType => MvDbType.MySql;
 
     /// <summary>
@@ -73,6 +75,9 @@ public sealed class MySqlMvExecutor : MvExecutorBase<MySqlConnection>, IMvExecut
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         return connection;
     }
+
+    internal override async Task<IAsyncDisposable?> AcquireSessionLockAsync(MySqlConnection connection, CancellationToken ct) =>
+        await MySqlMvInitializationLock.AcquireAsync(connection, null, ct).ConfigureAwait(false);
 
     internal override async Task<IAsyncDisposable?> AcquireInitializationLockAsync(
         MySqlConnection connection, IDbTransaction transaction, CancellationToken cancellationToken) =>

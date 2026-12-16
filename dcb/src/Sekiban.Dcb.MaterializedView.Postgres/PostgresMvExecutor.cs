@@ -17,6 +17,8 @@ public sealed class PostgresMvExecutor : MvExecutorBase<NpgsqlConnection>, IMvEx
     private readonly IEventStore? _legacyEventStore;
     private readonly IServiceIdProvider? _legacyServiceIdProvider;
 
+    internal override bool SupportsVersionRetirement => true;
+
     protected override MvDbType DatabaseType => MvDbType.Postgres;
 
     /// <summary>

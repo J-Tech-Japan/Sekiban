@@ -158,6 +158,10 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
 
     public async Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? transaction = null, CancellationToken cancellationToken = default)
     {
+        if (entry.Status == MvStatus.Retired)
+            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(entry));
+        // GuardWriteAsync issues SELECT ... FOR UPDATE under GET_LOCK on this same session.
+        // Keep the current read separate from the upsert to avoid MySQL target-table restrictions.
         const string sql = """
             INSERT INTO sekiban_mv_registry (
                 service_id,
@@ -248,7 +252,9 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
             entry.Metadata
         };
 
-        await ExecuteAsync(sql, parameters, transaction, cancellationToken).ConfigureAwait(false);
+        await GuardWriteAsync(new(entry.ServiceId, entry.ViewName, entry.ViewVersion), transaction,
+            tx => tx.Connection!.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: cancellationToken)),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UpdatePositionAsync(
@@ -365,6 +371,8 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
         IDbTransaction? transaction = null,
         CancellationToken cancellationToken = default)
     {
+        if (status == MvStatus.Retired)
+            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(status));
         const string sql = """
             UPDATE sekiban_mv_registry
             SET status = @Status,
@@ -372,6 +380,7 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND (
                     @Status <> 'catchingup'
                     OR NOT EXISTS (
@@ -601,7 +610,7 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
 
         await using var connection = new MySqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var localTransaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var localTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         var result = await TryActivateInTransactionAsync(localTransaction, request, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
         {
@@ -641,6 +650,7 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND status = @ExpectedStatus
               AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
               AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;
@@ -667,6 +677,10 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
         var lockedCandidates = (await transaction.Connection!.QueryAsync<string>(
                 new CommandDefinition(lockCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false)).AsList();
+        if (await MvLifecycleSql.IsRetiredAsync((System.Data.Common.DbTransaction)transaction, MvDbType.MySql,
+                new(request.ServiceId, request.ViewName, request.ViewVersion), cancellationToken, lockActive: true)
+                .ConfigureAwait(false))
+            return CandidateSnapshotChanged();
         var matchingCandidates = await transaction.Connection!.ExecuteScalarAsync<int>(
                 new CommandDefinition(matchingCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
@@ -708,6 +722,7 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND status = @ExpectedStatus
               AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
               AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;

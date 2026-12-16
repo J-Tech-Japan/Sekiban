@@ -154,7 +154,7 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await SqlServerMvInitializationLock.AcquireAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
 
         const string sql = """
@@ -225,6 +225,8 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
 
     public async Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? transaction = null, CancellationToken cancellationToken = default)
     {
+        if (entry.Status == MvStatus.Retired)
+            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(entry));
         const string sql = """
             UPDATE sekiban_mv_registry WITH (UPDLOCK, HOLDLOCK)
             SET physical_table = @PhysicalTable,
@@ -249,7 +251,10 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
               AND view_version = @ViewVersion
               AND logical_table = @LogicalTable;
 
-            IF @@ROWCOUNT = 0
+            IF @@ROWCOUNT = 0 AND NOT EXISTS (
+                SELECT 1 FROM sekiban_mv_registry WITH (UPDLOCK, HOLDLOCK)
+                WHERE service_id = @ServiceId AND view_name = @ViewName
+                  AND view_version = @ViewVersion AND status = 'retired')
             BEGIN
                 INSERT INTO sekiban_mv_registry (
                     service_id,
@@ -322,17 +327,9 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
             entry.Metadata
         };
 
-        if (transaction is not null)
-        {
-            await ExecuteAsync(sql, parameters, transaction, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        await using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var localTransaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await connection.ExecuteAsync(new CommandDefinition(sql, parameters, localTransaction, cancellationToken: cancellationToken)).ConfigureAwait(false);
-        await localTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await GuardWriteAsync(new(entry.ServiceId, entry.ViewName, entry.ViewVersion), transaction,
+            tx => tx.Connection!.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: cancellationToken)),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UpdatePositionAsync(
@@ -446,13 +443,16 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
         IDbTransaction? transaction = null,
         CancellationToken cancellationToken = default)
     {
+        if (status == MvStatus.Retired)
+            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(status));
         const string sql = """
-            UPDATE sekiban_mv_registry
+            UPDATE sekiban_mv_registry WITH (UPDLOCK, ROWLOCK)
             SET status = @Status,
                 last_updated = SYSUTCDATETIME()
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND (
                     @Status <> 'catchingup'
                     OR NOT EXISTS (
@@ -640,7 +640,7 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
 
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var localTransaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var localTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         var result = await TryActivateInTransactionAsync(localTransaction, request, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
         {
@@ -678,6 +678,7 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND status = @ExpectedStatus
               AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
               AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;
@@ -704,6 +705,10 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
         var lockedCandidates = (await transaction.Connection!.QueryAsync<string>(
                 new CommandDefinition(lockCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false)).AsList();
+        if (await MvLifecycleSql.IsRetiredAsync((System.Data.Common.DbTransaction)transaction, MvDbType.SqlServer,
+                new(request.ServiceId, request.ViewName, request.ViewVersion), cancellationToken, lockActive: true)
+                .ConfigureAwait(false))
+            return CandidateSnapshotChanged();
         var matchingCandidates = await transaction.Connection!.ExecuteScalarAsync<int>(
                 new CommandDefinition(matchingCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
@@ -756,11 +761,12 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
         await PersistOrdinarySwitchAuditAsync(transaction, request, cancellationToken).ConfigureAwait(false);
 
         const string markActiveSql = """
-            UPDATE sekiban_mv_registry
+            UPDATE sekiban_mv_registry WITH (UPDLOCK, ROWLOCK)
             SET status = 'active', last_updated = SYSUTCDATETIME()
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND status = @ExpectedStatus
               AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
               AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;

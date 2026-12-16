@@ -14,7 +14,7 @@ namespace Sekiban.Dcb.MaterializedView;
 /// Provider executors retain their own event-store factory and perform service validation/source selection
 /// at each public operation boundary before delegating database work here.
 /// </summary>
-public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatchUpExecutor, IMvActivationExecutor, IMvInitializationVerifier
+public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatchUpExecutor, IMvActivationExecutor, IMvInitializationVerifier
     where TConnection : DbConnection
 {
     private readonly IMvRegistryStore _registryStore;
@@ -205,6 +205,9 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
 
     protected abstract Task<TConnection> OpenConnectionAsync(CancellationToken cancellationToken);
 
+    internal virtual Task<IAsyncDisposable?> AcquireSessionLockAsync(
+        TConnection connection, CancellationToken ct) => throw new NotSupportedException();
+
     internal virtual Task<IAsyncDisposable?> AcquireInitializationLockAsync(
         TConnection connection, IDbTransaction transaction, CancellationToken cancellationToken) =>
         Task.FromResult<IAsyncDisposable?>(null);
@@ -351,43 +354,59 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         await _registryStore.EnsureInfrastructureAsync(cancellationToken).ConfigureAwait(false);
 
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(
+            MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
         await using var initializationLock = await AcquireInitializationLockAsync(
             connection, transaction, cancellationToken).ConfigureAwait(false);
-        foreach (var statement in statements)
+        try
         {
-            RecordProjectorCommandExecutionAttempt(statement.Sql);
-            await ExecuteSqlAsync(
-                    connection,
-                    statement.Sql,
-                    statement.Parameters,
-                    transaction,
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
+            using var owner = MvLifecycleSql.EnterSession(DatabaseType, transaction);
+            if (SupportsVersionRetirement && await MvLifecycleSql.IsRetiredAsync(transaction, DatabaseType,
+                    new(serviceId, host.ViewName, host.ViewVersion), cancellationToken).ConfigureAwait(false))
+                throw new MvVersionRetiredException();
 
-        foreach (var table in bindings.Tables)
+            foreach (var statement in statements)
+            {
+                RecordProjectorCommandExecutionAttempt(statement.Sql);
+                await ExecuteSqlAsync(
+                        connection,
+                        statement.Sql,
+                        statement.Parameters,
+                        transaction,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            foreach (var table in bindings.Tables)
+            {
+                await _registryStore.RegisterAsync(
+                        new MvRegistryEntry
+                        {
+                            ServiceId = serviceId,
+                            ViewName = host.ViewName,
+                            ViewVersion = host.ViewVersion,
+                            LogicalTable = table.LogicalName,
+                            PhysicalTable = table.PhysicalName,
+                            Status = MvStatus.CatchingUp,
+                            CurrentCheckpointTruth = MvCheckpointTruth.Unknown(MvCheckpointUnknownReason.NotObserved),
+                            TargetCheckpointTruth = MvCheckpointTruth.Unknown(MvCheckpointUnknownReason.NotObserved),
+                            AppliedEventVersion = 0,
+                            LastUpdated = DateTimeOffset.UtcNow
+                        },
+                        transaction,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
         {
-            await _registryStore.RegisterAsync(
-                    new MvRegistryEntry
-                    {
-                        ServiceId = serviceId,
-                        ViewName = host.ViewName,
-                        ViewVersion = host.ViewVersion,
-                        LogicalTable = table.LogicalName,
-                        PhysicalTable = table.PhysicalName,
-                        Status = MvStatus.CatchingUp,
-                        CurrentCheckpointTruth = MvCheckpointTruth.Unknown(MvCheckpointUnknownReason.NotObserved),
-                        TargetCheckpointTruth = MvCheckpointTruth.Unknown(MvCheckpointUnknownReason.NotObserved),
-                        AppliedEventVersion = 0,
-                        LastUpdated = DateTimeOffset.UtcNow
-                    },
-                    transaction,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            // Keep the MySQL session lock through rollback, even after an implicit DDL commit.
+            if (initializationLock is not null && transaction.Connection is not null)
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         RecordTransactionCommitted();
     }
 
@@ -403,6 +422,22 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
                 MvInitializationFailureReason.UnsupportedProviderCapability,
                 "The configured materialized-view provider does not expose a dedicated read-only inspector.");
         }
+
+        IReadOnlyList<MvRegistryEntry> existingEntries;
+        try
+        {
+            existingEntries = await inspector.ReadRegistryEntriesAsync(
+                serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException)
+        {
+            // Preserve the structured schema diagnostic on an unprovisioned database.
+            var registry = await inspector.VerifySchemaAsync(MvSchemaRequirements.RegistryTables(), cancellationToken)
+                .ConfigureAwait(false);
+            if (!registry.IsCompatible) return registry;
+            throw;
+        }
+        MvVersionRetiredException.ThrowIfRetired(existingEntries);
 
         // The declarative schema provider is the only binding source in VerifyOnly. Calling projector initialization
         // here would execute arbitrary projector code and would reintroduce the DDL/host side-effect boundary.
@@ -437,12 +472,6 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
             return verificationResult;
         }
 
-        var existingEntries = await inspector.ReadRegistryEntriesAsync(
-                serviceId,
-                host.ViewName,
-                host.ViewVersion,
-                cancellationToken)
-            .ConfigureAwait(false);
         var expectedTables = bindings.Tables.ToDictionary(table => table.LogicalName, StringComparer.Ordinal);
         var observedLogicalTables = new HashSet<string>(StringComparer.Ordinal);
         var registryMismatches = new List<MvSchemaMismatch>();
@@ -619,6 +648,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
                 .ConfigureAwait(false);
         }
 
+        MvVersionRetiredException.ThrowIfRetired(entries);
         return entries;
     }
 
@@ -722,6 +752,14 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (MvVersionRetiredException) when (classifyFailures)
+        {
+            return new MvCatchUpResult(0, false)
+            {
+                Outcome = MvCatchUpOutcome.Retired,
+                ProjectionStatus = MvProjectionStatusSnapshot.Unknown(MvStatus.Retired)
+            };
         }
         catch (MvProviderNotRegisteredException) when (classifyFailures)
         {
@@ -909,6 +947,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
                 host.ViewVersion,
                 cancellationToken)
             .ConfigureAwait(false);
+        MvVersionRetiredException.ThrowIfRetired(entries);
         var active = await ReadActiveAsync(serviceId, host.ViewName, cancellationToken).ConfigureAwait(false);
 
         if (active?.ActiveVersion == host.ViewVersion)
@@ -1228,7 +1267,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         {
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
             if (!await LockAndCheckApplyAsync(host, serviceId, transaction,
                     NormalizeRegistryPosition(originalEntries ?? []), originalEntries is not null, cancellationToken).ConfigureAwait(false))
             {
@@ -1337,6 +1376,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         var entries = originalEntries is null
             ? await ReadRegistryEntriesAtOperationBoundaryAsync(host, serviceId, cancellationToken).ConfigureAwait(false)
             : await ReadRegistryEntriesAsync(serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+        MvVersionRetiredException.ThrowIfRetired(entries);
         var currentPosition = NormalizeRegistryPosition(originalEntries ?? entries);
         var orderedEvents = events
             .GroupBy(serializableEvent => serializableEvent.SortableUniqueIdValue)
@@ -1419,7 +1459,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         MvLifecycleTestHooks.InvokeBeforeApplyOpen();
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
         if (!await LockAndCheckApplyAsync(host, serviceId, transaction, expectedPosition,
                 source != MvApplySource.Stream, cancellationToken).ConfigureAwait(false))
         {
@@ -1529,7 +1569,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
     {
         var (host, serviceId, bindings, source, capabilities, currentPosition, apply) = context;
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
         if (!await LockAndCheckApplyAsync(host, serviceId, transaction, currentPosition,
                 source != MvApplySource.Stream, cancellationToken).ConfigureAwait(false))
         {
@@ -1638,6 +1678,7 @@ public abstract class MvExecutorBase<TConnection> : IMvExecutor, IMvOrleansCatch
         var locked = await _registryStore.LockEntriesForApplyAsync(
             serviceId, host.ViewName, host.ViewVersion, transaction, cancellationToken).ConfigureAwait(false);
         await MvLifecycleTestHooks.InvokeAfterRegistryLockAsync(MvLifecycleLockPoint.ApplyRegistry, cancellationToken).ConfigureAwait(false);
+        MvVersionRetiredException.ThrowIfRetired(locked);
         return !guardEnabled || string.Equals(NormalizeRegistryPosition(locked), expected, StringComparison.Ordinal);
     }
 

@@ -58,7 +58,7 @@ public sealed partial class SqliteMvRegistryStore
             request,
             transaction,
             CreateForcedReverseConnection,
-            ActiveStatusRestoreSql,
+            ActiveStatusRestoreSql with { Provider = MvDbType.Sqlite },
             FormatForcedReverseTimestamp(DateTimeOffset.UtcNow),
             cancellationToken);
 }

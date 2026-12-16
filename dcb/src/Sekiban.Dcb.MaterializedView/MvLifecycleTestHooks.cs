@@ -6,6 +6,7 @@ namespace Sekiban.Dcb.MaterializedView;
 /// </summary>
 internal static class MvLifecycleTestHooks
 {
+    internal static readonly AsyncLocal<Action<bool>?> RetirementCommit = new();
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyTransaction = new();
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyLockRead = new();
     private static readonly AsyncLocal<Func<CancellationToken, Task<IReadOnlyList<MvRegistryEntry>>>?> LockReadOverride = new();

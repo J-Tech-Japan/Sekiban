@@ -297,6 +297,13 @@ public interface IMaterializedViewProjector
 public interface IMvRegistryStore
 {
     Task EnsureInfrastructureAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Takes the database-wide initialization lock. Caller transactions must hold no registry locks
+    /// and use effective READ COMMITTED on PostgreSQL and SQL Server (READ_COMMITTED_SNAPSHOT accepted).
+    /// The lock lasts until transaction end. SQLite takes the writer lock. MySQL accepts only the
+    /// library initialization flow and uses a server-wide lock with a 60 second wait.
+    /// Retired status is reserved for retirement. Registering a tombstone throws MvVersionRetiredException.
+    /// </summary>
     Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? transaction = null, CancellationToken cancellationToken = default);
     Task UpdatePositionAsync(MvPositionUpdate update, IDbTransaction? transaction = null, CancellationToken cancellationToken = default);
 
@@ -321,6 +328,7 @@ public interface IMvRegistryStore
         IDbTransaction? transaction = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Rejects Retired as input and never changes a retired row.</summary>
     Task UpdateStatusAsync(
         string serviceId,
         string viewName,
@@ -385,6 +393,8 @@ public interface IMvRegistryStore
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This registry store does not support atomic serving-status restoration.");
 
+    /// <summary>Uses the same initialization lock and transaction restrictions as
+    /// <see cref="RegisterAsync"/> and refuses retired targets.</summary>
     Task SetActiveAsync(
         string serviceId,
         string viewName,

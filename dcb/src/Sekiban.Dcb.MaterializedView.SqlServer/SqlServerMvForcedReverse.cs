@@ -41,7 +41,16 @@ public sealed partial class SqlServerMvRegistryStore
             ORDER BY view_version, logical_table;
             """);
 
-    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql;
+    internal override async Task<IAsyncDisposable?> AcquireWriteLockAsync(
+        SqlConnection connection, System.Data.Common.DbTransaction? transaction, CancellationToken ct)
+    {
+        await SqlServerMvInitializationLock.AcquireAsync(connection, transaction!, ct).ConfigureAwait(false);
+        return null;
+    }
+
+    internal override MvDbType? Provider => MvDbType.SqlServer;
+
+    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql with { Provider = MvDbType.SqlServer };
     protected override string LegacySetActiveSql => LegacyActiveUpsertSql;
     protected override SqlConnection CreateForcedReverseConnection() => new(_connectionString);
 }

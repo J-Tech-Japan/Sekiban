@@ -18,7 +18,10 @@ public sealed record MvActiveStatusRestoreSqlPlan(
     string RestoreStatusesSql,
     string SavepointSql,
     string RollbackSavepointSql,
-    string? ReleaseSavepointSql);
+    string? ReleaseSavepointSql)
+{
+    internal MvDbType? Provider { get; init; }
+}
 
 /// <summary>Raised when a caller-owned transaction cannot be returned to the operation savepoint.</summary>
 public sealed class MvActiveStatusRestoreTransactionAbortedException : InvalidOperationException
@@ -94,7 +97,7 @@ public static class MvActiveStatusRestoreExecution
             {
                 await using var connection = createConnection();
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(sql.Provider), cancellationToken).ConfigureAwait(false);
                 try
                 {
                     var result = await ExecuteInTransactionAsync(
@@ -395,7 +398,7 @@ public static class MvActiveStatusRestoreExecution
                     "The locked registry row identity differs from the serving-status restore request.");
             }
 
-            if (!expected.AllowedStatuses.Contains(row.Status))
+            if (row.Status == MvStatus.Retired || !expected.AllowedStatuses.Contains(row.Status))
             {
                 return row.Status == MvStatus.Faulted
                     ? MvActivationResult.Rejected(

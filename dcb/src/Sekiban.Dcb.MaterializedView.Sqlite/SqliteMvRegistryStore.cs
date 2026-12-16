@@ -173,6 +173,8 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
 
     public async Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? transaction = null, CancellationToken cancellationToken = default)
     {
+        if (entry.Status == MvStatus.Retired)
+            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(entry));
         const string sql = """
             INSERT INTO sekiban_mv_registry (
                 service_id,
@@ -196,7 +198,7 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
                 last_updated,
                 metadata
             )
-            VALUES (
+            SELECT
                 @ServiceId,
                 @ViewName,
                 @ViewVersion,
@@ -217,7 +219,10 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
                 @LastCatchUpSortableUniqueId,
                 @LastUpdated,
                 @Metadata
-            )
+            WHERE NOT EXISTS (
+                SELECT 1 FROM sekiban_mv_registry
+                WHERE service_id = @ServiceId AND view_name = @ViewName
+                  AND view_version = @ViewVersion AND status = 'retired')
             ON CONFLICT (service_id, view_name, view_version, logical_table) DO UPDATE SET
                 physical_table = excluded.physical_table,
                 last_updated = excluded.last_updated,
@@ -265,7 +270,9 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
             entry.Metadata
         };
 
-        await ExecuteAsync(sql, parameters, transaction, cancellationToken).ConfigureAwait(false);
+        await GuardWriteAsync(new(entry.ServiceId, entry.ViewName, entry.ViewVersion), transaction,
+            tx => tx.Connection!.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: cancellationToken)),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UpdatePositionAsync(
@@ -384,6 +391,8 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
         IDbTransaction? transaction = null,
         CancellationToken cancellationToken = default)
     {
+        if (status == MvStatus.Retired)
+            throw new ArgumentException("Use fenced retirement to write Retired.", nameof(status));
         const string sql = """
             UPDATE sekiban_mv_registry
             SET status = @Status,
@@ -391,6 +400,7 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND (
                     @Status <> 'catchingup'
                     OR NOT EXISTS (
@@ -627,6 +637,7 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND status = @ExpectedStatus
               AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
               AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;
@@ -654,6 +665,10 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
         var fencedCandidates = await transaction.Connection!.ExecuteAsync(
                 new CommandDefinition(fenceCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
+        if (await MvLifecycleSql.IsRetiredAsync((System.Data.Common.DbTransaction)transaction, MvDbType.Sqlite,
+                new(request.ServiceId, request.ViewName, request.ViewVersion), cancellationToken, lockActive: true)
+                .ConfigureAwait(false))
+            return CandidateSnapshotChanged();
         var matchingCandidates = await transaction.Connection!.ExecuteScalarAsync<int>(
                 new CommandDefinition(matchingCandidatesSql, parameters, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
@@ -711,6 +726,7 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
             WHERE service_id = @ServiceId
               AND view_name = @ViewName
               AND view_version = @ViewVersion
+              AND status <> 'retired'
               AND status = @ExpectedStatus
               AND current_checkpoint_truth = @ExpectedCurrentCheckpointTruth
               AND target_checkpoint_truth = @ExpectedTargetCheckpointTruth;

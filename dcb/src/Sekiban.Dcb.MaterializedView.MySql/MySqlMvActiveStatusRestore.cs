@@ -54,7 +54,7 @@ public sealed partial class MySqlMvRegistryStore
             request,
             transaction,
             CreateForcedReverseConnection,
-            ActiveStatusRestoreSql,
+            ActiveStatusRestoreSql with { Provider = MvDbType.MySql },
             FormatForcedReverseTimestamp(DateTimeOffset.UtcNow),
             cancellationToken);
 }

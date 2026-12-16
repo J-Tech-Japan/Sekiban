@@ -17,6 +17,9 @@ public sealed class SqliteMvExecutor : MvExecutorBase<SqliteConnection>, IMvExec
     private readonly IEventStore? _legacyEventStore;
     private readonly IServiceIdProvider? _legacyServiceIdProvider;
 
+    // The IMMEDIATE writer transaction is the initialization lock.
+    internal override bool SupportsVersionRetirement => true;
+
     protected override MvDbType DatabaseType => MvDbType.Sqlite;
 
     /// <summary>

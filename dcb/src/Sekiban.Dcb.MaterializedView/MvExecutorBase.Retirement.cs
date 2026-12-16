@@ -1,0 +1,42 @@
+using System.Data.Common;
+
+namespace Sekiban.Dcb.MaterializedView;
+
+public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecutor where TConnection : DbConnection
+{
+    internal virtual bool SupportsVersionRetirement => false;
+
+    bool IMvRetirementExecutor.SupportsRetirement => SupportsVersionRetirement && _registryStore.SupportsApplyLocking;
+
+    async Task<MvRetirementResult> IMvRetirementExecutor.RetireAsync(
+        MvTransitionIdentity identity, int expectedActiveVersion, CancellationToken ct)
+    {
+        var committing = false;
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var session = DatabaseType == MvDbType.MySql
+                ? await AcquireSessionLockAsync(connection, ct).ConfigureAwait(false) : null;
+            await using var tx = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(DatabaseType), ct)
+                .ConfigureAwait(false);
+            await using var transactionLock = DatabaseType == MvDbType.MySql
+                ? null : await AcquireInitializationLockAsync(connection, tx, ct).ConfigureAwait(false);
+            using var owner = MvLifecycleSql.EnterSession(DatabaseType, tx);
+            var outcome = await MvLifecycleSql.RetireAsync(tx, DatabaseType, identity, expectedActiveVersion, ct)
+                .ConfigureAwait(false);
+            if (outcome == MvRetirementOutcome.Retired)
+            {
+                MvLifecycleTestHooks.RetirementCommit.Value?.Invoke(false);
+                ct.ThrowIfCancellationRequested();
+                committing = true;
+                await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+                MvLifecycleTestHooks.RetirementCommit.Value?.Invoke(true);
+            }
+            return MvRetirementResult.From(outcome);
+        }
+        catch (Exception)
+        {
+            return MvRetirementResult.From(committing ? MvRetirementOutcome.CommitUnknown : MvRetirementOutcome.Aborted);
+        }
+    }
+}
