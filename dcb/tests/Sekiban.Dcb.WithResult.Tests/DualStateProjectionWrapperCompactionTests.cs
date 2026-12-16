@@ -126,6 +126,34 @@ public class DualStateProjectionWrapperCompactionTests
         Assert.Equal(0, GetPrivateCount(wrapper, "_allSafeEvents"));
     }
 
+    [Fact]
+    public void PromotionAfterCompaction_ReconcilesServedState_WhenEntireBufferIsSkipped()
+    {
+        var wrapper = CreateWrapper();
+        var accessor = (IDualStateAccessor)wrapper;
+        var now = DateTime.UtcNow;
+        var zero = new SortableUniqueId(new string('0', 48));
+        var future = SortableUniqueId.Generate(now.AddMinutes(1), Guid.Empty);
+
+        wrapper.ProcessEvent(CreateEvent(new CountedEvent(1), now), zero, _domainTypes);
+        wrapper.ProcessEvent(CreateEvent(new CountedEvent(2), now.AddSeconds(1)), future, _domainTypes);
+        accessor.CompactSafeHistory();
+
+        Assert.Equal(3, wrapper.GetUnsafeProjection(_domainTypes).State.Total);
+        Assert.Equal(2, accessor.UnsafeVersion);
+        Assert.False(ReadSignal<bool>(wrapper, "IsServedIdenticalToSafe"));
+        var versionBeforePromotion = wrapper.SafeVersion;
+        Assert.Equal(1, versionBeforePromotion);
+
+        var safe = wrapper.GetSafeProjection(future, _domainTypes);
+
+        Assert.Equal(versionBeforePromotion, wrapper.SafeVersion);
+        Assert.Equal("2", safe.State.Order);
+        Assert.Equal(safe.State, wrapper.GetUnsafeProjection(_domainTypes).State);
+        Assert.Equal(wrapper.SafeVersion, accessor.UnsafeVersion);
+        Assert.True(ReadSignal<bool>(wrapper, "IsServedIdenticalToSafe"));
+    }
+
     [Theory]
     [InlineData("restore")]
     [InlineData("compact-before")]

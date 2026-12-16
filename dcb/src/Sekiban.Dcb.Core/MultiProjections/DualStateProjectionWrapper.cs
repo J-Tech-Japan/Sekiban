@@ -462,11 +462,11 @@ public class DualStateProjectionWrapper<T>
         // the sorted collection makes arrival insertion O(log N) rather than re-sorting and re-folding N events per arrival.
         if (eventsToProcess.Count > 0)
         {
+            // Even an entirely skipped batch changes the buffer used to build the served state.
+            _servedStateDirty = true;
             if (_useIncrementalSafePromotion)
             {
-                var previousVersion = _safeVersion;
                 ApplyEventsIncrementally(eventsToProcess, domainTypes);
-                _servedStateDirty |= _safeVersion != previousVersion;
             }
             else
             {
