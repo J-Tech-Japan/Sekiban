@@ -220,6 +220,9 @@ internal static partial class MvGenerationSwitchAssertions
         await Expect(MvRetirementOutcome.RejectedActiveVersion, 2);
         await Expect(MvRetirementOutcome.RejectedActiveMismatch, expected: 3);
         await Expect(MvRetirementOutcome.NotFound, 3);
+        var oldTimestamp = DateTimeOffset.UtcNow.AddDays(-1);
+        foreach (var row in await store.GetEntriesAsync(ServiceId, ViewName, 1))
+            await store.RegisterAsync(row with { LastUpdated = oldTimestamp });
         var before = await store.GetEntriesAsync(ServiceId, ViewName, 1);
         var restore = MvActiveStatusRestoreRequest.FromEntries(ServiceId, ViewName, 1, 1, before);
         var entry = before[0];
@@ -243,8 +246,11 @@ internal static partial class MvGenerationSwitchAssertions
         {
             MvLifecycleTestHooks.RetirementCommit.Value = null;
         }
+        var committed = await store.GetEntriesAsync(ServiceId, ViewName, 1);
+        Assert.All(committed, row => Assert.True(row.LastUpdated > oldTimestamp.AddHours(1)));
         await Expect(MvRetirementOutcome.Retired);
         await Expect(MvRetirementOutcome.Retired);
+        Assert.Equal(committed, await store.GetEntriesAsync(ServiceId, ViewName, 1));
         await Expect(MvRetirementOutcome.RejectedActiveMismatch, expected: 3);
         await store.UpdateStatusAsync(ServiceId, ViewName, 1, MvStatus.Ready);
         await Assert.ThrowsAsync<MvVersionRetiredException>(() => store.RegisterAsync(entry));
@@ -483,10 +489,75 @@ public abstract partial class MvApplyRegistryGuardTests
         Assert.All(await EntriesAsync(host), e => Assert.Equal(MvStatus.Retired, e.Status));
     }
 
-    [SkippableFact]
-    public async Task RetirementRemovesOnlyTheOldRegistrationFromWorkerCycles()
+    [SkippableTheory]
+    [InlineData(MvStatus.Ready)]
+    [InlineData(MvStatus.CatchingUp)]
+    public async Task RetirementDuringEmptyCatchUpCompletion(MvStatus status)
     {
-        var (executor, retired, _) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        var (executor, host, _) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        await Registry.UpdateStatusAsync(Service, host.ViewName, 1, status);
+        await Registry.SetActiveAsync(Service, host.ViewName, 2);
+        var before = Assert.Single(await EntriesAsync(host));
+        Assert.Equal(status, before.Status);
+        Assert.False(before.CurrentCheckpointTruth.IsKnown);
+
+        // The empty read has completed. Pause before the transaction that would establish known-zero.
+        IReadOnlyList<MvRegistryEntry>? tombstone = null;
+        using var hook = MvLifecycleTestHooks.PushBeforeApplyTransaction(async (_, ct) =>
+        {
+            var other = CreateExecutor(MvInitializationMode.CreateOrEnsure);
+            var retirement = await Retirement(other, Registry).RetireAsync(host.ViewName, 1, 2, Service, ct);
+            Assert.Equal(MvRetirementOutcome.Retired, retirement.Outcome);
+            tombstone = await EntriesAsync(host);
+        });
+        var result = await ((IMvOrleansCatchUpExecutor)executor).CatchUpOnceForOrleansAsync(host, Service, Token);
+        Assert.Equal(MvCatchUpOutcome.Retired, result.Outcome);
+        Assert.Equal(MvStatus.Retired, result.ProjectionStatus!.Status);
+        Assert.False(result.IsFailure);
+        Assert.Equal(0, result.AppliedEvents);
+        Assert.NotNull(tombstone);
+        var retired = Assert.Single(tombstone);
+        Assert.Equal(MvStatus.Retired, retired.Status);
+        Assert.False(retired.CurrentCheckpointTruth.IsKnown);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() =>
+            ((IMvActivationExecutor)executor).TryActivateAsync(host, Service, Token));
+        Assert.Equal(tombstone, await EntriesAsync(host));
+        Assert.Equal(2, (await Registry.GetActiveAsync(Service, host.ViewName))!.ActiveVersion);
+    }
+
+    private sealed class RejectInitialization(string view) : IMvSqlStatementPolicy
+    {
+        public ValueTask<MvSqlPolicyDecision> EvaluateAsync(MvSqlStatementContext context, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(context.ViewName == view && context.Phase == MvSqlStatementPhase.Initialization
+                ? MvSqlPolicyDecision.Reject("Initialization denied")
+                : MvSqlPolicyDecision.Allow());
+    }
+
+    private sealed class ThrowingProjector : IMaterializedViewProjector
+    {
+        public string ViewName => VerifiedBatchCounterProjector.View;
+        public int ViewVersion => 1;
+        public Task InitializeAsync(IMvInitContext context, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Obsolete initializer");
+        public Task<IReadOnlyList<MvSqlStatement>> ApplyToViewAsync(
+            Events.Event ev, IMvApplyContext context, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetirementRemovesOnlyTheOldRegistrationFromWorkerCycles(bool throws)
+    {
+        var (_, retired, _) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        var executor = CreateExecutor(MvInitializationMode.CreateOrEnsure, policy: new RejectInitialization(retired.ViewName));
+        if (throws)
+        {
+            retired = new NativeMvApplyHost(new ThrowingProjector(), fixture.DomainTypes.EventTypes, fixture.DatabaseTypeForTests);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => executor.InitializeAsync(retired, Service));
+        }
+        else
+            await Assert.ThrowsAsync<MvSqlPolicyRejectedException>(() => executor.InitializeAsync(retired, Service));
         await Registry.SetActiveAsync(Service, retired.ViewName, 2);
         Assert.Equal(MvRetirementOutcome.Retired,
             (await Retirement(executor, Registry).RetireAsync(retired.ViewName, 1, 2)).Outcome);

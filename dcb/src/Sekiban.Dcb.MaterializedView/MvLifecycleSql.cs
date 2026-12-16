@@ -65,8 +65,11 @@ internal static class MvLifecycleSql
                 .ConfigureAwait(false) == 0)
             return MvRetirementOutcome.NotFound;
 
+        var now = DateTime.UtcNow;
+        parameters["Now"] = db == MvDbType.Sqlite ? now.ToString("O") : now;
         await MvDbCommandHelper.ExecuteNonQueryAsync(tx,
-            "UPDATE sekiban_mv_registry SET status = 'retired' WHERE " + Version, parameters, ct).ConfigureAwait(false);
+            "UPDATE sekiban_mv_registry SET status = 'retired', last_updated = @Now WHERE " + Version +
+            " AND status <> 'retired'", parameters, ct).ConfigureAwait(false);
         return MvRetirementOutcome.Retired;
     }
 

@@ -400,12 +400,13 @@ public abstract partial class MvApplyRegistryGuardTests(MultiProviderFixtureBase
         return (CreateExecutor(mode), host, events);
     }
 
-    private IMvExecutor CreateExecutor(MvInitializationMode mode, IMvExecutionObserver? observer = null, IMvRegistryStore? registry = null, WarningLog? log = null)
+    private IMvExecutor CreateExecutor(MvInitializationMode mode, IMvExecutionObserver? observer = null, IMvRegistryStore? registry = null, WarningLog? log = null,
+        IMvSqlStatementPolicy? policy = null)
     {
         var options = Options.Create(new MvOptions
         {
             ServiceId = Service, InitializationMode = mode, SafeWindowMs = 0, BatchSize = 100,
-            SqlStatementPolicyMode = MvSqlStatementPolicyMode.Enforced, SqlStatementPolicy = new RecordingAllowPolicy(),
+            SqlStatementPolicyMode = MvSqlStatementPolicyMode.Enforced, SqlStatementPolicy = policy ?? new RecordingAllowPolicy(),
             ExecutionObserver = observer, SqlServerInspectionConnectionString = fixture.InspectionConnectionStringForTests
         });
         var cs = fixture.ConnectionStringForTests;

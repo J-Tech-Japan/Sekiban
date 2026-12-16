@@ -343,6 +343,27 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
                 new MvTransitionIdentity(serviceId, host.ViewName, host.ViewVersion));
         }
 
+        if (SupportsVersionRetirement)
+        {
+            IReadOnlyList<MvRegistryEntry>? entries = null;
+            try
+            {
+                // Avoid creating a SQLite file on a probe. CreateOrEnsure does not require a
+                // separate SQL Server inspection principal.
+                entries = DatabaseType != MvDbType.SqlServer && _registryStore is IMvReadOnlyMvInspector inspector
+                    ? await inspector.ReadRegistryEntriesAsync(
+                        serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false)
+                    : await _registryStore.GetEntriesAsync(
+                        serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Infrastructure may not exist yet. The check under the initialization lock is authoritative.
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            if (entries is not null) MvVersionRetiredException.ThrowIfRetired(entries);
+        }
+
         var statements = await host.InitializeAsync(bindings, cancellationToken).ConfigureAwait(false);
         await AuthorizeStatementsAsync(
                 serviceId,
