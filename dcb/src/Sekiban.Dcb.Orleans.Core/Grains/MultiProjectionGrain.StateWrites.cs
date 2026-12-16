@@ -35,14 +35,13 @@ public partial class MultiProjectionGrain
         _host?.RestoreFault(_projectionFault);
     }
 
-    // One retry budget per logical write. Capture the activation baseline once, never from a conflict read.
+    // One retry budget per logical write. Read the activation baseline under the gate on each attempt.
     private async Task<GrainStateWriteOutcome> WriteWithRetryAsync(
         GrainStateWriteKind kind,
         Action<MultiProjectionGrainState> mutate,
         Func<IReadOnlyMultiProjectionGrainState, bool>? guard = null,
         Func<Task>? beforeWrite = null)
     {
-        var expected = _stateStore.Tracked;
         var invalidated = false;
         async Task RunOnceAsync()
         {
@@ -62,6 +61,15 @@ public partial class MultiProjectionGrain
             bool Matches(IReadOnlyMultiProjectionGrainState value)
             {
                 var current = (MultiProjectionGrainStateSnapshot)value;
+                var expected = _stateStore.Tracked;
+                // A peer's first fault can also advance the checkpoint revision and projector version.
+                if (kind == GrainStateWriteKind.RebuildMarker && !string.IsNullOrEmpty(current.FaultEventId))
+                {
+                    AdoptStoredFault(current);
+                    if (_markerPinned) ReleaseStatePin();
+                    return false;
+                }
+
                 stale = !expected.SameCheckpoint(current);
                 if (kind == GrainStateWriteKind.FaultDescriptor && !string.IsNullOrEmpty(current.FaultEventId))
                 {
@@ -77,12 +85,6 @@ public partial class MultiProjectionGrain
                 if (stale) return false;
                 if (kind == GrainStateWriteKind.RebuildMarker)
                 {
-                    if (!string.IsNullOrEmpty(current.FaultEventId))
-                    {
-                        AdoptStoredFault(current);
-                        if (_markerPinned) ReleaseStatePin();
-                        return false;
-                    }
                     if (current.RebuildRequired)
                     {
                         _stateStore.AdoptMarkerUnderGate();
@@ -100,6 +102,7 @@ public partial class MultiProjectionGrain
             {
                 if (kind == GrainStateWriteKind.FaultDescriptor && !string.IsNullOrEmpty(candidate.FaultEventId))
                     return;
+                var expected = _stateStore.Tracked;
                 mutate(candidate);
                 if (kind is GrainStateWriteKind.Checkpoint or GrainStateWriteKind.OperatorReset
                     or GrainStateWriteKind.ProjectorVersion ||

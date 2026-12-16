@@ -83,7 +83,31 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.Equal(1, store.Committed.EventsProcessed);
     }
 
+    [Fact]
+    public async Task Conflict_queued_write_accepts_own_checkpoint_committed_before_gate_entry()
+    {
+        var peer = new ConcurrentWriter();
+        var grain = CreateGrain(new ProductionCatchUpEventStore([0]), persistentState: peer.Provider);
+        var runtime = ObserveRuntime(grain);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        peer.Provider.NextWrite = () => release.Task;
+        Task<bool> Checkpoint(long count) => (Task<bool>)InvokePrivateTaskAsync(grain,
+            "WriteOrleansStateWithRetryAsync", [(Action<MultiProjectionGrainState>)(s => s.EventsProcessed = count)]);
+
+        var first = Checkpoint(1);
+        var queued = Checkpoint(2);
+        Assert.False(queued.IsCompleted);
+        release.SetResult();
+        Assert.True(await first);
+        Assert.True(await queued);
+        Assert.Equal(2, peer.Provider.State.EventsProcessed);
+        Assert.Equal(2, peer.Provider.State.CheckpointRevision);
+        Assert.DoesNotContain("deactivate", runtime.Calls);
+    }
+
     [Theory]
+    [InlineData(1, "first-fault")]
+    [InlineData(3, "first-fault")]
     [InlineData(1, "metadata")]
     [InlineData(3, "metadata")]
     [InlineData(1, "marker")]
@@ -117,6 +141,12 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 s.RebuildRequired = true;
                 s.RebuildOffendingEventId = "peer";
                 s.RebuildOffendingPosition = "peer-position";
+            }
+            if (change == "first-fault")
+            {
+                s.ProjectorVersion = "v1";
+                s.CheckpointRevision++;
+                SetPeerFault(s);
             }
             if (change is "fault" or "both") SetPeerFault(s);
         }, conflicts);
