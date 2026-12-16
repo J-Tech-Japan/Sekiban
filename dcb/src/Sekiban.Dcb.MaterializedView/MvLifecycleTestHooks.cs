@@ -6,6 +6,7 @@ namespace Sekiban.Dcb.MaterializedView;
 /// </summary>
 internal static class MvLifecycleTestHooks
 {
+    internal static readonly AsyncLocal<int?> MySqlLockWaitSeconds = new();
     internal static readonly AsyncLocal<Action<bool>?> RetirementCommit = new();
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyTransaction = new();
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyLockRead = new();
@@ -77,5 +78,7 @@ internal enum MvLifecycleLockPoint
 {
     ActivationRegistry = 0,
     ForcedReverseRegistry = 1,
-    ApplyRegistry = 2
+    ApplyRegistry = 2,
+    Retirement = 3,
+    GuardedWrite = 4
 }

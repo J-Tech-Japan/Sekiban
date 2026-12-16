@@ -39,6 +39,9 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         _executionObserver = _options.ExecutionObserver;
     }
 
+    private IsolationLevel LifecycleIsolation =>
+        MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null);
+
     protected IMvRegistryStore RegistryStore => _registryStore;
 
     protected MvOptions Options => _options;
@@ -354,13 +357,13 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         await _registryStore.EnsureInfrastructureAsync(cancellationToken).ConfigureAwait(false);
 
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(
-            MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
         await using var initializationLock = await AcquireInitializationLockAsync(
             connection, transaction, cancellationToken).ConfigureAwait(false);
         try
         {
-            using var owner = MvLifecycleSql.EnterSession(DatabaseType, transaction);
+            using var owner = SupportsVersionRetirement && initializationLock is not null
+                ? MvLifecycleSql.EnterSession(DatabaseType, transaction) : null;
             if (SupportsVersionRetirement && await MvLifecycleSql.IsRetiredAsync(transaction, DatabaseType,
                     new(serviceId, host.ViewName, host.ViewVersion), cancellationToken).ConfigureAwait(false))
                 throw new MvVersionRetiredException();
@@ -428,6 +431,10 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         {
             existingEntries = await inspector.ReadRegistryEntriesAsync(
                 serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+        }
+        catch (MvInitializationException ex)
+        {
+            return MvSchemaVerificationResult.Failed(ex.Failure.Reason, ex.Failure.Message);
         }
         catch (DbException)
         {
@@ -1267,7 +1274,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         {
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
-            await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
             if (!await LockAndCheckApplyAsync(host, serviceId, transaction,
                     NormalizeRegistryPosition(originalEntries ?? []), originalEntries is not null, cancellationToken).ConfigureAwait(false))
             {
@@ -1459,7 +1466,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         MvLifecycleTestHooks.InvokeBeforeApplyOpen();
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
         if (!await LockAndCheckApplyAsync(host, serviceId, transaction, expectedPosition,
                 source != MvApplySource.Stream, cancellationToken).ConfigureAwait(false))
         {
@@ -1569,7 +1576,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
     {
         var (host, serviceId, bindings, source, capabilities, currentPosition, apply) = context;
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(SupportsVersionRetirement ? DatabaseType : null), cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
         if (!await LockAndCheckApplyAsync(host, serviceId, transaction, currentPosition,
                 source != MvApplySource.Stream, cancellationToken).ConfigureAwait(false))
         {

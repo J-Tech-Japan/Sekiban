@@ -72,9 +72,17 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersi
             return MvRetirementResult.From(MvRetirementOutcome.NotSupported);
 
         identity = identity with { ServiceId = ValidateServiceId(serviceId) };
-        return await InLaneAsync(identity.ServiceId, viewName,
-            () => executor.RetireAsync(identity, expectedActiveVersion, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await InLaneAsync(identity.ServiceId, viewName,
+                () => executor.RetireAsync(identity, expectedActiveVersion, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Cancellation while waiting for the lane never reached the database.
+            return MvRetirementResult.From(MvRetirementOutcome.Aborted);
+        }
     }
 
     public async Task PrepareGenerationAsync(

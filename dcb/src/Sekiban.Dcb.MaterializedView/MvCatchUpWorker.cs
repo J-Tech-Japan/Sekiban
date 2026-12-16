@@ -194,11 +194,6 @@ public sealed class MvCatchUpWorker : BackgroundService
         foreach (var registration in _registrations.ToArray())
         {
             var projectorResult = await ProcessProjectorAsync(registration, stoppingToken).ConfigureAwait(false);
-            if (projectorResult.ProjectionStatus.Status == MvStatus.Retired)
-            {
-                RemoveRetired(registration);
-                continue;
-            }
             lastSnapshot = projectorResult.ProjectionStatus;
             if (_statusPublisher is not null)
             {
@@ -212,6 +207,11 @@ public sealed class MvCatchUpWorker : BackgroundService
                     .ConfigureAwait(false);
             }
 
+            if (projectorResult.ProjectionStatus.Status == MvStatus.Retired)
+            {
+                RemoveRetired(registration);
+                continue;
+            }
             if (projectorResult.ShouldStop)
             {
                 return projectorResult;

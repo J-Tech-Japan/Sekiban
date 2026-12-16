@@ -14,7 +14,9 @@ internal sealed class MySqlMvInitializationLock(MySqlConnection connection, IDbT
         MySqlConnection connection, IDbTransaction? transaction, CancellationToken cancellationToken)
     {
         var acquired = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
-            "SELECT GET_LOCK(@Name, 60);", new { Name }, transaction, cancellationToken: cancellationToken)).ConfigureAwait(false);
+            "SELECT GET_LOCK(@Name, @WaitSeconds);",
+            new { Name, WaitSeconds = MvLifecycleTestHooks.MySqlLockWaitSeconds.Value ?? 60 },
+            transaction, commandTimeout: 65, cancellationToken: cancellationToken)).ConfigureAwait(false);
         if (acquired != 1) throw new TimeoutException("Could not acquire MV initialization lock.");
         return new MySqlMvInitializationLock(connection, transaction);
     }

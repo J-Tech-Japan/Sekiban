@@ -26,19 +26,6 @@ public sealed record MvActiveGenerationStatus(
     [property: Id(5)] string? SwitchReason,
     [property: Id(6)] DateTimeOffset? SwitchedAtUtc);
 
-[GenerateSerializer]
-internal record struct RetirementSurrogate([property: Id(0)] int Outcome, [property: Id(1)] string Message);
-
-[RegisterConverter]
-internal sealed class RetirementConverter : IConverter<MvRetirementResult, RetirementSurrogate>
-{
-    public MvRetirementResult ConvertFromSurrogate(in RetirementSurrogate value) =>
-        new((MvRetirementOutcome)value.Outcome, value.Message);
-
-    public RetirementSurrogate ConvertToSurrogate(in MvRetirementResult value) =>
-        new((int)value.Outcome, value.Message);
-}
-
 public interface IMvVersionRetirementGrain : IGrainWithStringKey
 {
     Task<MvRetirementResult> RetireAsync(int viewVersion, int expectedActiveVersion);

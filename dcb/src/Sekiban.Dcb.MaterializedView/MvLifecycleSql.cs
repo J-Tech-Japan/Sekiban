@@ -53,6 +53,7 @@ internal static class MvLifecycleSql
         await MvDbCommandHelper.CountRowsAsync(tx,
             LockRead(db, "logical_table", "sekiban_mv_registry", View + " ORDER BY view_version, logical_table"),
             parameters, ct).ConfigureAwait(false);
+        await MvLifecycleTestHooks.InvokeAfterRegistryLockAsync(MvLifecycleLockPoint.Retirement, ct).ConfigureAwait(false);
         var active = await LockActiveAsync(tx, db, id, ct).ConfigureAwait(false);
         if (active is null) return MvRetirementOutcome.RejectedNoActiveVersion;
         if (active != expectedActiveVersion) return MvRetirementOutcome.RejectedActiveMismatch;

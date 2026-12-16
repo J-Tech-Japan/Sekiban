@@ -37,7 +37,19 @@ public enum MvRetirementOutcome
 [Serializable]
 public sealed record MvRetirementResult(MvRetirementOutcome Outcome, string Message)
 {
-    internal static MvRetirementResult From(MvRetirementOutcome outcome) => new(outcome, outcome.ToString());
+    internal static MvRetirementResult From(MvRetirementOutcome outcome) => new(outcome, outcome switch
+    {
+        MvRetirementOutcome.Retired => "The version is retired. Physical tables remain in place.",
+        MvRetirementOutcome.RejectedNotEnabled => "Version retirement is disabled.",
+        MvRetirementOutcome.NotSupported => "This host does not support version retirement.",
+        MvRetirementOutcome.RejectedActiveVersion => "The active version cannot be retired.",
+        MvRetirementOutcome.RejectedActiveMismatch => "The active version differs from the expected version.",
+        MvRetirementOutcome.RejectedNoActiveVersion => "The view has no active version.",
+        MvRetirementOutcome.NotFound => "The version has no registry entries.",
+        MvRetirementOutcome.Aborted => "Retirement aborted before commit. Retry the operation.",
+        MvRetirementOutcome.CommitUnknown => "Commit was not acknowledged. Check registry status or retry with the current active version.",
+        _ => throw new ArgumentOutOfRangeException(nameof(outcome))
+    });
 }
 
 public sealed class MvVersionRetiredException() : InvalidOperationException("The materialized-view version is retired.")

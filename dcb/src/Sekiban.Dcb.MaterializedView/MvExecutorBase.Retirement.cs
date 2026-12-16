@@ -12,6 +12,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
         MvTransitionIdentity identity, int expectedActiveVersion, CancellationToken ct)
     {
         var committing = false;
+        var acknowledged = false;
         try
         {
             await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
@@ -31,11 +32,14 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
                 committing = true;
                 await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                 MvLifecycleTestHooks.RetirementCommit.Value?.Invoke(true);
+                acknowledged = true;
             }
             return MvRetirementResult.From(outcome);
         }
         catch (Exception)
         {
+            // A cleanup failure after acknowledgment cannot undo a committed tombstone.
+            if (acknowledged) return MvRetirementResult.From(MvRetirementOutcome.Retired);
             return MvRetirementResult.From(committing ? MvRetirementOutcome.CommitUnknown : MvRetirementOutcome.Aborted);
         }
     }

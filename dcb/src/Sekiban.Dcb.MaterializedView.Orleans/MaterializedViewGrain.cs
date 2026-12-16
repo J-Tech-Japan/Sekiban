@@ -220,15 +220,18 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     private async Task<bool> InspectRetirementAsync(CancellationToken ct)
     {
         if (_retired) return true;
-        ResolveIdentity();
+        var capabilities = ResolveCapabilities(MvTransition.VerifyInitialization);
+        // VerifyOnly cannot fall back to an ordinary connection on a store without an inspector.
+        if (capabilities.UsesReadOnlyInspection && _registryStore is not IMvReadOnlyMvInspector) return false;
         try
         {
-            var entries = _registryStore is IMvReadOnlyMvInspector inspector
+            var entries = capabilities.RequiresVerification && _registryStore is IMvReadOnlyMvInspector inspector
                 ? await inspector.ReadRegistryEntriesAsync(_serviceId!, _viewName!, _viewVersion, ct)
                 : await _registryStore.GetEntriesAsync(_serviceId!, _viewName!, _viewVersion, ct);
             if (entries.Any(row => row.Status == MvStatus.Retired)) MarkRetired();
         }
-        catch (System.Data.Common.DbException) when (!_started && _registryStore is IMvReadOnlyMvInspector)
+        catch (System.Data.Common.DbException) when (!_started && capabilities.AllowsInfrastructureEnsure &&
+                                                     _registryStore is IMvReadOnlyMvInspector)
         {
             // A fresh database may not have a registry yet. Leave provisioning to initialization.
             var schema = await ((IMvReadOnlyMvInspector)_registryStore).VerifySchemaAsync(
@@ -307,8 +310,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     public async Task RefreshAsync()
     {
-        if (await InspectRetirementAsync(CancellationToken.None)) return;
         var capabilities = ResolveCapabilities(MvTransition.Refresh);
+        if (await InspectRetirementAsync(CancellationToken.None)) return;
         if (!capabilities.AllowsLifecycleDml)
         {
             throw MvModeCapabilities.CreateRefusal(
@@ -919,6 +922,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _host!.ViewName,
             _host.ViewVersion,
             cancellationToken);
+        MvVersionRetiredException.ThrowIfRetired(entries);
         _publicationSnapshot = MvProjectionStatusSnapshot.FromEntries(entries);
         if (entries.Count == 0 || entries.Any(entry => !entry.CurrentCheckpointTruth.IsKnown))
         {
@@ -1321,6 +1325,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         var entries = capabilities.UsesReadOnlyInspection && _registryStore is IMvReadOnlyMvInspector inspector
             ? await inspector.ReadRegistryEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken)
             : await _registryStore.GetEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken);
+        MvVersionRetiredException.ThrowIfRetired(entries);
         _publicationSnapshot = MvProjectionStatusSnapshot.FromEntries(entries);
         var currentPosition = entries
             .Select(entry => entry.CurrentCheckpointTruth.IsKnown ? entry.CurrentCheckpointTruth.PositionValue : null)

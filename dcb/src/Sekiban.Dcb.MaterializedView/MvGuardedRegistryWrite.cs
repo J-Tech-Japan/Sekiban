@@ -19,6 +19,7 @@ public abstract partial class MvForcedReverseRegistryStoreBase<TConnection> wher
         {
             if (await MvLifecycleSql.IsRetiredAsync(tx, db, id, ct).ConfigureAwait(false))
                 throw new MvVersionRetiredException();
+            await MvLifecycleTestHooks.InvokeAfterRegistryLockAsync(MvLifecycleLockPoint.GuardedWrite, ct).ConfigureAwait(false);
             await write(tx).ConfigureAwait(false);
         }
 
