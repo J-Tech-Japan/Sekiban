@@ -490,6 +490,9 @@ public sealed partial class SqliteMvRegistryStore : MvForcedReverseRegistryStore
 
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        if (await MvQueryRead.ReadTombstonesAsync(connection, serviceId, viewName, viewVersion,
+                _catalogCommandRecorder, cancellationToken, sqlite: true).ConfigureAwait(false) is { } tombstones)
+            return tombstones;
         var rows = await connection.QueryAsync(
             CatalogCommand(sql, new { ServiceId = serviceId, ViewName = viewName, ViewVersion = viewVersion }, cancellationToken))
             .ConfigureAwait(false);

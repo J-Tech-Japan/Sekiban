@@ -104,6 +104,11 @@ public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
             ServiceId = service, ViewName = view, ViewVersion = 1, LogicalTable = "main",
             PhysicalTable = "removed", Status = MvStatus.Ready, LastUpdated = DateTimeOffset.UtcNow
         });
+        await using (var connection = await fixture.OpenConnectionAsync())
+            await connection.ExecuteAsync("""
+                UPDATE sekiban_mv_registry SET current_checkpoint_truth = '{}'
+                WHERE service_id = @service AND view_name = @view AND view_version = 1
+                """, new { service, view });
         await registry.SetActiveAsync(service, view, 2);
         var storage = fixture.Services.GetRequiredService<IMvStorageInfoProvider>();
         var options = Options.Create(new MvOptions { ServiceId = service, EnableVersionRetirement = true });
@@ -687,15 +692,25 @@ public abstract partial class MvApplyRegistryGuardTests
         Assert.All(await EntriesAsync(retired), row => Assert.Equal(MvStatus.Retired, row.Status));
     }
 
-    [SkippableFact]
-    public async Task RetirementPrecedesVerificationAndHostResolutionEvenAfterManualCleanup()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetirementPrecedesVerificationAndHostResolutionEvenAfterManualCleanup(bool malformed)
     {
         var (executor, host, events) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        var live = new NativeMvApplyHost(new CrossProviderWeatherForecastMvV1(),
+            fixture.DomainTypes.EventTypes, fixture.DatabaseTypeForTests);
+        await executor.InitializeAsync(live, Service);
+        await using var connection = await fixture.OpenConnectionAsync();
+        if (malformed)
+            await connection.ExecuteAsync("""
+                UPDATE sekiban_mv_registry SET current_checkpoint_truth = '{}'
+                WHERE service_id = @Service AND view_name = @ViewName AND view_version = 1
+                """, new { Service, host.ViewName });
         await Registry.SetActiveAsync(Service, host.ViewName, 2);
         Assert.Equal(MvRetirementOutcome.Retired,
             (await Retirement(executor, Registry).RetireAsync(host.ViewName, 1, 2)).Outcome);
-        var before = await EntriesAsync(host);
-        await using var connection = await fixture.OpenConnectionAsync();
+        var before = malformed ? null : await EntriesAsync(host);
         var table = VerifiedBatchSafetySupport.CounterTableName();
         await connection.ExecuteAsync($"DROP TABLE {table}");
         foreach (var mode in Enum.GetValues<MvInitializationMode>())
@@ -725,18 +740,21 @@ public abstract partial class MvApplyRegistryGuardTests
             Assert.False(status.IsCatchUpActive || status.CatchUpHalted);
             Assert.Null(status.LastError);
 
-            var factory = new RetirementHosts(host);
+            var factory = new RetirementHosts(host, live);
             var stopped = new RetirementLog();
             using var worker = new MvCatchUpWorker(factory, current, options, stopped);
             await worker.StartAsync(Token);
             await stopped.Removed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (mode == MvInitializationMode.VerifyOnly)
                 await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            else
+                await factory.NextCycle.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await worker.StopAsync(Token);
             Assert.False(worker.ExecuteTask!.IsFaulted);
             await worker.RunCatchUpCycleAsync(Token);
-            Assert.Equal(1, factory.Calls);
-            Assert.Equal(before, await EntriesAsync(host));
+            Assert.Equal(1, factory.FirstHostCalls);
+            Assert.True(factory.Calls >= 2);
+            if (before is not null) Assert.Equal(before, await EntriesAsync(host));
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => connection.ExecuteAsync($"SELECT * FROM {table}"));
         }
     }

@@ -499,6 +499,9 @@ public sealed partial class SqlServerMvRegistryStore : MvForcedReverseRegistrySt
 
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        if (await MvQueryRead.ReadTombstonesAsync(connection, serviceId, viewName, viewVersion,
+                _catalogCommandRecorder, cancellationToken).ConfigureAwait(false) is { } tombstones)
+            return tombstones;
         _catalogCommandRecorder?.Invoke(sql);
         return await MvQueryRead.RowsAsync(connection, sql, serviceId, viewName, viewVersion, MapEntry, cancellationToken)
             .ConfigureAwait(false);

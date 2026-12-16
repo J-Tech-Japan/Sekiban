@@ -493,6 +493,9 @@ public sealed partial class MySqlMvRegistryStore : MvForcedReverseRegistryStoreB
         {
             await SetReadOnlySessionAsync(connection, cancellationToken).ConfigureAwait(false);
         }
+        if (await MvQueryRead.ReadTombstonesAsync(connection, serviceId, viewName, viewVersion,
+                _catalogCommandRecorder, cancellationToken).ConfigureAwait(false) is { } tombstones)
+            return tombstones;
         _catalogCommandRecorder?.Invoke(sql);
         return await MvQueryRead.RowsAsync(connection, sql, serviceId, viewName, viewVersion, MapEntry, cancellationToken)
             .ConfigureAwait(false);

@@ -356,9 +356,9 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
                 // separate SQL Server inspection principal.
                 entries = DatabaseType != MvDbType.SqlServer && _registryStore is IMvReadOnlyMvInspector inspector
                     ? await inspector.InspectCommittedEntriesAsync(
-                        serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false)
+                        serviceId, host.ViewName, host.ViewVersion, cancellationToken, MvQueryRead.ReadKind.TombstonesOnly).ConfigureAwait(false)
                     : await _registryStore.GetCommittedEntriesAsync(
-                        serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+                        serviceId, host.ViewName, host.ViewVersion, cancellationToken, MvQueryRead.ReadKind.TombstonesOnly).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -455,7 +455,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         try
         {
             existingEntries = await inspector.InspectCommittedEntriesAsync(
-                serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+                serviceId, host.ViewName, host.ViewVersion, cancellationToken, MvQueryRead.ReadKind.CheckRetirementFirst).ConfigureAwait(false);
         }
         catch (MvInitializationException ex)
         {
@@ -505,7 +505,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         if (existingEntries is null)
         {
             existingEntries = await inspector.InspectCommittedEntriesAsync(
-                serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+                serviceId, host.ViewName, host.ViewVersion, cancellationToken, MvQueryRead.ReadKind.CheckRetirementFirst).ConfigureAwait(false);
             MvVersionRetiredException.ThrowIfRetired(existingEntries);
         }
 
@@ -620,10 +620,10 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
                         "The configured materialized-view provider does not expose a dedicated read-only inspector."));
             }
 
-            return inspector.InspectCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken);
+            return inspector.InspectCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken, MvQueryRead.ReadKind.CheckRetirementFirst);
         }
 
-        return _registryStore.GetCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken);
+        return _registryStore.GetCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken, MvQueryRead.ReadKind.CheckRetirementFirst);
     }
 
     private Task<MvActiveEntry?> ReadActiveAsync(

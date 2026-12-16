@@ -7,15 +7,18 @@ namespace Sekiban.Dcb.MaterializedView;
 // Each read ends before grain startup or the next validation read.
 internal static class MvQueryRead
 {
-    private static readonly AsyncLocal<bool> Committed = new();
+    internal enum ReadKind { Default, Committed, TombstonesOnly, CheckRetirementFirst }
+    private static readonly AsyncLocal<ReadKind> Kind = new();
 
     internal static Task<IReadOnlyList<MvRegistryEntry>> GetCommittedEntriesAsync(
-        this IMvRegistryStore store, string serviceId, string viewName, int version, CancellationToken ct) =>
-        RunAsync(() => store.GetEntriesAsync(serviceId, viewName, version, ct));
+        this IMvRegistryStore store, string serviceId, string viewName, int version, CancellationToken ct,
+        ReadKind kind = ReadKind.Committed) =>
+        RunAsync(() => store.GetEntriesAsync(serviceId, viewName, version, ct), kind);
 
     internal static Task<IReadOnlyList<MvRegistryEntry>> InspectCommittedEntriesAsync(
-        this IMvReadOnlyMvInspector inspector, string serviceId, string viewName, int version, CancellationToken ct) =>
-        RunAsync(() => inspector.ReadRegistryEntriesAsync(serviceId, viewName, version, ct));
+        this IMvReadOnlyMvInspector inspector, string serviceId, string viewName, int version, CancellationToken ct,
+        ReadKind kind = ReadKind.Committed) =>
+        RunAsync(() => inspector.ReadRegistryEntriesAsync(serviceId, viewName, version, ct), kind);
 
     internal static async Task<bool> IsRetiredAsync(IMvRegistryStore store, MvModeCapabilities capabilities,
         MvTransitionIdentity id, CancellationToken ct)
@@ -26,8 +29,8 @@ internal static class MvQueryRead
                 "The configured materialized-view provider does not expose a dedicated read-only inspector."));
 
         var entries = capabilities.RequiresVerification && store is IMvReadOnlyMvInspector inspector
-            ? await inspector.InspectCommittedEntriesAsync(id.ServiceId, id.ViewName, id.ViewVersion, ct).ConfigureAwait(false)
-            : await store.GetCommittedEntriesAsync(id.ServiceId, id.ViewName, id.ViewVersion, ct).ConfigureAwait(false);
+            ? await inspector.InspectCommittedEntriesAsync(id.ServiceId, id.ViewName, id.ViewVersion, ct, ReadKind.TombstonesOnly).ConfigureAwait(false)
+            : await store.GetCommittedEntriesAsync(id.ServiceId, id.ViewName, id.ViewVersion, ct, ReadKind.TombstonesOnly).ConfigureAwait(false);
         return entries.Any(row => row.Status == MvStatus.Retired);
     }
 
@@ -42,19 +45,43 @@ internal static class MvQueryRead
     private static TransactionScope SuppressAmbient() =>
         new(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
 
-    internal static async Task<T> RunAsync<T>(Func<Task<T>> read)
+    internal static async Task<T> RunAsync<T>(Func<Task<T>> read, ReadKind kind = ReadKind.Committed)
     {
         using var scope = SuppressAmbient();
-        var previous = Committed.Value;
-        Committed.Value = true;
+        var previous = Kind.Value;
+        Kind.Value = kind;
         try
         {
             return await read().ConfigureAwait(false);
         }
         finally
         {
-            Committed.Value = previous;
+            Kind.Value = previous;
         }
+    }
+
+    // Keep the provider's connection and inspection principal. Only a live version with
+    // CheckRetirementFirst should continue to the full checkpoint-bearing projection.
+    internal static async Task<IReadOnlyList<MvRegistryEntry>?> ReadTombstonesAsync(
+        DbConnection connection, string serviceId, string viewName, int version, Action<string>? record,
+        CancellationToken ct, bool sqlite = false)
+    {
+        if (Kind.Value is not (ReadKind.TombstonesOnly or ReadKind.CheckRetirementFirst)) return null;
+
+        const string sql = """
+            SELECT logical_table, status FROM sekiban_mv_registry
+            WHERE service_id = @ServiceId AND view_name = @ViewName
+              AND view_version = @ViewVersion AND status = 'retired';
+            """;
+        record?.Invoke(sql);
+        // SQLite's implicit statement transaction reads committed data without acquiring a writer lock.
+        var rows = await RowsAsync(connection, sql, serviceId, viewName, version,
+            row => new MvRegistryEntry
+            {
+                ServiceId = serviceId, ViewName = viewName, ViewVersion = version,
+                LogicalTable = (string)row["logical_table"]!, Status = MvStatus.Retired
+            }, ct, sqlite).ConfigureAwait(false);
+        return rows.Count > 0 || Kind.Value == ReadKind.TombstonesOnly ? rows : null;
     }
 
     internal static async Task<MvActiveEntry?> ActiveAsync(
@@ -81,10 +108,10 @@ internal static class MvQueryRead
 
     internal static async Task<IReadOnlyList<T>> RowsAsync<T>(
         DbConnection connection, string sql, string serviceId, string viewName, int? version,
-        Func<IReadOnlyDictionary<string, object?>, T> map, CancellationToken ct)
+        Func<IReadOnlyDictionary<string, object?>, T> map, CancellationToken ct, bool sqlite = false)
     {
         // Disposal ends this single read. Ordinary registry and inspector calls keep their defaults.
-        await using var tx = Committed.Value
+        await using var tx = !sqlite && Kind.Value != ReadKind.Default
             ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct).ConfigureAwait(false)
             : null;
         await using var command = connection.CreateCommand();

@@ -44,6 +44,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
             if (acknowledged) return MvRetirementResult.From(MvRetirementOutcome.Retired);
             if (!committing)
             {
+                _logger.LogDebug(ex, "Materialized view retirement aborted before commit.");
                 _logger.LogWarning("Materialized view retirement aborted before commit ({ExceptionType}).", ex.GetType().Name);
             }
             return MvRetirementResult.From(committing ? MvRetirementOutcome.CommitUnknown : MvRetirementOutcome.Aborted);
