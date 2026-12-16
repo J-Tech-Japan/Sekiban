@@ -20,6 +20,9 @@ public sealed class SqliteMvExecutor : MvExecutorBase<SqliteConnection>, IMvExec
     // The IMMEDIATE writer transaction is the initialization lock.
     internal override bool SupportsVersionRetirement => true;
 
+    internal override bool IsCommitRejected(Exception exception) =>
+        exception is SqliteException { SqliteErrorCode: 5 or 6 };
+
     protected override MvDbType DatabaseType => MvDbType.Sqlite;
 
     /// <summary>

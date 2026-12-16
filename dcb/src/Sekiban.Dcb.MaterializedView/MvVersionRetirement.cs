@@ -63,6 +63,7 @@ public sealed class MvVersionRetiredException() : InvalidOperationException("The
 
 internal interface IMvRetirementExecutor
 {
+    MvDbType Provider { get; }
     bool SupportsRetirement { get; }
     Task<MvRetirementResult> RetireAsync(MvTransitionIdentity identity, int expectedActiveVersion, CancellationToken ct);
 }

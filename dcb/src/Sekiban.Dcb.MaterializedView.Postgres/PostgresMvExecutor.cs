@@ -19,6 +19,9 @@ public sealed class PostgresMvExecutor : MvExecutorBase<NpgsqlConnection>, IMvEx
 
     internal override bool SupportsVersionRetirement => true;
 
+    internal override bool IsCommitRejected(Exception exception) =>
+        exception is PostgresException { SqlState: "40001" or "40P01" or "23503" or "23505" or "23514" or "23P01" };
+
     protected override MvDbType DatabaseType => MvDbType.Postgres;
 
     /// <summary>

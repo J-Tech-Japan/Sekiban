@@ -1,6 +1,8 @@
 using System.Data;
 using System.Reflection;
 using Dapper;
+using Microsoft.Data.Sqlite;
+using Sekiban.Dcb.MaterializedView.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,6 +26,38 @@ public sealed class PostgresMvRetirementTests(PostgresMvFixture fixture) : MvRet
 [Collection(nameof(MySqlMvCollection))]
 public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetirementTests(fixture)
 {
+    [SkippableFact]
+    public async Task NonStrictRegistrationCannotTruncateIntoRetiredVersion()
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage);
+        await fixture.ResetAsync();
+        var cs = new MySqlConnectionStringBuilder(fixture.ConnectionStringForTests)
+        {
+            Pooling = true, MaximumPoolSize = 1, ConnectionReset = false, ApplicationName = "retirement-length"
+        }.ConnectionString;
+        await using var session = new MySqlConnection(cs);
+        await session.OpenAsync();
+        await session.ExecuteAsync("SET SESSION sql_mode = ''");
+        await session.CloseAsync();
+        var store = new MySqlMvRegistryStore(cs);
+        var view = new string('v', 200);
+        var (entry, coordinator) = await PrepareRetirementAsync(store, fixture.Executor, view);
+        Assert.Equal(MvRetirementOutcome.Retired, (await coordinator.RetireAsync(view, 1, 2)).Outcome);
+
+        var extra = entry with { LogicalTable = "extra", PhysicalTable = "extra_table" };
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RegisterAsync(extra with { ViewName = view + "x" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RegisterAsync(extra with { ServiceId = view + "x" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RegisterAsync(extra with { LogicalTable = view + "x" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RegisterAsync(extra with { PhysicalTable = new string('p', 257) }));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.SetActiveAsync(entry.ServiceId, view + "x", 1));
+        await Assert.ThrowsAsync<ArgumentException>(() => coordinator.RetireAsync(view + "x", 1, 2));
+        await Assert.ThrowsAsync<ArgumentException>(() => coordinator.RetireAsync("short ", 1, 2));
+        Assert.Equal(MvStatus.Retired, Assert.Single(await store.GetEntriesAsync(entry.ServiceId, view, 1)).Status);
+        await session.OpenAsync();
+        Assert.Equal("", await session.ExecuteScalarAsync<string>("SELECT @@SESSION.sql_mode"));
+        await MySqlConnection.ClearPoolAsync(session);
+    }
+
     [SkippableFact]
     public async Task QueryNeverIssuesRolledBackSwitch()
     {
@@ -86,10 +120,57 @@ public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetiremen
 public sealed class SqlServerMvRetirementTests(SqlServerMvFixture fixture) : MvRetirementTests(fixture);
 
 [Collection(nameof(SqliteMvCollection))]
-public sealed class SqliteMvRetirementTests(SqliteMvFixture fixture) : MvRetirementTests(fixture);
+public sealed class SqliteMvRetirementTests(SqliteMvFixture fixture) : MvRetirementTests(fixture)
+{
+    [Fact]
+    public async Task BusyCommitAbortsAndRollsBack()
+    {
+        var cs = $"Data Source={Path.GetTempFileName()};Pooling=False;Default Timeout=1";
+        try
+        {
+            var store = new SqliteMvRegistryStore(cs);
+            var executor = new SqliteMvExecutor(fixture.EventStoreFactory, store, Options.Create(new MvOptions()),
+                NullLogger<SqliteMvExecutor>.Instance, cs);
+            var (entry, coordinator) = await PrepareRetirementAsync(store, executor, "Busy");
+            await using var reader = new SqliteConnection(cs);
+            await reader.OpenAsync();
+            Assert.Equal("delete", await reader.ExecuteScalarAsync<string>("PRAGMA journal_mode=DELETE"));
+            using var tx = reader.BeginTransaction(deferred: true);
+            await reader.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sekiban_mv_registry", transaction: tx);
+            var attempted = false;
+            MvLifecycleTestHooks.RetirementCommit.Value = sent => attempted = !sent;
+            var result = await coordinator.RetireAsync(entry.ViewName, 1, 2);
+            Assert.True(attempted);
+            Assert.Equal(MvRetirementOutcome.Aborted, result.Outcome);
+            tx.Rollback();
+            Assert.Equal(MvStatus.Ready, Assert.Single(await store.GetEntriesAsync(entry.ServiceId, entry.ViewName, 1)).Status);
+        }
+        finally
+        {
+            MvLifecycleTestHooks.RetirementCommit.Value = null;
+            File.Delete(new SqliteConnectionStringBuilder(cs).DataSource);
+        }
+    }
+}
 
 public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
 {
+    protected static async Task<(MvRegistryEntry, MvGenerationCoordinator)> PrepareRetirementAsync(
+        IMvRegistryStore store, IMvExecutor executor, string view)
+    {
+        const string service = MultiProviderFixtureBase.ServiceId;
+        var entry = new MvRegistryEntry
+        {
+            ServiceId = service, ViewName = view, ViewVersion = 1, LogicalTable = "main",
+            PhysicalTable = "removed", Status = MvStatus.Ready, LastUpdated = DateTimeOffset.UtcNow
+        };
+        await store.EnsureInfrastructureAsync();
+        await store.RegisterAsync(entry);
+        await store.SetActiveAsync(service, view, 2);
+        return (entry, new MvGenerationCoordinator(executor, store,
+            Options.Create(new MvOptions { ServiceId = service, EnableVersionRetirement = true })));
+    }
+
     [SkippableFact]
     public async Task CoordinatorGrainRetiresRemovedVersion()
     {

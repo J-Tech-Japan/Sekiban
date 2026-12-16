@@ -3,6 +3,27 @@ using System.Data.Common;
 
 namespace Sekiban.Dcb.MaterializedView;
 
+internal static class MvRegistryIdentity
+{
+    internal static void Validate(MvDbType? provider, string serviceId, string viewName)
+    {
+        ValidateComponent(provider, serviceId, 200, nameof(serviceId));
+        ValidateComponent(provider, viewName, 200, nameof(viewName));
+    }
+
+    internal static void ValidateComponent(MvDbType? provider, string value, int limit, string parameter)
+    {
+        if (provider is not (MvDbType.MySql or MvDbType.SqlServer)) return;
+
+        // NVARCHAR counts UTF-16 units, MySQL VARCHAR counts characters. Padded
+        // comparisons can alias a trailing space even when the value fits.
+        ArgumentNullException.ThrowIfNull(value, parameter);
+        if (value.EndsWith(' ') || (value.Length > limit &&
+            (provider == MvDbType.SqlServer || value.EnumerateRunes().Count() > limit)))
+            throw new ArgumentException($"Registry identity must fit {limit} characters without trailing spaces.", parameter);
+    }
+}
+
 public abstract partial class MvForcedReverseRegistryStoreBase<TConnection> where TConnection : DbConnection
 {
     internal virtual MvDbType? Provider => null;
@@ -14,6 +35,8 @@ public abstract partial class MvForcedReverseRegistryStoreBase<TConnection> wher
     internal Task RegisterGuardedAsync(MvRegistryEntry entry, IDbTransaction? caller,
         Func<DbTransaction, object, Task> execute, CancellationToken ct)
     {
+        MvRegistryIdentity.ValidateComponent(Provider, entry.LogicalTable, 200, nameof(entry.LogicalTable));
+        MvRegistryIdentity.ValidateComponent(Provider, entry.PhysicalTable, 256, nameof(entry.PhysicalTable));
         RejectRetired(entry.Status, nameof(entry));
         object? Timestamp(DateTimeOffset? value) =>
             Provider == MvDbType.Sqlite ? value?.UtcDateTime.ToString("O") : value;
@@ -199,6 +222,7 @@ public abstract partial class MvForcedReverseRegistryStoreBase<TConnection> wher
         Func<DbTransaction, Task> write, CancellationToken ct)
     {
         var db = Provider ?? throw new NotSupportedException();
+        MvRegistryIdentity.Validate(db, id.ServiceId, id.ViewName);
         async Task WriteAsync(DbTransaction tx)
         {
             if (await MvLifecycleSql.IsRetiredAsync(tx, db, id, ct).ConfigureAwait(false))

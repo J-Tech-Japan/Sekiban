@@ -19,6 +19,9 @@ public sealed class SqlServerMvExecutor : MvExecutorBase<SqlConnection>, IMvExec
 
     internal override bool SupportsVersionRetirement => true;
 
+    internal override bool IsCommitRejected(Exception exception) =>
+        exception is SqlException { Number: 1205 or 3930 or 3960 };
+
     protected override MvDbType DatabaseType => MvDbType.SqlServer;
 
     /// <summary>

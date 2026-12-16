@@ -71,6 +71,7 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersi
             !_registry.SupportsApplyLocking)
             return MvRetirementResult.From(MvRetirementOutcome.NotSupported);
 
+        MvRegistryIdentity.Validate(executor.Provider, identity.ServiceId, viewName);
         identity = identity with { ServiceId = ValidateServiceId(serviceId) };
         try
         {

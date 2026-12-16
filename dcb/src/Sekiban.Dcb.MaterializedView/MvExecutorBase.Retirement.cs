@@ -7,6 +7,10 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
 {
     internal virtual bool SupportsVersionRetirement => false;
 
+    MvDbType IMvRetirementExecutor.Provider => DatabaseType;
+
+    internal virtual bool IsCommitRejected(Exception exception) => false;
+
     bool IMvRetirementExecutor.SupportsRetirement => SupportsVersionRetirement && _registryStore.SupportsApplyLocking;
 
     async Task<MvRetirementResult> IMvRetirementExecutor.RetireAsync(
@@ -32,7 +36,17 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
                 MvLifecycleTestHooks.RetirementCommit.Value?.Invoke(false);
                 ct.ThrowIfCancellationRequested();
                 committing = true;
-                await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+                // Only classify errors from COMMIT itself. A lost acknowledgment
+                // after it returned cannot establish a rollback.
+                try
+                {
+                    await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (IsCommitRejected(ex))
+                {
+                    committing = false;
+                    throw;
+                }
                 MvLifecycleTestHooks.RetirementCommit.Value?.Invoke(true);
                 acknowledged = true;
             }
@@ -42,7 +56,12 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
         {
             // A cleanup failure after acknowledgment cannot undo a committed tombstone.
             if (acknowledged) return MvRetirementResult.From(MvRetirementOutcome.Retired);
-            if (!committing)
+            if (committing)
+            {
+                _logger.LogDebug(ex, "Materialized view retirement commit outcome unknown.");
+                _logger.LogWarning("Materialized view retirement commit outcome unknown ({ExceptionType}).", ex.GetType().Name);
+            }
+            else
             {
                 _logger.LogDebug(ex, "Materialized view retirement aborted before commit.");
                 _logger.LogWarning("Materialized view retirement aborted before commit ({ExceptionType}).", ex.GetType().Name);
