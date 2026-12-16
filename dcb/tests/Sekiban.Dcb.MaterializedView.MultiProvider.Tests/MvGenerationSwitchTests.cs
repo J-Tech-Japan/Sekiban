@@ -78,7 +78,7 @@ public abstract class MvGenerationSwitchTestsBase(MultiProviderFixtureBase fixtu
         MvGenerationSwitchAssertions.AssertDeterministicForwardAndForcedReverseLockOrderAsync(fixture);
 }
 
-internal static class MvGenerationSwitchAssertions
+internal static partial class MvGenerationSwitchAssertions
 {
     private const string ServiceId = MultiProviderFixtureBase.ServiceId;
     private const string ViewName = "GenerationView";

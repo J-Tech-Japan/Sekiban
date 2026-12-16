@@ -116,7 +116,7 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             options,
             statusStore);
 
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
         builder.Options.InitialSilosCount = 1;
         builder.Options.ClusterId = $"mv-target-isolation-{Guid.NewGuid():N}";
         builder.Options.ServiceId = $"mv-target-isolation-{Guid.NewGuid():N}";
@@ -198,7 +198,7 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             TargetIsolationProjector.ViewNameConst,
             2).ConfigureAwait(false);
 
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
         builder.Options.InitialSilosCount = 1;
         builder.Options.ClusterId = $"mv-generation-switch-{Guid.NewGuid():N}";
         builder.Options.ServiceId = $"mv-generation-switch-{Guid.NewGuid():N}";

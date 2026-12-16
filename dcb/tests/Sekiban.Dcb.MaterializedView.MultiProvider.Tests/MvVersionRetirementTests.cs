@@ -1,0 +1,568 @@
+using System.Data;
+using System.Reflection;
+using Dapper;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Orleans.TestingHost;
+using Sekiban.Dcb.MaterializedView.Orleans;
+using Sekiban.Dcb.MaterializedView.Postgres;
+using Sekiban.Dcb.ServiceId;
+using Sekiban.Dcb.Testing;
+using Xunit;
+
+namespace Sekiban.Dcb.MaterializedView.MultiProvider.Tests;
+
+[Collection(nameof(PostgresMvCollection))]
+public sealed class PostgresMvRetirementTests(PostgresMvFixture fixture) : MvRetirementTests(fixture);
+
+[Collection(nameof(MySqlMvCollection))]
+public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetirementTests(fixture);
+
+[Collection(nameof(SqlServerMvCollection))]
+public sealed class SqlServerMvRetirementTests(SqlServerMvFixture fixture) : MvRetirementTests(fixture);
+
+[Collection(nameof(SqliteMvCollection))]
+public sealed class SqliteMvRetirementTests(SqliteMvFixture fixture) : MvRetirementTests(fixture);
+
+public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
+{
+    [SkippableFact]
+    public async Task CoordinatorGrainRetiresRemovedVersion()
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage);
+        await fixture.ResetAsync();
+        const string service = MultiProviderFixtureBase.ServiceId;
+        const string view = "Removed";
+        var registry = fixture.Services.GetRequiredService<IMvRegistryStore>();
+        await registry.EnsureInfrastructureAsync();
+        await registry.RegisterAsync(new MvRegistryEntry
+        {
+            ServiceId = service, ViewName = view, ViewVersion = 1, LogicalTable = "main",
+            PhysicalTable = "removed", Status = MvStatus.Ready, LastUpdated = DateTimeOffset.UtcNow
+        });
+        await registry.SetActiveAsync(service, view, 2);
+        var storage = fixture.Services.GetRequiredService<IMvStorageInfoProvider>();
+        var options = Options.Create(new MvOptions { ServiceId = service, EnableVersionRetirement = true });
+        OrleansTargetIsolationContext.Current = new(
+            new NativeMvApplyHostFactory([], fixture.DomainTypes.EventTypes, storage),
+            fixture.Executor, registry, storage, options, new CountingProjectionStatusStore(new TargetProviderIoCounter()));
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
+        builder.Options.InitialSilosCount = 1;
+        builder.AddSiloBuilderConfigurator<OrleansTargetIsolationSiloConfigurator>();
+        builder.AddClientBuilderConfigurator<OrleansTargetIsolationClientConfigurator>();
+        using var cluster = builder.Build();
+        try
+        {
+            await cluster.DeployAsync();
+            var coordinator = cluster.Client.GetGrain<IMvVersionRetirementGrain>(
+                MvGenerationCoordinatorGrainKey.Build(service, view));
+            Assert.Equal(MvRetirementOutcome.Retired, (await coordinator.RetireAsync(1, 2)).Outcome);
+            var grain = cluster.Client.GetGrain<IMaterializedViewGrain>(MvGrainKey.Build(service, view, 1));
+            Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+            await grain.EnsureStartedAsync();
+            await grain.RefreshAsync();
+            Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+        }
+        finally
+        {
+            await cluster.StopAllSilosAsync();
+            OrleansTargetIsolationContext.Current = null;
+        }
+    }
+
+    [SkippableFact]
+    public Task FenceAndPermanentTombstone() => MvGenerationSwitchAssertions.RetirementAsync(fixture);
+
+    [SkippableTheory]
+    [InlineData("switch")]
+    [InlineData("pinned")]
+    [InlineData("inactive")]
+    [InlineData("aba")]
+    [InlineData("moving")]
+    [InlineData("retired-at-limit")]
+    public async Task RetirementQueryFinalRead(string scenario)
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage);
+        await fixture.ResetAsync();
+        var store = fixture.Services.GetRequiredService<IMvRegistryStore>();
+        await store.EnsureInfrastructureAsync();
+        var projector = new CrossProviderWeatherForecastMvV1();
+        var view = projector.ViewName;
+        const string service = MultiProviderFixtureBase.ServiceId;
+        foreach (var version in new[] { 1, 2 })
+            await store.RegisterAsync(new MvRegistryEntry
+            {
+                ServiceId = service, ViewName = view, ViewVersion = version, LogicalTable = "main",
+                PhysicalTable = $"table{version}", Status = MvStatus.Ready, LastUpdated = DateTimeOffset.UtcNow
+            });
+
+        var retirement = new MvGenerationCoordinator(fixture.Executor, store, Options.Create(
+            new MvOptions { ServiceId = service, EnableVersionRetirement = true }));
+        Task Point(int version) => store.SetActiveAsync(service, view, version);
+        await Point(scenario == "inactive" ? 2 : 1);
+        var starts = 0;
+        var client = DispatchProxy.Create<IClusterClient, QueryProxy>();
+        var grain = DispatchProxy.Create<IMaterializedViewGrain, QueryProxy>();
+        ((QueryProxy)(object)client).GetGrain = key =>
+        {
+            Assert.Equal(MvGrainKey.Build(service, view, starts > 0 && scenario == "switch" ? 2 : 1), key);
+            return grain;
+        };
+        ((QueryProxy)(object)grain).Start = async () =>
+        {
+            starts++;
+            if (starts > 1 && scenario is not ("moving" or "retired-at-limit")) return;
+            if (scenario != "inactive") await Point(2);
+            if (scenario is "moving" or "aba" || scenario == "retired-at-limit" && starts < 4)
+                await Point(1);
+            else
+                Assert.Equal(MvRetirementOutcome.Retired, (await retirement.RetireAsync(view, 1, 2)).Outcome);
+        };
+        var accessor = new MvOrleansQueryAccessor(client, store, new DefaultServiceIdProvider(),
+            fixture.Services.GetRequiredService<IMvStorageInfoProvider>());
+        if (scenario is "pinned" or "inactive")
+            await Assert.ThrowsAsync<MvVersionRetiredException>(() => accessor.GetPinnedAsync(projector, service));
+        else if (scenario == "moving")
+            await Assert.ThrowsAsync<InvalidOperationException>(() => accessor.GetAsync(projector, service));
+        else if (scenario == "retired-at-limit")
+            await Assert.ThrowsAsync<MvVersionRetiredException>(() => accessor.GetAsync(projector, service));
+        else
+        {
+            var context = await accessor.GetAsync(projector, service);
+            Assert.Equal(scenario == "aba" ? 1 : 2, context.ViewVersion);
+            Assert.Equal(await store.GetActiveAsync(service, view), context.ActivePointer);
+            Assert.Equal(context.ActivePointer!.ActiveVersion, Assert.Single(context.Entries).ViewVersion);
+        }
+        Assert.Equal(scenario switch { "pinned" or "inactive" => 1, "moving" or "retired-at-limit" => 4, _ => 2 }, starts);
+    }
+
+    public class QueryProxy : DispatchProxy
+    {
+        internal Func<string, IMaterializedViewGrain>? GetGrain { get; set; }
+        internal Func<Task>? Start { get; set; }
+        protected override object Invoke(MethodInfo? method, object?[]? args) => method?.Name switch
+        {
+            "GetGrain" => GetGrain!((string)args![0]!),
+            "EnsureStartedAsync" => Start!(),
+            _ => throw new NotSupportedException(method?.Name)
+        };
+    }
+
+    [SkippableFact]
+    public Task CallerTransactions() => MvGenerationSwitchAssertions.TransactionsAsync(fixture);
+
+    [SkippableTheory]
+    [InlineData("legacy", true)]
+    [InlineData("legacy", false)]
+    [InlineData("activate", true)]
+    [InlineData("activate", false)]
+    [InlineData("force", true)]
+    [InlineData("force", false)]
+    [InlineData("register", true)]
+    [InlineData("register", false)]
+    [InlineData("initialize", true)]
+    [InlineData("initialize", false)]
+    public Task RetirementSerializesWithOtherHosts(string operation, bool retireFirst) =>
+        MvGenerationSwitchAssertions.RaceAsync(fixture, operation, retireFirst);
+}
+
+internal static partial class MvGenerationSwitchAssertions
+{
+    private static MvGenerationCoordinator Operator(MultiProviderFixtureBase fixture, IMvRegistryStore store) =>
+        new(fixture.Executor, store, Options.Create(new MvOptions { ServiceId = ServiceId, EnableVersionRetirement = true }));
+
+    internal static async Task RetirementAsync(MultiProviderFixtureBase fixture)
+    {
+        var (store, disabled) = await PrepareAsync(fixture);
+        var coordinator = Operator(fixture, store);
+        async Task Expect(MvRetirementOutcome outcome, int version = 1, int expected = 2)
+        {
+            var result = await coordinator.RetireAsync(ViewName, version, expected);
+            Assert.Equal(outcome, result.Outcome);
+            Assert.DoesNotContain("private", result.Message);
+        }
+
+        Assert.Equal(MvRetirementOutcome.RejectedNotEnabled, (await disabled.RetireAsync(ViewName, 1, 2)).Outcome);
+        await RegisterAsync(store, 1, true);
+        await RegisterAsync(store, 2, true);
+        await RegisterAsync(store, 1, true, serviceId: "another");
+        await Expect(MvRetirementOutcome.RejectedNoActiveVersion);
+        Assert.Equal(MvRetirementOutcome.Aborted,
+            (await coordinator.RetireAsync(ViewName, 1, 2, cancellationToken: new CancellationToken(true))).Outcome);
+        await store.SetActiveAsync(ServiceId, ViewName, 2);
+        await Expect(MvRetirementOutcome.RejectedActiveVersion, 2);
+        await Expect(MvRetirementOutcome.RejectedActiveMismatch, expected: 3);
+        await Expect(MvRetirementOutcome.NotFound, 3);
+        var before = await store.GetEntriesAsync(ServiceId, ViewName, 1);
+        var restore = MvActiveStatusRestoreRequest.FromEntries(ServiceId, ViewName, 1, 1, before);
+        var entry = before[0];
+        await Assert.ThrowsAsync<ArgumentException>(() => store.RegisterAsync(entry with { Status = MvStatus.Retired }));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.UpdateStatusAsync(ServiceId, ViewName, 1, MvStatus.Retired));
+        try
+        {
+            MvLifecycleTestHooks.RetirementCommit.Value = sent =>
+            {
+                if (!sent) throw new InvalidOperationException("private");
+            };
+            await Expect(MvRetirementOutcome.Aborted);
+            Assert.All(await store.GetEntriesAsync(ServiceId, ViewName, 1), row => Assert.Equal(MvStatus.Ready, row.Status));
+            MvLifecycleTestHooks.RetirementCommit.Value = sent =>
+            {
+                if (sent) throw new IOException("private");
+            };
+            await Expect(MvRetirementOutcome.CommitUnknown);
+        }
+        finally
+        {
+            MvLifecycleTestHooks.RetirementCommit.Value = null;
+        }
+        await Expect(MvRetirementOutcome.Retired);
+        await Expect(MvRetirementOutcome.Retired);
+        await Expect(MvRetirementOutcome.RejectedActiveMismatch, expected: 3);
+        await store.UpdateStatusAsync(ServiceId, ViewName, 1, MvStatus.Ready);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => store.RegisterAsync(entry));
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => store.RegisterAsync(entry with { LogicalTable = "extra" }));
+        Assert.False((await store.TryRestoreActiveStatusAsync(restore)).Succeeded);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => coordinator.PrepareGenerationAsync(new Host(1)));
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => coordinator.SwitchAsync(new Host(1)));
+        Assert.False((await coordinator.ForceReverseAsync(new Host(1), 2, 1, "reverse")).Succeeded);
+        var after = await store.GetEntriesAsync(ServiceId, ViewName, 1);
+        Assert.Equal(2, after.Count);
+        Assert.All(after, row => Assert.Equal(MvStatus.Retired, row.Status));
+        Assert.All(await store.GetEntriesAsync("another", ViewName, 1), row => Assert.Equal(MvStatus.Ready, row.Status));
+    }
+
+    internal static async Task TransactionsAsync(MultiProviderFixtureBase fixture)
+    {
+        var (store, _) = await PrepareAsync(fixture);
+        await RegisterAsync(store, 1, true);
+        var entry = (await store.GetEntriesAsync(ServiceId, ViewName, 1))[0];
+        await using var connection = await fixture.OpenConnectionAsync();
+        async Task Check(IsolationLevel level, Type? rejection, string? setup = null)
+        {
+            await using var tx = await connection.BeginTransactionAsync(level);
+            if (setup != null) await connection.ExecuteAsync(setup, transaction: tx);
+            Task Register() => store.RegisterAsync(entry, tx);
+            Task Point() => store.SetActiveAsync(ServiceId, ViewName, 1, tx);
+            if (rejection is null)
+            {
+                if (fixture.DatabaseTypeForTests == MvDbType.Postgres)
+                    Assert.Equal("read committed", await connection.ExecuteScalarAsync<string>("SHOW transaction_isolation", transaction: tx));
+                await Register();
+                await Point();
+            }
+            else
+            {
+                await Assert.ThrowsAsync(rejection, Register);
+                await Assert.ThrowsAsync(rejection, Point);
+            }
+            await tx.RollbackAsync();
+        }
+        switch (fixture.DatabaseTypeForTests)
+        {
+            case MvDbType.Postgres:
+                await Check(IsolationLevel.RepeatableRead, typeof(InvalidOperationException), "SELECT * FROM sekiban_mv_registry");
+                await Check(IsolationLevel.ReadCommitted, typeof(InvalidOperationException),
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                await connection.ExecuteAsync("SET default_transaction_isolation = 'repeatable read'");
+                await Check(IsolationLevel.Unspecified, null);
+                await store.SetActiveAsync(ServiceId, ViewName, 2);
+                await using (var stale = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead))
+                {
+                    await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sekiban_mv_registry", transaction: stale);
+                    Assert.Equal(MvRetirementOutcome.Retired, (await Operator(fixture, store).RetireAsync(ViewName, 1, 2)).Outcome);
+                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        store.RegisterAsync(entry with { LogicalTable = "late" }, stale));
+                }
+                break;
+            case MvDbType.SqlServer:
+                foreach (var level in new[] { IsolationLevel.RepeatableRead, IsolationLevel.Snapshot, IsolationLevel.ReadUncommitted })
+                    await Check(level, typeof(InvalidOperationException));
+                await Check(IsolationLevel.ReadCommitted, typeof(InvalidOperationException),
+                    "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED");
+                await Check(IsolationLevel.ReadCommitted, null);
+                break;
+            case MvDbType.MySql:
+                await Check(IsolationLevel.ReadCommitted, typeof(NotSupportedException));
+                await store.SetActiveAsync(ServiceId, ViewName, 2);
+                Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT GET_LOCK('sekiban_mv_initialization', 1)"));
+                try
+                {
+                    MvLifecycleTestHooks.MySqlLockWaitSeconds.Value = 0;
+                    var result = await Operator(fixture, store).RetireAsync(ViewName, 1, 2);
+                    Assert.Equal(MvRetirementOutcome.Aborted, result.Outcome);
+                }
+                finally
+                {
+                    MvLifecycleTestHooks.MySqlLockWaitSeconds.Value = null;
+                    await connection.ExecuteAsync("DO RELEASE_LOCK('sekiban_mv_initialization')");
+                }
+                break;
+            case MvDbType.Sqlite:
+                await Check(IsolationLevel.Serializable, null);
+                break;
+        }
+    }
+
+    internal static async Task RaceAsync(MultiProviderFixtureBase fixture, string operation, bool retireFirst)
+    {
+        var (store, _) = await PrepareAsync(fixture);
+        await RegisterAsync(store, 1, true);
+        await RegisterAsync(store, 2, true);
+        await store.SetActiveAsync(ServiceId, ViewName, 2);
+        var entry = (await store.GetEntriesAsync(ServiceId, ViewName, 1))[0];
+        var activation = CreateActivationRequest(1, 2, MvSwitchKind.Reverse, entry.CurrentCheckpointTruth, entry.TargetCheckpointTruth);
+        var reverse = new MvForcedReverseRequest(ServiceId, ViewName, 1, 2, 1, 2, MvStatus.Ready, "rollback", DateTimeOffset.UtcNow);
+        async Task<bool> Compete()
+        {
+            try
+            {
+                switch (operation)
+                {
+                    case "activate": return (await store.TryActivateAsync(activation)).Succeeded;
+                    case "force": return (await store.TryForceReverseAsync(reverse)).Succeeded;
+                    case "legacy": await store.SetActiveAsync(ServiceId, ViewName, 1); break;
+                    case "register": await store.RegisterAsync(entry with { LogicalTable = "extra" }); break;
+                    case "initialize": await fixture.Executor.InitializeAsync(new Host(1), ServiceId); break;
+                }
+                return true;
+            }
+            catch (MvVersionRetiredException) { return false; }
+        }
+
+        var coordinator = Operator(fixture, store);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var barrier = MvLifecycleTestHooks.PushAfterRegistryLock(async (point, ct) =>
+        {
+            if (retireFirst != (point == MvLifecycleLockPoint.Retirement)) return;
+            entered.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        });
+        Task<MvRetirementResult> Retire() => coordinator.RetireAsync(ViewName, 1, 2);
+        var retirement = retireFirst ? Task.Run(Retire) : null;
+        var competitor = retireFirst ? null : Task.Run(Compete);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        retirement ??= Task.Run(Retire);
+        competitor ??= Task.Run(Compete);
+        release.TrySetResult();
+        Assert.Equal(!retireFirst, await competitor);
+        var staysActive = !retireFirst && operation is "legacy" or "activate" or "force";
+        Assert.Equal(staysActive ? MvRetirementOutcome.RejectedActiveMismatch : MvRetirementOutcome.Retired,
+            (await retirement).Outcome);
+        Assert.Equal(staysActive ? 1 : 2, (await store.GetActiveAsync(ServiceId, ViewName))!.ActiveVersion);
+        Assert.All(await store.GetEntriesAsync(ServiceId, ViewName, 1),
+            row => Assert.Equal(!staysActive, row.Status == MvStatus.Retired));
+    }
+}
+
+public abstract partial class MvApplyRegistryGuardTests
+{
+    private MvGenerationCoordinator Retirement(IMvExecutor executor, IMvRegistryStore store) =>
+        new(executor, store, Options.Create(new MvOptions { EnableVersionRetirement = true, ServiceId = Service }));
+
+    private sealed class CheckMySqlOwner(IMvRegistryStore inner, MultiProviderFixtureBase database)
+        : LegacyRegistryDecorator(inner)
+    {
+        public bool Checked { get; private set; }
+
+        public override async Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? tx = null, CancellationToken ct = default)
+        {
+            await using var other = await database.OpenConnectionAsync();
+            await using var foreign = await other.BeginTransactionAsync(ct);
+            await Assert.ThrowsAsync<NotSupportedException>(() => Inner.RegisterAsync(entry, foreign, ct));
+            await Assert.ThrowsAsync<NotSupportedException>(() =>
+                Inner.SetActiveAsync(entry.ServiceId, entry.ViewName, entry.ViewVersion, foreign, ct));
+            await base.RegisterAsync(entry, tx, ct);
+            Checked = true;
+        }
+    }
+
+    private sealed class EmptyOnce(IMvRegistryStore store) : LegacyRegistryDecorator(store)
+    {
+        private bool _empty = true;
+        public override Task<IReadOnlyList<MvRegistryEntry>> GetEntriesAsync(
+            string service, string view, int version, CancellationToken ct = default)
+        {
+            if (!_empty) return base.GetEntriesAsync(service, view, version, ct);
+            _empty = false;
+            return Task.FromResult<IReadOnlyList<MvRegistryEntry>>([]);
+        }
+    }
+
+    [SkippableFact]
+    public async Task RetirementWinsAgainstStaleEmptyRegistryRead()
+    {
+        var (_, host, _) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        var cs = fixture.ConnectionStringForTests;
+        if (fixture.DatabaseTypeForTests == MvDbType.Postgres)
+            cs = new Npgsql.NpgsqlConnectionStringBuilder(cs)
+            {
+                Options = @"-c default_transaction_isolation=repeatable\ read"
+            }.ConnectionString;
+        IMvExecutor Decorated()
+        {
+            var store = new EmptyOnce(Registry);
+            var options = Options.Create(new MvOptions { ServiceId = Service });
+            return fixture.DatabaseTypeForTests == MvDbType.Postgres
+                ? new PostgresMvExecutor(fixture.EventStoreFactory, store, options, NullLogger<PostgresMvExecutor>.Instance, cs)
+                : CreateExecutor(MvInitializationMode.CreateOrEnsure, registry: store);
+        }
+        if (fixture.DatabaseTypeForTests == MvDbType.MySql)
+        {
+            var decorator = new CheckMySqlOwner(Registry, fixture);
+            await CreateExecutor(MvInitializationMode.CreateOrEnsure, registry: decorator).InitializeAsync(host, Service);
+            Assert.True(decorator.Checked);
+        }
+        var executor = Decorated();
+        await executor.InitializeAsync(host, Service);
+        await executor.ApplySerializableEventsAsync(host, [], Service);
+        await Registry.SetActiveAsync(Service, host.ViewName, 2);
+        Assert.Equal(MvRetirementOutcome.Retired,
+            (await Retirement(fixture.Executor, Registry).RetireAsync(host.ViewName, 1, 2)).Outcome);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => Decorated().ApplySerializableEventsAsync(host, [], Service));
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => executor.InitializeAsync(host, Service));
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task RetirementBetweenReadAndApplyLock(bool legacy, bool catchUp)
+    {
+        var (executor, host, events) = await PrepareAsync(MvInitializationMode.VerifyAndExecute);
+        await Registry.UpdateStatusAsync(Service, host.ViewName, 1, MvStatus.Ready);
+        await Registry.SetActiveAsync(Service, host.ViewName, 2);
+        var snapshot = await EntriesAsync(host);
+        if (legacy)
+        {
+            var decorator = new LegacyRegistryDecorator(Registry);
+            executor = CreateExecutor(MvInitializationMode.VerifyAndExecute, registry: decorator);
+            Assert.Equal(MvRetirementOutcome.NotSupported,
+                (await Retirement(executor, decorator).RetireAsync(host.ViewName, 1, 2)).Outcome);
+        }
+        using var hook = MvLifecycleTestHooks.PushBeforeApplyTransaction(async (_, ct) =>
+        {
+            var result = await Retirement(fixture.Executor, Registry).RetireAsync(host.ViewName, 1, 2, Service, ct);
+            Assert.Equal(MvRetirementOutcome.Retired, result.Outcome);
+        });
+        Task<MvCatchUpResult> Apply() => catchUp ? CompleteAsync(executor, host, events, snapshot)
+            : StreamAsync(executor, host, events, snapshot);
+        if (legacy)
+            Assert.Equal(2, (await Apply()).AppliedEvents);
+        else
+            await Assert.ThrowsAsync<MvVersionRetiredException>(Apply);
+        await AssertCountsAsync(host, legacy ? 2 : 0);
+        Assert.All(await EntriesAsync(host), e => Assert.Equal(MvStatus.Retired, e.Status));
+    }
+
+    [SkippableFact]
+    public async Task RetirementRemovesOnlyTheOldRegistrationFromWorkerCycles()
+    {
+        var (executor, retired, _) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        await Registry.SetActiveAsync(Service, retired.ViewName, 2);
+        Assert.Equal(MvRetirementOutcome.Retired,
+            (await Retirement(executor, Registry).RetireAsync(retired.ViewName, 1, 2)).Outcome);
+        var live = new NativeMvApplyHost(new CrossProviderWeatherForecastMvV1(),
+            fixture.DomainTypes.EventTypes, fixture.DatabaseTypeForTests);
+        var factory = new RetirementHosts(retired, live);
+        var options = Options.Create(new MvOptions
+        {
+            ServiceId = Service, MaxConsecutiveFailuresBeforeStop = 1, PollInterval = TimeSpan.FromMilliseconds(10)
+        });
+        var log = new RetirementLog();
+        using var worker = new MvCatchUpWorker(factory, executor, options, log);
+        await worker.StartAsync(Token);
+        await log.Removed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await factory.NextCycle.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await worker.StopAsync(Token);
+        Assert.False(worker.ExecuteTask!.IsFaulted);
+        Assert.Equal(1, factory.FirstHostCalls);
+        Assert.NotEmpty(await EntriesAsync(live));
+        Assert.All(await EntriesAsync(retired), row => Assert.Equal(MvStatus.Retired, row.Status));
+    }
+
+    [SkippableFact]
+    public async Task RetirementPrecedesVerificationAndHostResolutionEvenAfterManualCleanup()
+    {
+        var (executor, host, events) = await PrepareAsync(MvInitializationMode.CreateOrEnsure);
+        await Registry.SetActiveAsync(Service, host.ViewName, 2);
+        Assert.Equal(MvRetirementOutcome.Retired,
+            (await Retirement(executor, Registry).RetireAsync(host.ViewName, 1, 2)).Outcome);
+        var before = await EntriesAsync(host);
+        await using var connection = await fixture.OpenConnectionAsync();
+        var table = VerifiedBatchSafetySupport.CounterTableName();
+        await connection.ExecuteAsync($"DROP TABLE {table}");
+        foreach (var mode in Enum.GetValues<MvInitializationMode>())
+        {
+            var current = CreateExecutor(mode);
+            await Assert.ThrowsAsync<MvVersionRetiredException>(() => current.InitializeAsync(host, Service));
+            if (mode != MvInitializationMode.VerifyOnly)
+            {
+                await Assert.ThrowsAsync<MvVersionRetiredException>(() => current.CatchUpOnceAsync(host, Service));
+                await Assert.ThrowsAsync<MvVersionRetiredException>(() => current.ApplySerializableEventsAsync(host, events, Service));
+                var result = await ((IMvOrleansCatchUpExecutor)current).CatchUpOnceForOrleansAsync(host, Service, Token);
+                Assert.Equal(MvCatchUpOutcome.Retired, result.Outcome);
+                Assert.False(result.IsFailure);
+            }
+
+            var options = Options.Create(new MvOptions
+            {
+                ServiceId = Service, InitializationMode = mode, PollInterval = TimeSpan.FromMilliseconds(10),
+                SqlStatementPolicyMode = MvSqlStatementPolicyMode.Enforced, SqlStatementPolicy = new RecordingAllowPolicy()
+            });
+            var grain = new MaterializedViewGrain(new RetirementHosts(), current, Registry, null!, options,
+                NullLogger<MaterializedViewGrain>.Instance, MvGrainKey.Build(Service, host.ViewName, 1));
+            await grain.EnsureStartedAsync();
+            await grain.RefreshAsync();
+            var status = await grain.GetStatusAsync();
+            Assert.Equal(MvStatus.Retired, status.Status);
+            Assert.False(status.IsCatchUpActive || status.CatchUpHalted);
+            Assert.Null(status.LastError);
+
+            var factory = new RetirementHosts(host);
+            var stopped = new RetirementLog();
+            using var worker = new MvCatchUpWorker(factory, current, options, stopped);
+            await worker.StartAsync(Token);
+            await stopped.Removed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (mode == MvInitializationMode.VerifyOnly)
+                await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            await worker.StopAsync(Token);
+            Assert.False(worker.ExecuteTask!.IsFaulted);
+            await worker.RunCatchUpCycleAsync(Token);
+            Assert.Equal(1, factory.Calls);
+            Assert.Equal(before, await EntriesAsync(host));
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => connection.ExecuteAsync($"SELECT * FROM {table}"));
+        }
+    }
+
+    private sealed class RetirementLog : ILogger<MvCatchUpWorker>
+    {
+        public TaskCompletionSource Removed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> format)
+        {
+            if (format(state, error).Contains("Stopped retired", StringComparison.Ordinal)) Removed.TrySetResult();
+        }
+    }
+
+    private sealed class RetirementHosts(params IMvApplyHost[] hosts) : IMvApplyHostFactory
+    {
+        public int Calls { get; private set; }
+        public int FirstHostCalls { get; private set; }
+        public TaskCompletionSource NextCycle { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<MvApplyHostRegistration> GetRegistrations() =>
+            hosts.Select(host => new MvApplyHostRegistration(host.ViewName, host.ViewVersion)).ToList();
+        public IMvApplyHost Create(string viewName, int viewVersion)
+        {
+            Calls++;
+            var host = hosts.Single(item => item.ViewName == viewName && item.ViewVersion == viewVersion);
+            if (ReferenceEquals(hosts[0], host)) FirstHostCalls++;
+            if (Calls >= 4) NextCycle.TrySetResult();
+            return host;
+        }
+    }
+}
