@@ -12,7 +12,7 @@ public sealed class MvCatchUpWorker : BackgroundService
     private readonly IMvExecutor _executor;
     private readonly IMvApplyHostFactory _hostFactory;
     private readonly ILogger<MvCatchUpWorker> _logger;
-    private readonly IReadOnlyList<MvApplyHostRegistration> _registrations;
+    private readonly List<MvApplyHostRegistration> _registrations;
     private readonly MvOptions _options;
     private readonly MvProjectionStatusPublisher? _statusPublisher;
     private readonly string _serviceId;
@@ -61,7 +61,7 @@ public sealed class MvCatchUpWorker : BackgroundService
         _executor = executor;
         _hostFactory = hostFactory;
         _logger = logger;
-        _registrations = hostFactory.GetRegistrations();
+        _registrations = [.. hostFactory.GetRegistrations()];
         _options = options.Value;
         _serviceId = ResolveWorkerServiceId(serviceId, _options);
         _statusPublisher = statusPublisher;
@@ -102,12 +102,19 @@ public sealed class MvCatchUpWorker : BackgroundService
         {
             try
             {
-                foreach (var registration in _registrations)
+                foreach (var registration in _registrations.ToArray())
                 {
-                    var host = _hostFactory.Create(registration.ViewName, registration.ViewVersion);
-                    await _executor.InitializeAsync(host, _serviceId, stoppingToken).ConfigureAwait(false);
-                    _publicationSnapshots[GetProjectorKey(registration)] =
-                        MvProjectionStatusSnapshot.Unknown(MvStatus.CatchingUp);
+                    try
+                    {
+                        var host = _hostFactory.Create(registration.ViewName, registration.ViewVersion);
+                        await _executor.InitializeAsync(host, _serviceId, stoppingToken).ConfigureAwait(false);
+                        _publicationSnapshots[GetProjectorKey(registration)] =
+                            MvProjectionStatusSnapshot.Unknown(MvStatus.CatchingUp);
+                    }
+                    catch (MvVersionRetiredException)
+                    {
+                        RemoveRetired(registration);
+                    }
                 }
 
                 return;
@@ -124,7 +131,7 @@ public sealed class MvCatchUpWorker : BackgroundService
                     ex,
                     "Verification-mode materialized-view startup is gated until the pre-provisioned schema is compatible; retrying after {RetryDelay}.",
                     GetVerificationRetryDelay());
-                foreach (var registration in _registrations)
+                foreach (var registration in _registrations.ToArray())
                 {
                     var snapshot = MvProjectionStatusSnapshot.Unknown(MvStatus.Faulted);
                     _publicationSnapshots[GetProjectorKey(registration)] = snapshot;
@@ -157,6 +164,17 @@ public sealed class MvCatchUpWorker : BackgroundService
         }
     }
 
+    private void RemoveRetired(MvApplyHostRegistration registration)
+    {
+        _registrations.Remove(registration);
+        var key = GetProjectorKey(registration);
+        _failureCounts.Remove(key);
+        _publicationSnapshots.Remove(key);
+        _retries.Remove(key);
+        _logger.LogInformation("Stopped retired materialized view {ViewName}/{ViewVersion}.",
+            registration.ViewName, registration.ViewVersion);
+    }
+
     private TimeSpan GetVerificationRetryDelay() =>
         _options.VerifyOnlyRetryDelay > TimeSpan.Zero
             ? _options.VerifyOnlyRetryDelay
@@ -173,9 +191,14 @@ public sealed class MvCatchUpWorker : BackgroundService
         var shouldDelay = false;
         var lastSnapshot = MvProjectionStatusSnapshot.Unknown(MvStatus.CatchingUp);
 
-        foreach (var registration in _registrations)
+        foreach (var registration in _registrations.ToArray())
         {
             var projectorResult = await ProcessProjectorAsync(registration, stoppingToken).ConfigureAwait(false);
+            if (projectorResult.ProjectionStatus.Status == MvStatus.Retired)
+            {
+                RemoveRetired(registration);
+                continue;
+            }
             lastSnapshot = projectorResult.ProjectionStatus;
             if (_statusPublisher is not null)
             {
@@ -222,6 +245,8 @@ public sealed class MvCatchUpWorker : BackgroundService
         try
         {
             var result = await _executor.CatchUpOnceAsync(host, _serviceId, stoppingToken).ConfigureAwait(false);
+            if (result.Outcome == MvCatchUpOutcome.Retired)
+                return new CatchUpCycleResult(0, false, false, MvProjectionStatusSnapshot.Unknown(MvStatus.Retired));
             if (result.Outcome == MvCatchUpOutcome.ExternalValueUnavailable)
                 return Unavailable(result.ErrorMessage ?? "External value provider unavailable.");
 
@@ -234,6 +259,10 @@ public sealed class MvCatchUpWorker : BackgroundService
             var snapshot = result.ProjectionStatus ?? GetSnapshot(registration);
             _publicationSnapshots[key] = snapshot;
             return new CatchUpCycleResult(result.AppliedEvents, result.ReachedUnsafeWindow || result.Outcome == MvCatchUpOutcome.Superseded, ShouldStop: false, snapshot);
+        }
+        catch (MvVersionRetiredException)
+        {
+            return new CatchUpCycleResult(0, false, false, MvProjectionStatusSnapshot.Unknown(MvStatus.Retired));
         }
         catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } message)
         {

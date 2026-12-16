@@ -41,6 +41,7 @@ public sealed class MvOrleansQueryContext
     }
 }
 
+/// <summary>Final validation determines issuance. A subsequent retirement does not revoke an issued context.</summary>
 public interface IMvOrleansQueryAccessor
 {
     Task<MvOrleansQueryContext> GetAsync(
@@ -84,28 +85,56 @@ public sealed class MvOrleansQueryAccessor : IMvOrleansQueryAccessor
             ? _serviceIdProvider.GetCurrentServiceId()
             : serviceId;
 
-        var active = await _registryStore.GetActiveAsync(serviceId, projector.ViewName, cancellationToken).ConfigureAwait(false) ??
-            throw new InvalidOperationException($"Materialized view '{projector.ViewName}' has no active generation.");
-        var entries = await _registryStore.GetEntriesAsync(
-            serviceId,
-            projector.ViewName,
-            active.ActiveVersion,
-            cancellationToken).ConfigureAwait(false);
-        if (entries.Count == 0)
+        var active = await ReadPointerAsync().ConfigureAwait(false);
+        for (var restarts = 0; ; restarts++)
         {
-            throw new InvalidOperationException(
-                $"Active materialized view '{projector.ViewName}' version {active.ActiveVersion} does not exist.");
+            var version = active.ActiveVersion;
+            await ReadLiveAsync(serviceId, projector.ViewName, version, cancellationToken).ConfigureAwait(false);
+            var grain = _client.GetGrain<IMaterializedViewGrain>(MvGrainKey.Build(serviceId, projector.ViewName, version));
+            await grain.EnsureStartedAsync().ConfigureAwait(false);
+
+            var entries = await _registryStore.GetEntriesAsync(serviceId, projector.ViewName, version, cancellationToken)
+                .ConfigureAwait(false);
+            var final = await ReadPointerAsync().ConfigureAwait(false);
+            if (final.ActiveVersion != version || final.Generation != active.Generation)
+            {
+                if (restarts >= MaxPointerRestarts)
+                {
+                    MvVersionRetiredException.ThrowIfRetired(entries);
+                    throw new InvalidOperationException("The active materialized-view generation keeps changing.");
+                }
+                active = final;
+                continue;
+            }
+
+            Validate(entries, version);
+            var storage = _storageInfoProvider.GetStorageInfo();
+            return new MvOrleansQueryContext(serviceId, storage.DatabaseType, storage.ConnectionString, grain, entries)
+            {
+                ActivePointer = final
+            };
         }
 
-        var grainKey = MvGrainKey.Build(serviceId, projector.ViewName, active.ActiveVersion);
-        var grain = _client.GetGrain<IMaterializedViewGrain>(grainKey);
-        await grain.EnsureStartedAsync().ConfigureAwait(false);
+        async Task<MvActiveEntry> ReadPointerAsync() =>
+            await _registryStore.GetActiveAsync(serviceId, projector.ViewName, cancellationToken).ConfigureAwait(false) ??
+            throw new InvalidOperationException($"Materialized view '{projector.ViewName}' has no active generation.");
+    }
 
-        var storageInfo = _storageInfoProvider.GetStorageInfo();
-        return new MvOrleansQueryContext(serviceId, storageInfo.DatabaseType, storageInfo.ConnectionString, grain, entries)
-        {
-            ActivePointer = active
-        };
+    private const int MaxPointerRestarts = 3;
+
+    private async Task<IReadOnlyList<MvRegistryEntry>> ReadLiveAsync(
+        string serviceId, string viewName, int version, CancellationToken ct)
+    {
+        var entries = await _registryStore.GetEntriesAsync(serviceId, viewName, version, ct).ConfigureAwait(false);
+        Validate(entries, version);
+        return entries;
+    }
+
+    private static void Validate(IReadOnlyList<MvRegistryEntry> entries, int version)
+    {
+        MvVersionRetiredException.ThrowIfRetired(entries);
+        if (entries.Count == 0 || entries.Any(entry => entry.ViewVersion != version))
+            throw new InvalidOperationException($"Materialized view version {version} does not exist or has inconsistent entries.");
     }
 
     public async Task<MvOrleansQueryContext> GetPinnedAsync(
@@ -116,20 +145,12 @@ public sealed class MvOrleansQueryAccessor : IMvOrleansQueryAccessor
         serviceId = string.IsNullOrWhiteSpace(serviceId)
             ? _serviceIdProvider.GetCurrentServiceId()
             : serviceId;
-        var entries = await _registryStore.GetEntriesAsync(
-            serviceId,
-            projector.ViewName,
-            projector.ViewVersion,
-            cancellationToken).ConfigureAwait(false);
-        if (entries.Count == 0)
-        {
-            throw new InvalidOperationException(
-                $"Pinned materialized view '{projector.ViewName}' version {projector.ViewVersion} does not exist.");
-        }
-
+        await ReadLiveAsync(serviceId, projector.ViewName, projector.ViewVersion, cancellationToken).ConfigureAwait(false);
         var grain = _client.GetGrain<IMaterializedViewGrain>(
             MvGrainKey.Build(serviceId, projector.ViewName, projector.ViewVersion));
         await grain.EnsureStartedAsync().ConfigureAwait(false);
+        var entries = await ReadLiveAsync(serviceId, projector.ViewName, projector.ViewVersion, cancellationToken)
+            .ConfigureAwait(false);
         var storageInfo = _storageInfoProvider.GetStorageInfo();
         return new MvOrleansQueryContext(serviceId, storageInfo.DatabaseType, storageInfo.ConnectionString, grain, entries);
     }
