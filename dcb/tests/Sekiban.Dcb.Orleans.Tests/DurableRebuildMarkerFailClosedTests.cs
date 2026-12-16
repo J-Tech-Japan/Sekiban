@@ -93,7 +93,7 @@ public class DurableRebuildMarkerFailClosedTests : IAsyncLifetime
         var earlier = ToSerializable(CreateEvent(new Counted("earlier"), t0.AddSeconds(-31)));
         Assert.True(string.CompareOrdinal(earlier.SortableUniqueIdValue, later.SortableUniqueIdValue) < 0);
         await Env.EventStore.WriteSerializableEventsAsync(new[] { earlier }).AsResultBoxAsync();
-        await grain.AddEventsAsync(new[] { earlier });
+        await RebuildTestTrigger.DeliverAsync(grain, earlier);
 
         // With the durable marker not committed, all three query surfaces MUST fail closed (never a stale success).
         Assert.False((await grain.GetStateAsync().AsResultBoxAsync()).IsSuccess);
@@ -137,7 +137,7 @@ public class DurableRebuildMarkerFailClosedTests : IAsyncLifetime
         var earlier = ToSerializable(CreateEvent(new Counted("earlier"), t0.AddSeconds(-31)));
         Assert.True(string.CompareOrdinal(earlier.SortableUniqueIdValue, later.SortableUniqueIdValue) < 0);
         await Env.EventStore.WriteSerializableEventsAsync(new[] { earlier }).AsResultBoxAsync();
-        await grain.AddEventsAsync(new[] { earlier });
+        await RebuildTestTrigger.DeliverAsync(grain, earlier);
 
         // The invalidate was attempted and failed; the stale external snapshot is still present; and because the live host
         // still signals RebuildRequired every query fails closed (never the stale pre-rebuild payload).

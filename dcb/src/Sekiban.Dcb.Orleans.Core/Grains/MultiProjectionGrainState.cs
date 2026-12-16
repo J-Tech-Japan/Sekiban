@@ -119,6 +119,9 @@ public class MultiProjectionGrainState : IReadOnlyMultiProjectionGrainState
     [Id(20)]
     internal string? RebuildOffendingPosition { get; set; }
 
+    [Id(21)]
+    internal long CheckpointRevision { get; set; }
+
     /// <summary>
     ///     A complete copy of every field. All fields are value types or immutable strings, so a member-wise copy is a
     ///     deep clone. Used for copy-on-write: a write mutates a clone and publishes it only after a successful commit.
@@ -126,6 +129,7 @@ public class MultiProjectionGrainState : IReadOnlyMultiProjectionGrainState
     public MultiProjectionGrainState Clone() =>
         new()
         {
+            CheckpointRevision = CheckpointRevision,
             ProjectorName = ProjectorName,
             ProjectorVersion = ProjectorVersion,
             LastSortableUniqueId = LastSortableUniqueId,

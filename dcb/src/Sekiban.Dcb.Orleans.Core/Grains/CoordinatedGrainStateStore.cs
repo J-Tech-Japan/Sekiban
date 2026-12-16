@@ -1,3 +1,4 @@
+using Orleans.Storage;
 using Orleans.Runtime;
 namespace Sekiban.Dcb.Orleans.Grains;
 
@@ -14,7 +15,9 @@ internal enum GrainStateWriteKind
     OperatorReset,
 
     /// <summary>Maintenance of auxiliary/monitoring metadata (version, integrity-guard). Always allowed.</summary>
-    MetadataMaintenance
+    MetadataMaintenance,
+    RebuildMarker,
+    ProjectorVersion
 }
 
 /// <summary>The result of a coordinated write.</summary>
@@ -54,7 +57,10 @@ internal sealed record MultiProjectionGrainStateSnapshot(
     string? FaultPosition,
     string? FaultMessage,
     long FaultedAtUtcTicks,
-    bool RebuildRequired) : IReadOnlyMultiProjectionGrainState, IRebuildMarkerState
+    bool RebuildRequired,
+    string? RebuildOffendingEventId,
+    string? RebuildOffendingPosition,
+    long CheckpointRevision) : IReadOnlyMultiProjectionGrainState, IRebuildMarkerState
 {
     public static MultiProjectionGrainStateSnapshot From(MultiProjectionGrainState s) =>
         new(
@@ -76,7 +82,30 @@ internal sealed record MultiProjectionGrainStateSnapshot(
             s.FaultPosition,
             s.FaultMessage,
             s.FaultedAtUtcTicks,
-            s.RebuildRequired);
+            s.RebuildRequired,
+            s.RebuildOffendingEventId,
+            s.RebuildOffendingPosition,
+            s.CheckpointRevision);
+
+    internal bool SameCheckpoint(MultiProjectionGrainStateSnapshot other) =>
+        CheckpointRevision == other.CheckpointRevision &&
+        ProjectorVersion == other.ProjectorVersion &&
+        LastSortableUniqueId == other.LastSortableUniqueId &&
+        SafeLastPosition == other.SafeLastPosition && LastPosition == other.LastPosition &&
+        LastGoodSafeVersion == other.LastGoodSafeVersion &&
+        LastGoodPayloadBytes == other.LastGoodPayloadBytes &&
+        LastGoodOriginalSizeBytes == other.LastGoodOriginalSizeBytes &&
+        LastGoodEventsProcessed == other.LastGoodEventsProcessed;
+
+    internal bool SameMarker(MultiProjectionGrainStateSnapshot other) =>
+        RebuildRequired == other.RebuildRequired &&
+        RebuildOffendingEventId == other.RebuildOffendingEventId &&
+        RebuildOffendingPosition == other.RebuildOffendingPosition;
+
+    internal bool SameFault(MultiProjectionGrainStateSnapshot other) =>
+        FaultEventId == other.FaultEventId && FaultEventType == other.FaultEventType &&
+        FaultPosition == other.FaultPosition && FaultMessage == other.FaultMessage &&
+        FaultedAtUtcTicks == other.FaultedAtUtcTicks;
 }
 
 /// <summary>
@@ -98,6 +127,9 @@ internal sealed class CoordinatedGrainStateStore
     private readonly IPersistentState<MultiProjectionGrainState> _state;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Func<bool> _liveFaultActive;
+    private bool _stale;
+    // Only activation, our successful writes and explicit marker/fault adoption advance this baseline.
+    internal MultiProjectionGrainStateSnapshot Tracked { get; private set; }
     private MultiProjectionGrainState _committed;
     private MultiProjectionGrainStateSnapshot _committedSnapshot;
 
@@ -108,7 +140,7 @@ internal sealed class CoordinatedGrainStateStore
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _liveFaultActive = liveFaultActive ?? throw new ArgumentNullException(nameof(liveFaultActive));
         _committed = _state.State ?? new MultiProjectionGrainState();
-        _committedSnapshot = MultiProjectionGrainStateSnapshot.From(_committed);
+        Tracked = _committedSnapshot = MultiProjectionGrainStateSnapshot.From(_committed);
     }
 
     /// <summary>The last committed persisted state, as an immutable snapshot. Never the mutable payload or the candidate.</summary>
@@ -118,9 +150,25 @@ internal sealed class CoordinatedGrainStateStore
 
     /// <summary>
     ///     Adopts the provider's current payload as the committed baseline. Called after Orleans has populated the
-    ///     persistent state on activation (and after a re-read), so committed reads reflect what storage holds.
+    ///     persistent state on activation. Conflict refreshes must leave the activation baseline alone.
     /// </summary>
     public void AdoptProviderStateAsCommitted()
+    {
+        PublishProviderState();
+        Tracked = _committedSnapshot;
+    }
+
+    // A persisted fault takes precedence. An operator may now reset precisely this descriptor.
+    internal void AdoptFaultUnderGate() => Tracked = _committedSnapshot;
+
+    internal void AdoptMarkerUnderGate() => Tracked = Tracked with
+    {
+        RebuildRequired = _committedSnapshot.RebuildRequired,
+        RebuildOffendingEventId = _committedSnapshot.RebuildOffendingEventId,
+        RebuildOffendingPosition = _committedSnapshot.RebuildOffendingPosition
+    };
+
+    private void PublishProviderState()
     {
         _committed = _state.State ?? new MultiProjectionGrainState();
         _committedSnapshot = MultiProjectionGrainStateSnapshot.From(_committed);
@@ -132,45 +180,10 @@ internal sealed class CoordinatedGrainStateStore
     ///     rejected (no write) when the projection is faulted. On a write failure the candidate is discarded and the
     ///     committed state is restored, and the exception propagates — the caller's post-await code does not run.
     /// </summary>
-    public async Task<GrainStateWriteOutcome> ExecuteWriteAsync(
+    public Task<GrainStateWriteOutcome> ExecuteWriteAsync(
         GrainStateWriteKind kind,
-        Action<MultiProjectionGrainState> mutate)
-    {
-        ArgumentNullException.ThrowIfNull(mutate);
-        await _gate.WaitAsync();
-        try
-        {
-            if (kind == GrainStateWriteKind.Checkpoint && (CommittedFaultExists() || _liveFaultActive()))
-            {
-                // A faulted projection makes no checkpoint progress: no candidate, no write, no version increment.
-                return GrainStateWriteOutcome.RejectedFaulted;
-            }
-
-            var candidate = _committed.Clone();
-            mutate(candidate);
-
-            _state.State = candidate; // stage into the provider buffer for the write
-            try
-            {
-                await _state.WriteStateAsync();
-            }
-            catch
-            {
-                // Roll back: the failed candidate must never be visible. Restore the provider buffer to the committed
-                // state; _committed/_committedSnapshot are left untouched.
-                _state.State = _committed;
-                throw;
-            }
-
-            _committed = candidate; // publish only after a successful commit
-            _committedSnapshot = MultiProjectionGrainStateSnapshot.From(candidate);
-            return GrainStateWriteOutcome.Committed;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        Action<MultiProjectionGrainState> mutate) =>
+        ExecuteGuardedWriteAsync(kind, static _ => true, mutate);
 
     /// <summary>
     ///     A copy-on-write write whose <paramref name="guard" /> is evaluated against the CURRENT committed state
@@ -194,6 +207,7 @@ internal sealed class CoordinatedGrainStateStore
         await _gate.WaitAsync();
         try
         {
+            if (_stale) await RefreshUnderGateAsync();
             if (!guard(_committedSnapshot))
             {
                 return GrainStateWriteOutcome.RejectedGuard; // zero mutation / write / beforeWrite / publish
@@ -219,14 +233,15 @@ internal sealed class CoordinatedGrainStateStore
             {
                 await _state.WriteStateAsync();
             }
-            catch
+            catch (Exception ex)
             {
                 _state.State = _committed;
+                if (ex is InconsistentStateException) await RecoverUnderGateAsync();
                 throw;
             }
 
             _committed = candidate;
-            _committedSnapshot = MultiProjectionGrainStateSnapshot.From(candidate);
+            Tracked = _committedSnapshot = MultiProjectionGrainStateSnapshot.From(candidate);
             return GrainStateWriteOutcome.Committed;
         }
         finally
@@ -235,19 +250,46 @@ internal sealed class CoordinatedGrainStateStore
         }
     }
 
-    /// <summary>Re-reads the provider payload (e.g. to refresh the ETag after a conflict) and adopts it as committed.</summary>
+    private async Task RefreshUnderGateAsync()
+    {
+        _stale = true;
+        await _state.ReadStateAsync();
+        PublishProviderState();
+        _stale = false;
+    }
+
+    private async Task RecoverUnderGateAsync()
+    {
+        try { await RefreshUnderGateAsync(); }
+        catch
+        {
+            // Preserve the original conflict. The next writer must refresh before checking its guard.
+            _state.State = _committed;
+        }
+    }
+
     public async Task ReadStateAsync()
     {
-        await _state.ReadStateAsync();
-        AdoptProviderStateAsCommitted();
+        await _gate.WaitAsync();
+        try { await RefreshUnderGateAsync(); }
+        finally { _gate.Release(); }
     }
 
-    /// <summary>Clears the provider payload and adopts the cleared state as committed.</summary>
     public async Task ClearStateAsync()
     {
-        await _state.ClearStateAsync();
-        AdoptProviderStateAsCommitted();
+        await _gate.WaitAsync();
+        try
+        {
+            await _state.ClearStateAsync();
+            AdoptProviderStateAsCommitted();
+        }
+        catch (InconsistentStateException)
+        {
+            await RecoverUnderGateAsync();
+            throw;
+        }
+        finally { _gate.Release(); }
     }
 
-    private bool CommittedFaultExists() => _committed.FaultEventId is not null;
+    private bool CommittedFaultExists() => !string.IsNullOrEmpty(_committed.FaultEventId);
 }

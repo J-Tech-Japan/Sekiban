@@ -376,7 +376,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             //     durably Invalidates (tombstone gen1 in Postgres) then parks at its rebuilt commit, holding the tombstone open.
             gateA.CommitRebuiltGate = aCommit;
             await WriteEventAsync("team-1", "earlier", 31);
-            await grainA.AddEventsAsync(new[] { ToSerializable(CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31))) });
+            await RebuildTestTrigger.DeliverAsync(grainA, ToSerializable(CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31))));
             var aDrive = grainA.GetStateAsync(canGetUnsafeState: true, waitForCatchUp: false).AsResultBoxAsync();
             await aCommit.Arrived.Task.WaitAsync(TimeSpan.FromMinutes(2));
             var tomb = await PollUntilTombstoneAsync();
@@ -413,7 +413,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             //      armed barrier drives a from-scratch rebuild; B's rebuilt commit PARKS at its own gate (a deterministic
             //      barrier-entry signal — NO sleeps). While parked, none of B's queries may normal-succeed with the stale
             //      "later"/"team-2": each is either still pending on the shared barrier or has surfaced the fail-closed channel.
-            await grainB.AddEventsAsync(new[] { ToSerializable(CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31))) });
+            await RebuildTestTrigger.DeliverAsync(grainB, ToSerializable(CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31))));
             gateB.CommitRebuiltGate = bCommit;
             var execB = new OrleansDcbExecutor(_clusterB.Client, eventStore, G20Shared.BuildDomain());
             var bState = grainB.GetStateAsync(canGetUnsafeState: false, waitForCatchUp: false).AsResultBoxAsync();

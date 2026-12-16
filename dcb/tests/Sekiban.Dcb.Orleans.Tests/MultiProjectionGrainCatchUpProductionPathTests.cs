@@ -2016,7 +2016,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return Task.CompletedTask;
         }
 
-        public Task ReadStateAsync() => Task.CompletedTask;
+        public Func<Task>? ReadProvider { get; set; }
+        public Task ReadStateAsync() => ReadProvider?.Invoke() ?? Task.CompletedTask;
 
         public Task WriteStateAsync()
         {
@@ -2083,7 +2084,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public bool SignalOnForcePromotion { get; init; }
         public string? RebuildOffendingEventId => "00000000-0000-0000-0000-000000000002";
         public string? RebuildOffendingPosition => "late-position";
-        public string? RebuildReason => "promotion behind safe head";
+        public string? RebuildReason => "explicit promotion rebuild";
         public string? RebuildSafeHeadPosition => "head-position";
         public string? RebuildSafeHeadEventId => "00000000-0000-0000-0000-000000000003";
         public DateTime? RebuildSignaledAtUtc => new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -2365,9 +2366,19 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     public class DeactivationOnlyRuntime : DispatchProxy
     {
+        public List<string> Calls { get; } = [];
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(IGrainRuntime.DelayDeactivation)) return null;
+            if (targetMethod?.Name == nameof(IGrainRuntime.DelayDeactivation))
+            {
+                Calls.Add(args!.OfType<TimeSpan>().Single() == TimeSpan.Zero ? "release" : "pin");
+                return null;
+            }
+            if (targetMethod?.Name == "DeactivateOnIdle")
+            {
+                Calls.Add("deactivate");
+                return null;
+            }
             throw new NotSupportedException(targetMethod?.Name);
         }
     }

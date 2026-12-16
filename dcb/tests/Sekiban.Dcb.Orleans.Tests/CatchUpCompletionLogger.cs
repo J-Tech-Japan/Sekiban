@@ -8,6 +8,7 @@ namespace Sekiban.Dcb.Orleans.Tests;
 internal sealed class CatchUpCompletionLogger : ILogger<MultiProjectionGrain>, ILoggerProvider
 {
     public ConcurrentQueue<(LogLevel Level, EventId EventId, IReadOnlyDictionary<string, object?> Fields)> Rebuilds { get; } = new();
+    public ConcurrentQueue<(LogLevel Level, long Count)> IncludedEvents { get; } = new();
     private readonly ConcurrentQueue<string> _reasons = new();
     public IReadOnlyList<string> Reasons => _reasons.ToArray();
     public ILogger CreateLogger(string categoryName) => this;
@@ -18,6 +19,11 @@ internal sealed class CatchUpCompletionLogger : ILogger<MultiProjectionGrain>, I
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
         Func<TState, Exception?, string> formatter)
     {
+        if (state is IEnumerable<KeyValuePair<string, object?>> entries &&
+            entries.Any(pair => pair.Key == "{OriginalFormat}" && pair.Value is string template &&
+                template.Contains("Skipped {Count}", StringComparison.Ordinal)) &&
+            entries.Single(pair => pair.Key == "Count").Value is long count)
+            IncludedEvents.Enqueue((logLevel, count));
         if (eventId == MultiProjectionLogEvents.RuntimeFullRebuildRequired &&
             state is IEnumerable<KeyValuePair<string, object?>> rebuildFields)
             Rebuilds.Enqueue((logLevel, eventId, rebuildFields.ToDictionary(pair => pair.Key, pair => pair.Value)));

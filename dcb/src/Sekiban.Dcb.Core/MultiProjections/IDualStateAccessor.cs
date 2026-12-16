@@ -52,11 +52,7 @@ internal interface IDualStateRebuildSignals
     /// </summary>
     bool IsServedIdenticalToSafe { get; }
 
-    /// <summary>
-    ///     Set when an incremental safe promotion / already-under-threshold arrival was observed OUT of global
-    ///     SortableUniqueId order versus the held safe head — which the incremental path cannot reorder. The mandated remedy
-    ///     is a full ordered rebuild from the authoritative event store; the wrapper never folds it out of order.
-    /// </summary>
+    (long Head, long Earlier) IncludedEvents => default;
     bool RebuildRequired { get; }
 
     /// <summary>SEK-G20: the id of the offending event that forced <see cref="RebuildRequired" /> (null if none).</summary>

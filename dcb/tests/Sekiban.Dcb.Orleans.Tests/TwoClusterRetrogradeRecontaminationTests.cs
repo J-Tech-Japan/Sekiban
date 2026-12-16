@@ -98,8 +98,8 @@ public class TwoClusterRetrogradeRecontaminationTests : IAsyncLifetime
         //     independently trigger a durable bump+tombstone rebuild; the CAS admits EXACTLY ONE generation bump.
         var earlier = CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31));
         await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(earlier) }).AsResultBoxAsync();
-        await grainA.AddEventsAsync(new[] { ToSerializable(earlier) });
-        await grainB.AddEventsAsync(new[] { ToSerializable(earlier) });
+        await RebuildTestTrigger.DeliverAsync(grainA, ToSerializable(earlier));
+        await RebuildTestTrigger.DeliverAsync(grainB, ToSerializable(earlier));
 
         // Both clusters rebuild to the globally-earliest winner (fail-closed until rebuilt).
         Assert.Equal("earlier", await PollWinnerAsync(grainA, "earlier"));
@@ -196,7 +196,7 @@ public class TwoClusterRetrogradeRecontaminationTests : IAsyncLifetime
             }
             var earlier = CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31));
             await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(earlier) }).AsResultBoxAsync();
-            await grainA.AddEventsAsync(new[] { ToSerializable(earlier) });
+            await RebuildTestTrigger.DeliverAsync(grainA, ToSerializable(earlier));
             var aDrive = grainA.GetStateAsync(canGetUnsafeState: true, waitForCatchUp: false).AsResultBoxAsync();   // drives invalidate -> parks at commit
             try
             {
@@ -246,7 +246,7 @@ public class TwoClusterRetrogradeRecontaminationTests : IAsyncLifetime
             //     success carrying its stale local winner ("team-2"). The retrograde "earlier" is delivered to B; its barrier
             //     drives a from-scratch rebuild over the authoritative history (which has NO team-2, and folds "earlier" first)
             //     so B converges on the globally-earliest winner. team-2 never re-contaminated the shared row and is gone.
-            await grainB.AddEventsAsync(new[] { ToSerializable(earlier) });
+            await RebuildTestTrigger.DeliverAsync(grainB, ToSerializable(earlier));
             var safeB = await PollSafeWinnerAsync(grainB, "earlier");
             Assert.Equal("earlier", WinnerOf(safeB));                 // the barrier-rebuilt SAFE winner
             Assert.True(safeB.IsSafeState);                            // a genuine safe state, not a stale unsafe success
@@ -311,7 +311,7 @@ public class TwoClusterRetrogradeRecontaminationTests : IAsyncLifetime
             await parked.Arrived.Task.WaitAsync(TimeSpan.FromMinutes(2));
             var earlier = CreateEvent(new CreatedWithId("team-1", "earlier"), DateTime.UtcNow.AddSeconds(-31));
             await SharedStores.EventStore.WriteSerializableEventsAsync(new[] { ToSerializable(earlier) }).AsResultBoxAsync();
-            await a.AddEventsAsync(new[] { ToSerializable(earlier) });
+            await RebuildTestTrigger.DeliverAsync(a, ToSerializable(earlier));
             drive = a.GetStateAsync(canGetUnsafeState: true, waitForCatchUp: false).AsResultBoxAsync();
             await rebuilt.Arrived.Task.WaitAsync(TimeSpan.FromMinutes(2));
             if (peerCommitsFirst)
