@@ -986,7 +986,16 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
     private PersistAttempt? TryShortCircuitPersist(string projectorName, PersistCheckpoint checkpoint, bool snapshotHostClean)
     {
-        var lastGoodSafeVersion = _stateStore.Committed.LastGoodSafeVersion;
+        // A conflict on a different write may already have refreshed the store. Do not report
+        // a stale checkpoint as an unchanged success or short-circuit on its newer watermark.
+        var current = (MultiProjectionGrainStateSnapshot)_stateStore.Committed;
+        var tracked = _stateStore.Tracked;
+        if (!tracked.SameCheckpoint(current) || !tracked.SameMarker(current) || !tracked.SameFault(current))
+        {
+            RejectStaleWriter(GrainStateWriteKind.Checkpoint);
+            return PersistAttempt.Completed(false);
+        }
+        var lastGoodSafeVersion = current.LastGoodSafeVersion;
         if (checkpoint.SafeVersion.HasValue && lastGoodSafeVersion > 0 && checkpoint.SafeVersion.Value < lastGoodSafeVersion)
         {
             _lastError = $"Integrity guard blocked persist: safeVersion {checkpoint.SafeVersion.Value} < LastGoodSafeVersion {lastGoodSafeVersion}";
@@ -1088,7 +1097,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         try
         {
             ThrowIfRestoreCancelled(cancellationToken);
-            var outcome = await _stateStore.ExecuteWriteAsync(
+            var outcome = await WriteWithRetryAsync(
                 GrainStateWriteKind.MetadataMaintenance,
                 s =>
                 {
@@ -1134,7 +1143,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             {
                 // The invalidation read can outlive activation. Undo the metadata retirement before failing activation;
                 // the coordinator checks cancellation before mutating the external checkpoint.
-                await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.MetadataMaintenance, s =>
+                await WriteWithRetryAsync(GrainStateWriteKind.MetadataMaintenance, s =>
                 {
                     s.LastGoodSafeVersion = baseline.LastGoodSafeVersion;
                     s.LastGoodPayloadBytes = baseline.LastGoodPayloadBytes;
@@ -1456,6 +1465,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     // establishes the G14 persisted fault via the existing per-event boundary.
     private async Task TriggerDurableFullRebuildAsync(string observingPath = "stream/batch processing")
     {
+        if (_stateSuperseded) return;
         var signal = _host as IRebuildSignalingHost;
         if (!_rebuildWarningLogged)
         {
@@ -1478,7 +1488,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             {
                 try
                 {
-                    await _stateStore.ExecuteWriteAsync(
+                    await WriteWithRetryAsync(
                         GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, pendingFault));
                 }
                 catch (Exception ex)
@@ -1525,13 +1535,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _projectionFault = fault;
             try
             {
-                await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, fault));
+                await WriteWithRetryAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, fault));
             }
             catch (Exception ex)
             {
                 _lastError = $"Projection non-capable-store rebuild fault persist failed: {ex.Message}";
             }
-            PinFaultedActivation();
+            if (!_stateSuperseded) PinFaultedActivation();
             _firstQueryGate.Arm();
             return;
         }
@@ -1545,8 +1555,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         GrainStateWriteOutcome markerOutcome;
         try
         {
-            markerOutcome = await _stateStore.ExecuteWriteAsync(
-                GrainStateWriteKind.MetadataMaintenance,
+            markerOutcome = await WriteWithRetryAsync(
+                GrainStateWriteKind.RebuildMarker,
                 s =>
                 {
                     s.RebuildRequired = true;
@@ -1556,19 +1566,16 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
         catch (Exception ex)
         {
+            _markerPinned = true;
             _lastError = $"Projection rebuild marker persist failed: {ex.Message}";
             PinFaultedActivation();
             _firstQueryGate.Arm();
             return;
         }
 
-        if (markerOutcome != GrainStateWriteOutcome.Committed)
-        {
-            _lastError = "Projection rebuild marker was not committed.";
-            PinFaultedActivation();
-            _firstQueryGate.Arm();
-            return;
-        }
+        if (markerOutcome != GrainStateWriteOutcome.Committed) return;
+        if (_markerPinned) ReleaseStatePin();
+        _lastError = null;
 
         // Deactivation only establishes the obligation; the next activation owns the replay.
         if (_isDeactivating) return;
@@ -1577,8 +1584,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         //     STAYS true — a failure here still leaves a durable rebuild requirement, so a crash rebuilds correctly).
         try
         {
-            await InvalidateExternalDerivedSnapshotAsync();
-            await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.OperatorReset, ResetDerivedStateForFullRebuild);
+            if (await WriteWithRetryAsync(GrainStateWriteKind.OperatorReset, ResetDerivedStateForFullRebuild,
+                    beforeWrite: () => InvalidateExternalDerivedSnapshotAsync()) != GrainStateWriteOutcome.Committed)
+                return;
         }
         catch (Exception ex)
         {
@@ -1630,7 +1638,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     _firstQueryGate.Arm();
                     try
                     {
-                        var outcome = await _stateStore.ExecuteWriteAsync(
+                        var outcome = await WriteWithRetryAsync(
                             GrainStateWriteKind.OperatorReset, ResetDerivedStateForFullRebuild);
                         if (outcome != GrainStateWriteOutcome.Committed)
                             throw new InvalidOperationException("Projection rebuild checkpoint clear was not committed.");
@@ -1659,6 +1667,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     await TriggerDurableFullRebuildAsync("query");
             }
         }
+
+        if (_host is IRebuildSignalingHost { RebuildRequired: true } &&
+            _projectionFault is { } fault && _stateStore.Committed.FaultEventId == fault.EventId.ToString())
+            return new SekibanProjectionFaultException(fault);
 
         if (_host is IRebuildSignalingHost { RebuildRequired: true } ||
             (IsStaleCheckpointHost(_host) && !ExternalPersistenceBlockedByFault() && _projectionFault is null))
@@ -1762,7 +1774,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var durableObligationPending = HasPendingDurableRebuildObligation();
         _logger.LogDebug("[{ProjectorName}] External store save skipped: {Reason}", projectorName,
             staleHostBlocked ? "stale host must replay" : "store ahead or read failed");
-        await WriteOrleansStateWithRetryAsync(projectorName, s =>
+        if (!await WriteOrleansStateWithRetryAsync(s =>
         {
             s.ProjectorName = projectorName;
             s.ProjectorVersion = checkpoint.ProjectorVersion;
@@ -1774,7 +1786,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             s.StateSize = 0;
             s.SafeLastPosition = null;
             s.LastPosition = null;
-        });
+        })) return PersistAttempt.Completed(false);
         _host!.CompactSafeHistory();
         CompactRetainedCollections();
         CompletePersistErrorState(projectorName, durableObligationPending, false, staleHostBlocked,
@@ -1834,6 +1846,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             return PersistAttempt.Failed(new OperationCanceledException("Snapshot restore cancelled"));
         }
+        if (_stateSuperseded) return PersistAttempt.Completed(false);
         var lastErrorBeforePersist = _lastError;
         _lastPersistOutcome = PersistOutcomeNotAttempted;
         if (_restoreRetirementFailed)
@@ -1862,7 +1875,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                   !string.IsNullOrEmpty(_stateStore.Committed.FaultMessage)))
             {
                 _projectionFault = liveFault;
-                await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, liveFault));
+                await WriteWithRetryAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, liveFault));
             }
 
             if (await StopPersistForRebuildAsync()) return PersistAttempt.Completed(false);
@@ -2041,7 +2054,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
 
             // v9: Update Orleans state with key info only (auxiliary/monitoring). Assignment runs UNDER the write gate
-            // (inside WriteOrleansStateWithRetryAsync -> ExecuteWriteAsync), so it commits atomically with the write and
+            // (inside WriteOrleansStateWithRetryAsync -> ExecuteGuardedWriteAsync), so it commits atomically with the write and
             // cannot interleave with a concurrent fault-descriptor persist.
             void ApplyPersistFields(MultiProjectionGrainState s)
             {
@@ -2086,7 +2099,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 s.LastPosition = null;
             }
 
-            await WriteOrleansStateWithRetryAsync(projectorName, ApplyPersistFields);
+            if (!await WriteOrleansStateWithRetryAsync(ApplyPersistFields)) return PersistAttempt.Completed(false);
             if (externalStoreSaved && safeVersion is > 0)
             {
                 _retiredWatermarkAwaitingFreshSafeCheckpoint = false;
@@ -2232,7 +2245,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     s.LastPosition = null;
                 }
 
-                await WriteOrleansStateWithRetryAsync(projectorName, ApplyPersistFields);
+                if (!await WriteOrleansStateWithRetryAsync(ApplyPersistFields)) return PersistAttempt.Completed(false);
                 if (externalStoreSaved && safeVersion is > 0)
                 {
                     _retiredWatermarkAwaitingFreshSafeCheckpoint = false;
@@ -2283,36 +2296,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (tempFilePath is not null)
             {
                 await _tempFileSnapshotManager!.SafeDeleteAsync(tempFilePath);
-            }
-        }
-    }
-
-    /// <summary>
-    ///     Retry Orleans state write on ETag conflicts (optimistic concurrency).
-    /// </summary>
-    private async Task WriteOrleansStateWithRetryAsync(
-        string projectorName,
-        Action<MultiProjectionGrainState> applyFields)
-    {
-        const int maxRetries = 3;
-        for (var retry = 0; retry < maxRetries; retry++)
-        {
-            try
-            {
-                // applyFields runs INSIDE the store gate, immediately before the write commits — the mutation and the
-                // write are one atomic gated operation. On an ETag conflict we re-read and the loop re-applies the same
-                // fields onto the refreshed state, so the retry re-derives its mutation under the gate too.
-                if (ReloadBlocked) return;
-                await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.Checkpoint, applyFields);
-                break;
-            }
-            catch (global::Orleans.Storage.InconsistentStateException) when (retry < maxRetries - 1)
-            {
-                _logger.LogWarning(
-                    "[{ProjectorName}] ETag conflict on Orleans state write (attempt {Attempt}/{MaxAttempts}), re-reading state...",
-                    projectorName, retry + 1, maxRetries);
-                await _stateStore.ReadStateAsync();
-                await Task.Delay(50 * (retry + 1));
             }
         }
     }
@@ -2988,7 +2971,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         GrainStateWriteOutcome? resetOutcome = null;
                         try
                         {
-                            resetOutcome = await _stateStore.ExecuteWriteAsync(
+                            resetOutcome = await WriteWithRetryAsync(
                                 GrainStateWriteKind.MetadataMaintenance, s =>
                                 {
                                     ThrowIfRestoreCancelled(cancellationToken);
@@ -3006,6 +2989,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                                 projectorName);
                         }
                         ThrowIfRestoreCancelled(cancellationToken);
+                        if (_stateSuperseded) throw CreateRestoreRetirementFailure();
                         _checkpointMutation.AdoptTombstone(slot);
                         _orderedRebuildFromFreshHost = resetOutcome == GrainStateWriteOutcome.Committed;
                         if (!durableRebuildPending)
@@ -3224,7 +3208,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                                     projectorName);
                             }
                             ThrowIfRestoreCancelled(cancellationToken);
-                            await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.MetadataMaintenance, s =>
+                            await WriteWithRetryAsync(GrainStateWriteKind.MetadataMaintenance, s =>
                             {
                                 ThrowIfRestoreCancelled(cancellationToken);
                                 s.LastGoodSafeVersion = 0;
@@ -3256,6 +3240,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         forceFullCatchUp = true;
                     }
                 }
+                if (_stateSuperseded) throw CreateRestoreRetirementFailure();
                 // Classify all restore and disposal failures before making any durable retirement decision.
                 ThrowIfRestoreCancelled(cancellationToken);
                 if (knownRecordFailureHandled)
@@ -3560,10 +3545,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // fresh activation cannot restore a pre-poison snapshot, then the descriptor + derived checkpoint are
             // durably cleared copy-on-write. A same-token race serialises: the first commits and clears the descriptor,
             // so the second's guard no longer matches and it does nothing.
-            outcome = await _stateStore.ExecuteGuardedWriteAsync(
+            outcome = await WriteWithRetryAsync(
                 GrainStateWriteKind.OperatorReset,
-                committed => FaultTokenMatchesCommitted(committed, request),
                 ResetDerivedStateForFullRebuild,
+                committed => FaultTokenMatchesCommitted(committed, request),
                 beforeWrite: () => InvalidateExternalDerivedSnapshotAsync());
         }
         catch (Exception ex)
@@ -4514,7 +4499,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         try
         {
-            await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, fault));
+            await WriteWithRetryAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, fault));
         }
         catch (Exception writeEx)
         {
@@ -4592,7 +4577,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         try
         {
-            await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, fault));
+            if (await WriteWithRetryAsync(GrainStateWriteKind.FaultDescriptor, s => WriteFaultIntoState(s, fault))
+                != GrainStateWriteOutcome.Committed) return;
         }
         catch (Exception ex)
         {
@@ -4614,14 +4600,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         _faultPersistRetryAttempt = 0;
         _faultPersistRetryTimer?.Dispose();
         _faultPersistRetryTimer = null;
-        try
-        {
-            DelayDeactivation(TimeSpan.Zero); // undo the pin
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "[{ProjectorName}] Could not release activation pin after durable fault persist.", GetProjectorName());
-        }
+        ReleaseStatePin();
 
         _logger.LogInformation(
             "[{ProjectorName}] Fault descriptor is now durable; pin released.",
@@ -4717,8 +4696,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             try
             {
-                var outcome = await _stateStore.ExecuteWriteAsync(
-                    GrainStateWriteKind.MetadataMaintenance,
+                var outcome = await WriteWithRetryAsync(
+                    GrainStateWriteKind.OperatorReset,
                     ClearFaultFieldsOnCandidate);
                 if (outcome != GrainStateWriteOutcome.Committed)
                 {
@@ -4880,7 +4859,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (updated)
             {
                 var version = newVersion;
-                await _stateStore.ExecuteWriteAsync(GrainStateWriteKind.MetadataMaintenance, s => s.ProjectorVersion = version);
+                return await WriteWithRetryAsync(GrainStateWriteKind.ProjectorVersion, s => s.ProjectorVersion = version)
+                    == GrainStateWriteOutcome.Committed;
             }
 
             return updated;

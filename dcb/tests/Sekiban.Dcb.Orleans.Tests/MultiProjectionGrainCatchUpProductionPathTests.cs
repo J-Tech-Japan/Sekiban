@@ -2016,7 +2016,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return Task.CompletedTask;
         }
 
-        public Task ReadStateAsync() => Task.CompletedTask;
+        public Func<Task>? ReadProvider { get; set; }
+        public Task ReadStateAsync() => ReadProvider?.Invoke() ?? Task.CompletedTask;
 
         public Task WriteStateAsync()
         {
@@ -2365,9 +2366,19 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     public class DeactivationOnlyRuntime : DispatchProxy
     {
+        public List<string> Calls { get; } = [];
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(IGrainRuntime.DelayDeactivation)) return null;
+            if (targetMethod?.Name == nameof(IGrainRuntime.DelayDeactivation))
+            {
+                Calls.Add(args!.OfType<TimeSpan>().Single() == TimeSpan.Zero ? "release" : "pin");
+                return null;
+            }
+            if (targetMethod?.Name == "DeactivateOnIdle")
+            {
+                Calls.Add("deactivate");
+                return null;
+            }
             throw new NotSupportedException(targetMethod?.Name);
         }
     }
