@@ -217,7 +217,7 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersi
         MvProjectionStatusPublisherKind publisherKind,
         CancellationToken cancellationToken)
     {
-        var entries = await _registry.GetEntriesAsync(
+        var entries = await _registry.GetCommittedEntriesAsync(
                 exactServiceId,
                 retainedCandidate.ViewName,
                 retainedCandidate.ViewVersion,

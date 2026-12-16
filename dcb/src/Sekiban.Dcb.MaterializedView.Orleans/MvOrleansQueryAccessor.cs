@@ -135,7 +135,7 @@ public sealed class MvOrleansQueryAccessor : IMvOrleansQueryAccessor
 
     private Task<IReadOnlyList<MvRegistryEntry>> ReadEntriesAsync(
         string serviceId, string viewName, int version, CancellationToken ct) =>
-        MvQueryRead.RunAsync(() => _registryStore.GetEntriesAsync(serviceId, viewName, version, ct));
+        _registryStore.GetCommittedEntriesAsync(serviceId, viewName, version, ct);
 
     private static void Validate(IReadOnlyList<MvRegistryEntry> entries, int version)
     {

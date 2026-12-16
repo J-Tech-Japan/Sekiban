@@ -275,7 +275,7 @@ public static class MvForcedReverseExecution
         }
 
         await using var connection = createConnection();
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await MvQueryRead.OpenOutsideAmbientAsync(connection, cancellationToken).ConfigureAwait(false);
         MvLifecycleTestHooks.AttemptingSqliteWrite(sql.Provider);
         await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(sql.Provider), cancellationToken).ConfigureAwait(false);
         var result = await ExecuteInTransactionAsync(

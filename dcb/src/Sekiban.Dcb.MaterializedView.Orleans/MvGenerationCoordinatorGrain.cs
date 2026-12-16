@@ -93,18 +93,17 @@ public sealed class MvGenerationCoordinatorGrain(
 
     public async Task PrepareGenerationAsync(int viewVersion)
     {
-        var host = CreateHost(viewVersion);
-        await coordinator.PrepareGenerationAsync(host, _serviceId).ConfigureAwait(false);
+        var host = await CreateHostAsync(viewVersion);
+        await coordinator.PrepareGenerationAsync(host, _serviceId);
         var worker = GrainFactory.GetGrain<IMaterializedViewGrain>(MvGrainKey.Build(_serviceId, _viewName, viewVersion));
-        await worker.EnsureStartedAsync().ConfigureAwait(false);
+        await worker.EnsureStartedAsync();
     }
 
     public async Task<MvGenerationSwitchResult> SwitchAsync(int viewVersion) =>
         MvGenerationSwitchResult.From(await coordinator.SwitchAsync(
-                CreateHost(viewVersion),
+                await CreateHostAsync(viewVersion),
                 _serviceId,
-                publisherKind: MvProjectionStatusPublisherKind.Orleans)
-            .ConfigureAwait(false));
+                publisherKind: MvProjectionStatusPublisherKind.Orleans));
 
     public async Task<MvGenerationSwitchResult> ForceReverseAsync(
         int retainedVersion,
@@ -112,17 +111,16 @@ public sealed class MvGenerationCoordinatorGrain(
         long expectedActiveGeneration,
         string reason) =>
         MvGenerationSwitchResult.From(await coordinator.ForceReverseAsync(
-                CreateHost(retainedVersion),
+                await CreateHostAsync(retainedVersion),
                 expectedActiveVersion,
                 expectedActiveGeneration,
                 reason,
                 _serviceId,
-                publisherKind: MvProjectionStatusPublisherKind.Orleans)
-            .ConfigureAwait(false));
+                publisherKind: MvProjectionStatusPublisherKind.Orleans));
 
     public async Task<MvActiveGenerationStatus?> GetActiveAsync()
     {
-        var active = await coordinator.GetActiveAsync(_viewName, _serviceId).ConfigureAwait(false);
+        var active = await coordinator.GetActiveAsync(_viewName, _serviceId);
         return active is null
             ? null
             : new MvActiveGenerationStatus(
@@ -135,11 +133,25 @@ public sealed class MvGenerationCoordinatorGrain(
                 active.SwitchedAtUtc);
     }
 
-    private IMvApplyHost CreateHost(int version)
+    private async Task<IMvApplyHost> CreateHostAsync(int version)
     {
         if (version < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(version));
+        }
+
+        var registry = ServiceProvider.GetRequiredService<IMvRegistryStore>();
+        var options = ServiceProvider.GetRequiredService<IOptions<MvOptions>>().Value;
+        var identity = new MvTransitionIdentity(_serviceId, _viewName, version);
+        var capabilities = MvModeCapabilities.ResolveAndValidate(options, MvTransition.VerifyInitialization, identity);
+        try
+        {
+            if (await MvQueryRead.IsRetiredAsync(registry, capabilities, identity, CancellationToken.None))
+                throw new MvVersionRetiredException();
+        }
+        catch (System.Data.Common.DbException) when (capabilities.AllowsInfrastructureEnsure)
+        {
+            // First preparation can precede registry creation. The executor checks again under lock.
         }
 
         return hostFactory.Create(_viewName, version);

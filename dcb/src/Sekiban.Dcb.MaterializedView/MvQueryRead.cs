@@ -9,9 +9,42 @@ internal static class MvQueryRead
 {
     private static readonly AsyncLocal<bool> Committed = new();
 
+    internal static Task<IReadOnlyList<MvRegistryEntry>> GetCommittedEntriesAsync(
+        this IMvRegistryStore store, string serviceId, string viewName, int version, CancellationToken ct) =>
+        RunAsync(() => store.GetEntriesAsync(serviceId, viewName, version, ct));
+
+    internal static Task<IReadOnlyList<MvRegistryEntry>> InspectCommittedEntriesAsync(
+        this IMvReadOnlyMvInspector inspector, string serviceId, string viewName, int version, CancellationToken ct) =>
+        RunAsync(() => inspector.ReadRegistryEntriesAsync(serviceId, viewName, version, ct));
+
+    internal static async Task<bool> IsRetiredAsync(IMvRegistryStore store, MvModeCapabilities capabilities,
+        MvTransitionIdentity id, CancellationToken ct)
+    {
+        if (capabilities.UsesReadOnlyInspection && store is not IMvReadOnlyMvInspector)
+            throw new MvInitializationException(new MvInitializationFailure(
+                MvInitializationFailureReason.UnsupportedProviderCapability,
+                "The configured materialized-view provider does not expose a dedicated read-only inspector."));
+
+        var entries = capabilities.RequiresVerification && store is IMvReadOnlyMvInspector inspector
+            ? await inspector.InspectCommittedEntriesAsync(id.ServiceId, id.ViewName, id.ViewVersion, ct).ConfigureAwait(false)
+            : await store.GetCommittedEntriesAsync(id.ServiceId, id.ViewName, id.ViewVersion, ct).ConfigureAwait(false);
+        return entries.Any(row => row.Status == MvStatus.Retired);
+    }
+
+    // Owned locking transactions choose their isolation explicitly. Suppress auto-enlistment
+    // on open so the read and the protected mutation stay on that same transaction.
+    internal static async Task OpenOutsideAmbientAsync(DbConnection connection, CancellationToken ct)
+    {
+        using var scope = SuppressAmbient();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+    }
+
+    private static TransactionScope SuppressAmbient() =>
+        new(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+
     internal static async Task<T> RunAsync<T>(Func<Task<T>> read)
     {
-        using var scope = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        using var scope = SuppressAmbient();
         var previous = Committed.Value;
         Committed.Value = true;
         try

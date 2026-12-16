@@ -60,7 +60,7 @@ public abstract partial class MvForcedReverseRegistryStoreBase<TConnection> wher
         if (caller is not null) return await withSavepoint(caller, request, ct).ConfigureAwait(false);
 
         await using var connection = CreateForcedReverseConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await MvQueryRead.OpenOutsideAmbientAsync(connection, ct).ConfigureAwait(false);
         MvLifecycleTestHooks.AttemptingSqliteWrite(Provider);
         await using var tx = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(Provider), ct)
             .ConfigureAwait(false);
@@ -219,7 +219,7 @@ public abstract partial class MvForcedReverseRegistryStoreBase<TConnection> wher
         }
 
         await using var connection = CreateForcedReverseConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await MvQueryRead.OpenOutsideAmbientAsync(connection, ct).ConfigureAwait(false);
         await using var session = db == MvDbType.MySql
             ? await AcquireWriteLockAsync(connection, null, ct).ConfigureAwait(false) : null;
         MvLifecycleTestHooks.AttemptingSqliteWrite(db);

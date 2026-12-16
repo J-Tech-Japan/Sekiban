@@ -42,17 +42,7 @@ public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetiremen
             });
         await registry.SetActiveAsync(service, view, 1);
 
-        // Reuse exactly one reader session without resetting its isolation on checkout.
-        var cs = new MySqlConnectionStringBuilder(fixture.ConnectionStringForTests)
-        {
-            Pooling = true, MaximumPoolSize = 1, ConnectionReset = false
-        }.ConnectionString;
-        await using (var reader = new MySqlConnection(cs))
-        {
-            await reader.OpenAsync();
-            await reader.ExecuteAsync("SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED");
-        }
-        var dirty = new MySqlMvRegistryStore(cs);
+        var dirty = await DirtyReaderAsync(fixture.ConnectionStringForTests);
         await using var writer = await fixture.OpenConnectionAsync();
         await using var tx = await writer.BeginTransactionAsync();
         await writer.ExecuteAsync("""
@@ -74,6 +64,21 @@ public sealed class MySqlMvRetirementTests(MySqlMvFixture fixture) : MvRetiremen
         await tx.RollbackAsync();
         Assert.Equal(1, context.ViewVersion);
         Assert.Equal(await registry.GetActiveAsync(service, view), context.ActivePointer);
+    }
+
+    internal static async Task<MySqlMvRegistryStore> DirtyReaderAsync(string connectionString)
+    {
+        // Reuse exactly one reader session without resetting its isolation on checkout.
+        var cs = new MySqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = true, MaximumPoolSize = 1, ConnectionReset = false
+        }.ConnectionString;
+        await using (var reader = new MySqlConnection(cs))
+        {
+            await reader.OpenAsync();
+            await reader.ExecuteAsync("SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED");
+        }
+        return new MySqlMvRegistryStore(cs);
     }
 }
 
@@ -116,6 +121,11 @@ public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
             var coordinator = cluster.Client.GetGrain<IMvVersionRetirementGrain>(
                 MvGenerationCoordinatorGrainKey.Build(service, view));
             Assert.Equal(MvRetirementOutcome.Retired, (await coordinator.RetireAsync(1, 2)).Outcome);
+            var generations = cluster.Client.GetGrain<IMvGenerationCoordinatorGrain>(
+                MvGenerationCoordinatorGrainKey.Build(service, view));
+            await Assert.ThrowsAsync<MvVersionRetiredException>(() => generations.PrepareGenerationAsync(1));
+            await Assert.ThrowsAsync<MvVersionRetiredException>(() => generations.SwitchAsync(1));
+            await Assert.ThrowsAsync<MvVersionRetiredException>(() => generations.ForceReverseAsync(1, 2, 1, "rollback"));
             var grain = cluster.Client.GetGrain<IMaterializedViewGrain>(MvGrainKey.Build(service, view, 1));
             Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
             await grain.EnsureStartedAsync();
@@ -729,6 +739,34 @@ public abstract partial class MvApplyRegistryGuardTests
             Assert.Equal(before, await EntriesAsync(host));
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => connection.ExecuteAsync($"SELECT * FROM {table}"));
         }
+    }
+
+    protected async Task CheckDirtyRetirementAsync()
+    {
+        const MvInitializationMode mode = MvInitializationMode.VerifyOnly;
+        var (_, host, _) = await PrepareAsync(mode);
+        var dirty = await MySqlMvRetirementTests.DirtyReaderAsync(fixture.ConnectionStringForTests);
+        var executor = CreateExecutor(mode, registry: dirty);
+        var options = Options.Create(new MvOptions { ServiceId = Service, InitializationMode = mode });
+        var hosts = new RetirementHosts(host);
+        var grain = new MaterializedViewGrain(hosts, executor, dirty, null!, options,
+            NullLogger<MaterializedViewGrain>.Instance, MvGrainKey.Build(Service, host.ViewName, 1));
+        var log = new RetirementLog();
+        using var worker = new MvCatchUpWorker(hosts, executor, options, log);
+        await using var writer = await fixture.OpenConnectionAsync();
+        await using var tx = await writer.BeginTransactionAsync(Token);
+        await writer.ExecuteAsync("""
+            UPDATE sekiban_mv_registry SET status = 'retired'
+            WHERE service_id = @Service AND view_name = @ViewName AND view_version = 1
+            """, new { Service, host.ViewName }, tx);
+        Assert.Equal(MvStatus.Retired, Assert.Single(await dirty.GetEntriesAsync(Service, host.ViewName, 1)).Status);
+        await grain.EnsureStartedAsync();
+        await worker.StartAsync(Token);
+        await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10));
+        await tx.RollbackAsync(Token);
+        Assert.NotEqual(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+        Assert.False(log.Removed.Task.IsCompleted);
+        Assert.Equal(2, hosts.Calls);
     }
 
     private sealed class RetirementLog : ILogger<MvCatchUpWorker>

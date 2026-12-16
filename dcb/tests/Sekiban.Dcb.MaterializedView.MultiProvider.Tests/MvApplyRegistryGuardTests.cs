@@ -20,7 +20,11 @@ namespace Sekiban.Dcb.MaterializedView.MultiProvider.Tests;
 [Collection(nameof(PostgresMvCollection))]
 public sealed class PostgresMvApplyRegistryGuardTests(PostgresMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
 [Collection(nameof(MySqlMvCollection))]
-public sealed class MySqlMvApplyRegistryGuardTests(MySqlMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
+public sealed class MySqlMvApplyRegistryGuardTests(MySqlMvFixture fixture) : MvApplyRegistryGuardTests(fixture)
+{
+    [SkippableFact]
+    public Task RolledBackRetirementKeepsGrainAndWorkerLive() => CheckDirtyRetirementAsync();
+}
 [Collection(nameof(SqlServerMvCollection))]
 public sealed class SqlServerMvApplyRegistryGuardTests(SqlServerMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
 [Collection(nameof(SqliteMvCollection))]

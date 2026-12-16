@@ -16,7 +16,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
         var acknowledged = false;
         try
         {
-            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var connection = await OpenLifecycleConnectionAsync(ct).ConfigureAwait(false);
             await using var session = DatabaseType == MvDbType.MySql
                 ? await AcquireSessionLockAsync(connection, ct).ConfigureAwait(false) : null;
             MvLifecycleTestHooks.AttemptingSqliteWrite(DatabaseType);

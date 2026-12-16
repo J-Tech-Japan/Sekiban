@@ -206,6 +206,10 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
             .ConfigureAwait(false);
     }
 
+    // Keep the lock and its check in the same explicit lifecycle transaction.
+    private Task<TConnection> OpenLifecycleConnectionAsync(CancellationToken ct) =>
+        SupportsVersionRetirement ? MvQueryRead.RunAsync(() => OpenConnectionAsync(ct)) : OpenConnectionAsync(ct);
+
     protected abstract Task<TConnection> OpenConnectionAsync(CancellationToken cancellationToken);
 
     internal virtual Task<IAsyncDisposable?> AcquireSessionLockAsync(
@@ -351,9 +355,9 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
                 // Avoid creating a SQLite file on a probe. CreateOrEnsure does not require a
                 // separate SQL Server inspection principal.
                 entries = DatabaseType != MvDbType.SqlServer && _registryStore is IMvReadOnlyMvInspector inspector
-                    ? await inspector.ReadRegistryEntriesAsync(
+                    ? await inspector.InspectCommittedEntriesAsync(
                         serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false)
-                    : await _registryStore.GetEntriesAsync(
+                    : await _registryStore.GetCommittedEntriesAsync(
                         serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -377,7 +381,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
 
         await _registryStore.EnsureInfrastructureAsync(cancellationToken).ConfigureAwait(false);
 
-        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenLifecycleConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
         await using var initializationLock = await AcquireInitializationLockAsync(
             connection, transaction, cancellationToken).ConfigureAwait(false);
@@ -450,7 +454,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         IReadOnlyList<MvRegistryEntry>? existingEntries;
         try
         {
-            existingEntries = await inspector.ReadRegistryEntriesAsync(
+            existingEntries = await inspector.InspectCommittedEntriesAsync(
                 serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
         }
         catch (MvInitializationException ex)
@@ -500,7 +504,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
 
         if (existingEntries is null)
         {
-            existingEntries = await inspector.ReadRegistryEntriesAsync(
+            existingEntries = await inspector.InspectCommittedEntriesAsync(
                 serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
             MvVersionRetiredException.ThrowIfRetired(existingEntries);
         }
@@ -616,10 +620,10 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
                         "The configured materialized-view provider does not expose a dedicated read-only inspector."));
             }
 
-            return inspector.ReadRegistryEntriesAsync(serviceId, viewName, viewVersion, cancellationToken);
+            return inspector.InspectCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken);
         }
 
-        return _registryStore.GetEntriesAsync(serviceId, viewName, viewVersion, cancellationToken);
+        return _registryStore.GetCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken);
     }
 
     private Task<MvActiveEntry?> ReadActiveAsync(
@@ -1298,7 +1302,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         // registry timestamp and can make a valid non-zero checkpoint look like a silent-zero transition.
         if (!currentStatus.CurrentCheckpointTruth.IsKnown)
         {
-            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var connection = await OpenLifecycleConnectionAsync(cancellationToken).ConfigureAwait(false);
             await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
             await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
             if (!await LockAndCheckApplyAsync(host, serviceId, transaction,
@@ -1440,7 +1444,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         }
 
         MvLifecycleTestHooks.InvokeBeforeApplyOpen();
-        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenLifecycleConnectionAsync(cancellationToken).ConfigureAwait(false);
         var appliedEvents = 0;
         string? lastApplied = null;
         var bindings = CreateBindings(host, entries);
@@ -1490,7 +1494,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
     {
         var (host, serviceId, bindings, source, capabilities, expectedPosition, apply) = context;
         MvLifecycleTestHooks.InvokeBeforeApplyOpen();
-        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenLifecycleConnectionAsync(cancellationToken).ConfigureAwait(false);
         await MvLifecycleTestHooks.InvokeBeforeApplyTransactionAsync(connection, cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(LifecycleIsolation, cancellationToken).ConfigureAwait(false);
         if (!await LockAndCheckApplyAsync(host, serviceId, transaction, expectedPosition,

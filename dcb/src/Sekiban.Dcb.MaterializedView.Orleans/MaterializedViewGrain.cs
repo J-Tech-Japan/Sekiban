@@ -225,10 +225,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         if (capabilities.UsesReadOnlyInspection && _registryStore is not IMvReadOnlyMvInspector) return false;
         try
         {
-            var entries = capabilities.RequiresVerification && _registryStore is IMvReadOnlyMvInspector inspector
-                ? await inspector.ReadRegistryEntriesAsync(_serviceId!, _viewName!, _viewVersion, ct)
-                : await _registryStore.GetEntriesAsync(_serviceId!, _viewName!, _viewVersion, ct);
-            if (entries.Any(row => row.Status == MvStatus.Retired)) MarkRetired();
+            if (await MvQueryRead.IsRetiredAsync(_registryStore, capabilities,
+                    new(_serviceId!, _viewName!, _viewVersion), ct)) MarkRetired();
         }
         catch (Exception ex) when (!_started && ex is System.Data.Common.DbException or MvInitializationException)
         {
@@ -915,7 +913,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         // Registry truth is the readiness gate. A legacy row, failed read, or
         // malformed/unknown checkpoint must never be promoted to Ready just
         // because the executor returned an empty batch.
-        var entries = await _registryStore.GetEntriesAsync(
+        var entries = await _registryStore.GetCommittedEntriesAsync(
             _serviceId!,
             _host!.ViewName,
             _host.ViewVersion,
@@ -1321,8 +1319,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         ResolveHost();
         var capabilities = ResolveCapabilities(MvTransition.VerifyInitialization);
         var entries = capabilities.UsesReadOnlyInspection && _registryStore is IMvReadOnlyMvInspector inspector
-            ? await inspector.ReadRegistryEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken)
-            : await _registryStore.GetEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken);
+            ? await inspector.InspectCommittedEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken)
+            : await _registryStore.GetCommittedEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken);
         MvVersionRetiredException.ThrowIfRetired(entries);
         _publicationSnapshot = MvProjectionStatusSnapshot.FromEntries(entries);
         var currentPosition = entries
