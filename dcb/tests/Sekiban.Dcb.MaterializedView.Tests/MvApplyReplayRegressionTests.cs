@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Data;
 using System.Text.Json;
 using Dapper;
@@ -158,6 +159,51 @@ public sealed class MvApplyReplayRegressionTests
         public Task<IReadOnlyList<JsonElement>> QueryRowsAsync(string sql, IReadOnlyList<MvParam> parameters, CancellationToken ct) => throw new NotSupportedException();
         public Task<JsonElement?> QuerySingleOrDefaultAsync(string sql, IReadOnlyList<MvParam> parameters, CancellationToken ct) => throw new NotSupportedException();
         public Task<string?> ExecuteScalarJsonAsync(string sql, IReadOnlyList<MvParam> parameters, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetirementChecksOptionThenModeThenCapability(bool legacyCoordinator)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSekibanDcbMaterializedView();
+        var store = new SqliteMvRegistryStore("invalid");
+        services.AddSingleton<IMvRegistryStore>(store);
+        services.AddSingleton<IMvExecutor>(new ProtectedExecutor(store, "invalid"));
+        if (legacyCoordinator)
+            services.AddSingleton(System.Reflection.DispatchProxy.Create<IMvGenerationCoordinator, UnusedCoordinator>());
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<MvOptions>>().Value;
+        var retirement = provider.GetRequiredService<IMvVersionRetirement>();
+        Task<MvRetirementResult> Run() => retirement.RetireAsync("view", 1, 2, Service);
+        options.InitializationMode = MvInitializationMode.VerifyOnly;
+        Assert.Equal(MvRetirementOutcome.RejectedNotEnabled, (await Run()).Outcome);
+        options.EnableVersionRetirement = true;
+        var refusal = await Assert.ThrowsAsync<MvTransitionNotAllowedException>(Run);
+        Assert.Equal(MvTransition.Retire, refusal.Transition);
+        options.InitializationMode = MvInitializationMode.VerifyAndExecute;
+        await Assert.ThrowsAsync<MvVerifiedExecutionConfigurationException>(Run);
+        options.InitializationMode = MvInitializationMode.CreateOrEnsure;
+        Assert.Equal(MvRetirementOutcome.NotSupported, (await Run()).Outcome);
+    }
+
+    public class UnusedCoordinator : System.Reflection.DispatchProxy
+    {
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) =>
+            throw new InvalidOperationException("No coordinator call expected.");
+    }
+
+    [Fact]
+    public void RetirementOutcomesRoundTripAndRetiredIsTerminalWithoutFailure()
+    {
+        foreach (var outcome in Enum.GetValues<MvRetirementOutcome>())
+        {
+            var result = MvRetirementResult.From(outcome);
+            Assert.Equal(result, JsonSerializer.Deserialize<MvRetirementResult>(JsonSerializer.Serialize(result)));
+        }
+        Assert.False(new MvCatchUpResult(0, false) { Outcome = MvCatchUpOutcome.Retired }.IsFailure);
     }
 
     private sealed class ProtectedExecutor(IMvRegistryStore store, string connectionString)

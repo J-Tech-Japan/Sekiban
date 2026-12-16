@@ -14,6 +14,23 @@ internal static class GuardApiBaseline
             throw new InvalidOperationException("The additive Superseded = 7 baseline is missing.");
         }
 
+        var retirement = candidate.GetType(ns + "IMvVersionRetirement", true)!;
+        var retire = retirement.GetMethod("RetireAsync");
+        var result = candidate.GetType(ns + "MvRetirementResult", true)!;
+        if (!retirement.IsInterface || retire is null ||
+            !retire.GetParameters().Select(p => p.ParameterType.FullName).SequenceEqual(
+                ["System.String", "System.Int32", "System.Int32", "System.String", "System.Threading.CancellationToken"]) ||
+            !retire.GetParameters().Skip(3).All(p => p.IsOptional) ||
+            retire.ReturnType.GetGenericTypeDefinition().FullName != "System.Threading.Tasks.Task`1" ||
+            retire.ReturnType.GenericTypeArguments.Single() != result ||
+            result.GetProperty("Outcome")?.PropertyType.FullName != ns + "MvRetirementOutcome" ||
+            result.GetProperty("Message")?.PropertyType.FullName != "System.String" ||
+            candidate.GetType(ns + "MvVersionRetiredException", true)!.BaseType?.FullName != "System.InvalidOperationException" ||
+            candidate.GetType(ns + "MvOptions", true)!.GetProperty("EnableVersionRetirement")?.PropertyType.FullName != "System.Boolean" ||
+            !Equals(candidate.GetType(ns + "MvTransition", true)!.GetField("Retire")?.GetRawConstantValue(), 8) ||
+            !Equals(outcome.GetField("Retired")?.GetRawConstantValue(), 9))
+            throw new InvalidOperationException("The additive version retirement baseline changed.");
+
         const string external = "Sekiban.Dcb.ExternalValues.";
         var context = candidate.GetType(ns + "IMvExternalValueContext", true)!;
         var projector = candidate.GetType(ns + "IMvExternalValueProjector", true)!;
