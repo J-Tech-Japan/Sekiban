@@ -37,7 +37,7 @@ public interface IMvGenerationCoordinator
 ///     Provider-neutral coordinator. Process-local gates provide bounded single-flight behavior while provider CAS
 ///     remains the restart-safe and cross-process authority.
 /// </summary>
-public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
+public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersionRetirement
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _lanes = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _capacity;
@@ -60,6 +60,21 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
         _capacity = new SemaphoreSlim(Math.Max(1, _options.CatchUpMaxConcurrentBatches));
         _serviceIdProvider = serviceIdProvider;
         _statusPublisher = statusPublisher;
+    }
+
+    public async Task<MvRetirementResult> RetireAsync(string viewName, int viewVersion, int expectedActiveVersion,
+        string? serviceId = null, CancellationToken cancellationToken = default)
+    {
+        var identity = new MvTransitionIdentity(serviceId ?? _options.ServiceId ?? "unknown", viewName, viewVersion);
+        if (UnsupportedMvRetirement.CheckMode(_options, identity) is { } refusal) return refusal;
+        if (_executor is not IMvRetirementExecutor { SupportsRetirement: true } executor ||
+            !_registry.SupportsApplyLocking)
+            return MvRetirementResult.From(MvRetirementOutcome.NotSupported);
+
+        identity = identity with { ServiceId = ValidateServiceId(serviceId) };
+        return await InLaneAsync(identity.ServiceId, viewName,
+            () => executor.RetireAsync(identity, expectedActiveVersion, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task PrepareGenerationAsync(

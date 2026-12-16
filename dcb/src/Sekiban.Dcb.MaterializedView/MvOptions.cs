@@ -7,6 +7,13 @@ public sealed class MvOptions
     public const string DefaultTablePrefix = "sekiban_mv";
     public static readonly TimeSpan DefaultStreamReorderWindow = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Enable only after every host using this database runs this release or later with a built-in
+    /// executor, apply-locking store and transaction-preserving apply and query SQL. No host may still
+    /// register the version being retired. See <see cref="IMvVersionRetirement"/>.
+    /// </summary>
+    public bool EnableVersionRetirement { get; set; }
+
     public int BatchSize { get; set; } = 100;
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(1);
     public TimeSpan StreamReorderWindow { get; set; } = DefaultStreamReorderWindow;

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Orleans.Concurrency;
 using Sekiban.Dcb.Orleans.ServiceId;
 
@@ -23,6 +25,24 @@ public sealed record MvActiveGenerationStatus(
     [property: Id(4)] int SwitchKind,
     [property: Id(5)] string? SwitchReason,
     [property: Id(6)] DateTimeOffset? SwitchedAtUtc);
+
+[GenerateSerializer]
+internal record struct RetirementSurrogate([property: Id(0)] int Outcome, [property: Id(1)] string Message);
+
+[RegisterConverter]
+internal sealed class RetirementConverter : IConverter<MvRetirementResult, RetirementSurrogate>
+{
+    public MvRetirementResult ConvertFromSurrogate(in RetirementSurrogate value) =>
+        new((MvRetirementOutcome)value.Outcome, value.Message);
+
+    public RetirementSurrogate ConvertToSurrogate(in MvRetirementResult value) =>
+        new((int)value.Outcome, value.Message);
+}
+
+public interface IMvVersionRetirementGrain : IGrainWithStringKey
+{
+    Task<MvRetirementResult> RetireAsync(int viewVersion, int expectedActiveVersion);
+}
 
 public interface IMvGenerationCoordinatorGrain : IGrainWithStringKey
 {
@@ -63,7 +83,7 @@ public static class MvGenerationCoordinatorGrainKey
 /// <summary>Orleans single-flight facade over the same provider-neutral hosted coordinator.</summary>
 public sealed class MvGenerationCoordinatorGrain(
     IMvGenerationCoordinator coordinator,
-    IMvApplyHostFactory hostFactory) : Grain, IMvGenerationCoordinatorGrain
+    IMvApplyHostFactory hostFactory) : Grain, IMvGenerationCoordinatorGrain, IMvVersionRetirementGrain
 {
     private string _serviceId = string.Empty;
     private string _viewName = string.Empty;
@@ -72,6 +92,16 @@ public sealed class MvGenerationCoordinatorGrain(
     {
         (_serviceId, _viewName) = MvGenerationCoordinatorGrainKey.Parse(this.GetPrimaryKeyString());
         return base.OnActivateAsync(cancellationToken);
+    }
+
+    public Task<MvRetirementResult> RetireAsync(int viewVersion, int expectedActiveVersion)
+    {
+        var options = ServiceProvider.GetRequiredService<IOptions<MvOptions>>().Value;
+        if (UnsupportedMvRetirement.CheckMode(options, new(_serviceId, _viewName, viewVersion)) is { } refusal)
+            return Task.FromResult(refusal);
+        return coordinator is IMvVersionRetirement retirement
+            ? retirement.RetireAsync(_viewName, viewVersion, expectedActiveVersion, _serviceId)
+            : Task.FromResult(MvRetirementResult.From(MvRetirementOutcome.NotSupported));
     }
 
     public async Task PrepareGenerationAsync(int viewVersion)
