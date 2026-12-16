@@ -52,7 +52,7 @@ public sealed partial class SqlServerMvRegistryStore
             request,
             transaction,
             CreateForcedReverseConnection,
-            ActiveStatusRestoreSql,
+            ActiveStatusRestoreSql with { Provider = MvDbType.SqlServer },
             FormatForcedReverseTimestamp(DateTimeOffset.UtcNow),
             cancellationToken);
 }

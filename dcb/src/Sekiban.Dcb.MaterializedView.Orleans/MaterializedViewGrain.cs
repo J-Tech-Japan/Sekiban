@@ -183,7 +183,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     {
         ResolveIdentity();
         _ = ResolveCapabilities(MvTransition.Initialize);
-        await PrepareStreamAsync();
+        if (!await InspectRetirementAsync(cancellationToken)) await PrepareStreamAsync();
         await base.OnActivateAsync(cancellationToken);
     }
 
@@ -203,7 +203,85 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         Volatile.Read(ref s_deactivationTestHook)?.Invoke(this);
     }
 
+    internal bool IsRetired { get; private set; }
+    private DateTimeOffset? _lastVerifyOnlyInspection;
+
+    // AlwaysInterleave status reads may latch a tombstone. Only lifecycle turns
+    // apply it to timers and catch-up state.
+    private bool _retirementObserved;
+    private Task<bool>? _statusInspection;
+    private DateTimeOffset _statusInspectionAt;
+
+    private bool ApplyObservedRetirement()
+    {
+        if (_retirementObserved && !IsRetired) MarkRetired();
+        return IsRetired;
+    }
+
+    private void MarkRetired()
+    {
+        IsRetired = true;
+        _isCatchUpActive = _needsImmediateCatchUp = _needsLifecycleSettlement = _catchUpHalted = false;
+        _lastError = null;
+        _consecutiveCatchUpFailures = 0;
+        _publicationSnapshot = _publicationSnapshot with { Status = MvStatus.Retired };
+        StopCatchUpTimer();
+        _statusTimer?.Dispose();
+        _statusTimer = null;
+    }
+
+    private async Task<bool> InspectRetirementAsync(CancellationToken ct)
+    {
+        if (ApplyObservedRetirement()) return true;
+        var capabilities = ResolveCapabilities(MvTransition.VerifyInitialization);
+        if (capabilities.UsesReadOnlyInspection)
+            _lastVerifyOnlyInspection = UtcNow();
+        if (await ReadRetirementAsync(capabilities, ct)) MarkRetired();
+        return ApplyObservedRetirement();
+    }
+
+    private async Task<bool> ReadRetirementAsync(MvModeCapabilities capabilities, CancellationToken ct)
+    {
+        // VerifyOnly cannot fall back to an ordinary connection on a store without an inspector.
+        if (capabilities.UsesReadOnlyInspection && _registryStore is not IMvReadOnlyMvInspector) return false;
+        try
+        {
+            return await MvQueryRead.IsRetiredAsync(_registryStore, capabilities,
+                new(_serviceId!, _viewName!, _viewVersion), ct);
+        }
+        catch (Exception ex) when (!_started && ex is System.Data.Common.DbException or MvInitializationException)
+        {
+            // Initialization handles missing infrastructure and checks retirement under lock.
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+    }
+
     public async Task EnsureStartedAsync()
+    {
+        if (ApplyObservedRetirement()) return;
+        if (_started)
+        {
+            // VerifyOnly has no catch-up timer. Bound inspections on the query path.
+            if (_lastVerifyOnlyInspection is { } last && UtcNow() - last >= _options.PollInterval)
+                await InspectRetirementAsync(CancellationToken.None);
+            return;
+        }
+        try
+        {
+            if (!await InspectRetirementAsync(CancellationToken.None)) await StartCoreAsync();
+        }
+        catch (Exception) when (_retirementObserved || IsRetired)
+        {
+            ApplyObservedRetirement();
+        }
+        catch (MvVersionRetiredException)
+        {
+            MarkRetired();
+        }
+    }
+
+    private async Task StartCoreAsync()
     {
         if (_started)
         {
@@ -213,6 +291,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         var capabilities = ResolveCapabilities(MvTransition.Initialize);
         ResolveHost();
         await _executor.InitializeAsync(_host!, _serviceId, CancellationToken.None);
+        if (ApplyObservedRetirement()) return;
         if (!capabilities.AllowsLifecycleDml)
         {
             // A verification-only lifecycle does not subscribe, capture a target, mark status, apply events, or let
@@ -226,18 +305,22 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             // Target capture is an explicit lifecycle step. Initialization creates registry rows only; it never
             // treats the absence of an active pointer as permission to cut over.
             await activationExecutor.CaptureTargetCheckpointAsync(_host!, _serviceId, CancellationToken.None);
+            if (ApplyObservedRetirement()) return;
         }
 
         await RefreshPositionFromRegistryAsync(CancellationToken.None);
+        if (ApplyObservedRetirement()) return;
         var servingActive = await _registryStore.GetActiveAsync(
                 _serviceId!,
                 _host!.ViewName,
                 CancellationToken.None);
+        if (ApplyObservedRetirement()) return;
         if (servingActive?.ActiveVersion == _host.ViewVersion)
         {
             _publicationSnapshot = _publicationSnapshot with { Status = MvStatus.Active };
         }
-        await StartSubscriptionAsync();
+        await (SubscriptionTestHook?.Invoke() ?? StartSubscriptionAsync());
+        if (ApplyObservedRetirement()) return;
 
         _isCatchUpActive = true;
         _needsImmediateCatchUp = true;
@@ -261,6 +344,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     public async Task RefreshAsync()
     {
         var capabilities = ResolveCapabilities(MvTransition.Refresh);
+        if (await InspectRetirementAsync(CancellationToken.None)) return;
         if (!capabilities.AllowsLifecycleDml)
         {
             throw MvModeCapabilities.CreateRefusal(
@@ -270,6 +354,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         }
         await EnsureStartedAsync();
 
+        if (ApplyObservedRetirement()) return;
         // Refresh is the explicit operator/user boundary that is allowed to restart a halted or exhausted cycle.
         _catchUpHalted = false;
         _lastError = null;
@@ -345,7 +430,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     public async Task<bool> IsSortableUniqueIdReceived(string sortableUniqueId)
     {
         await EnsureStartedAsync();
-        if (string.IsNullOrWhiteSpace(sortableUniqueId))
+        if (IsRetired || string.IsNullOrWhiteSpace(sortableUniqueId))
         {
             return false;
         }
@@ -359,32 +444,47 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                string.Compare(_lastAppliedSortableUniqueId, sortableUniqueId, StringComparison.Ordinal) >= 0;
     }
 
-    public Task<MaterializedViewGrainStatus> GetStatusAsync()
+    public async Task<MaterializedViewGrainStatus> GetStatusAsync()
     {
         ResolveIdentity();
-        return Task.FromResult(
-            new MaterializedViewGrainStatus(
-                _serviceId!,
-                _viewName!,
-                _viewVersion,
-                _started,
-                _isCatchUpActive || _batchInFlight,
-                _streamHandle is not null,
-                _pendingStreamHintCount,
-                _lastAppliedSortableUniqueId,
-                _lastReceivedSortableUniqueId,
-                _lastError,
-                _lastCatchUpStartedAt,
-                _lastCatchUpCompletedAt,
-                _isCatchUpActive,
-                _lastCatchUpAttemptAt,
-                _consecutiveEmptyBatches,
-                _lastProgressSortableUniqueId,
-                _needsImmediateCatchUp,
-                _catchUpBatchSkipCount)
+        if (!IsRetired && !_retirementObserved)
+        {
+            var now = UtcNow();
+            if (_statusInspection is null ||
+                (_statusInspection.IsCompleted && now - _statusInspectionAt >= _options.PollInterval))
             {
-                CatchUpHalted = _catchUpHalted
-            });
+                _statusInspectionAt = now;
+                _statusInspection = ReadRetirementAsync(
+                    ResolveCapabilities(MvTransition.VerifyInitialization), CancellationToken.None);
+            }
+            if (await _statusInspection) _retirementObserved = true;
+        }
+        // Until the lifecycle turn resumes, project the pending transition without
+        // changing its state. Once applied, report the grain's actual fields.
+        var pendingRetirement = _retirementObserved && !IsRetired;
+        return new MaterializedViewGrainStatus(
+            _serviceId!,
+            _viewName!,
+            _viewVersion,
+            _started,
+            !pendingRetirement && (_isCatchUpActive || _batchInFlight),
+            _streamHandle is not null,
+            _pendingStreamHintCount,
+            _lastAppliedSortableUniqueId,
+            _lastReceivedSortableUniqueId,
+            pendingRetirement ? null : _lastError,
+            _lastCatchUpStartedAt,
+            _lastCatchUpCompletedAt,
+            !pendingRetirement && _isCatchUpActive,
+            _lastCatchUpAttemptAt,
+            _consecutiveEmptyBatches,
+            _lastProgressSortableUniqueId,
+            !pendingRetirement && _needsImmediateCatchUp,
+            _catchUpBatchSkipCount)
+        {
+            Status = IsRetired || pendingRetirement ? MvStatus.Retired : _publicationSnapshot.Status,
+            CatchUpHalted = !pendingRetirement && _catchUpHalted
+        };
     }
 
     public Task RequestDeactivationAsync()
@@ -412,6 +512,12 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             StreamId.Create(orleansStream.StreamNamespace, orleansStream.StreamId));
         return Task.CompletedTask;
     }
+
+    internal Func<Task>? SubscriptionTestHook { get; init; }
+    internal void SetTestTimers(IDisposable catchUp, IDisposable status) =>
+        (_catchUpTimer, _statusTimer) = (catchUp, status);
+    internal bool HasTimers => _catchUpTimer is not null || _statusTimer is not null;
+    internal int ConsecutiveCatchUpFailures => _consecutiveCatchUpFailures;
 
     private async Task StartSubscriptionAsync()
     {
@@ -476,6 +582,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private async Task PublishStatusAsync(CancellationToken cancellationToken)
     {
+        if (ApplyObservedRetirement()) return;
         try
         {
             await _statusPublisher!.PublishIfDueAsync(
@@ -484,8 +591,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     _viewVersion,
                     _publicationSnapshot,
                     MvProjectionStatusPublisherKind.Orleans,
-                    cancellationToken)
-                .ConfigureAwait(false);
+                    cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -515,6 +621,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     {
         try
         {
+            if (ApplyObservedRetirement()) return;
             var beforeCatchUpGate = Volatile.Read(ref s_beforeCatchUpTestGate);
             if (beforeCatchUpGate?.Invoke(this) == true)
             {
@@ -535,6 +642,10 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _needsLifecycleSettlement = false;
                 await RunCatchUpTickAsync(ignoreImmediateFlag: true, CancellationToken.None);
             }
+        }
+        catch (Exception) when (_retirementObserved || IsRetired)
+        {
+            ApplyObservedRetirement();
         }
         catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } message)
         {
@@ -577,6 +688,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     private async Task<TickResult> RunCatchUpTickAsync(
         bool ignoreImmediateFlag, CancellationToken cancellationToken, bool bypassBackoff = false)
     {
+        if (ApplyObservedRetirement()) return TickResult.Skipped;
         if (!bypassBackoff && _externalRetry.RetryAt is { } retryAt && UtcNow() < retryAt)
             return TickResult.Skipped;
 
@@ -608,6 +720,11 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         }
 
         var acquired = await CatchUpBatchSemaphore.WaitAsync(TimeSpan.Zero, cancellationToken);
+        if (ApplyObservedRetirement())
+        {
+            if (acquired) CatchUpBatchSemaphore.Release();
+            return TickResult.Skipped;
+        }
         if (!acquired)
         {
             _catchUpBatchSkipCount++;
@@ -637,6 +754,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                         _serviceId!,
                         _host!.ViewName,
                         cancellationToken);
+                if (ApplyObservedRetirement()) return TickResult.Skipped;
                 servingActive = active?.ActiveVersion == _host.ViewVersion;
                 servingGeneration = servingActive ? active!.Generation : null;
                 if (!servingActive)
@@ -647,6 +765,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                         _host.ViewVersion,
                         MvStatus.CatchingUp,
                         cancellationToken: cancellationToken);
+                    if (ApplyObservedRetirement()) return TickResult.Skipped;
                 }
 
                 _statusMarkedCatchingUp = true;
@@ -665,6 +784,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                         _serviceId!,
                         _host!.ViewName,
                         cancellationToken);
+                if (ApplyObservedRetirement()) return TickResult.Skipped;
                 servingActive = active?.ActiveVersion == _host.ViewVersion;
                 servingGeneration = servingActive ? active!.Generation : null;
             }
@@ -672,6 +792,12 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             var result = _executor is IMvOrleansCatchUpExecutor orleansCatchUpExecutor
                 ? await orleansCatchUpExecutor.CatchUpOnceForOrleansAsync(_host!, _serviceId, cancellationToken)
                 : await _executor.CatchUpOnceAsync(_host!, _serviceId, cancellationToken);
+            if (ApplyObservedRetirement()) return TickResult.Skipped;
+            if (result.Outcome == MvCatchUpOutcome.Retired)
+            {
+                MarkRetired();
+                return TickResult.Skipped;
+            }
             if (result.Outcome == MvCatchUpOutcome.ExternalValueUnavailable)
             {
                 RequeueStreamHint(consumedStreamHint);
@@ -687,11 +813,13 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     _serviceId!,
                     _host!.ViewName,
                     cancellationToken);
+            if (ApplyObservedRetirement()) return TickResult.Skipped;
             servingActive = servingActive &&
                 activeAfterBatch?.ActiveVersion == _host.ViewVersion &&
                 servingGeneration == activeAfterBatch.Generation;
             var settlementEpochChanged = _settledEpochKey is not null &&
                 await HasSettledEpochChangedAsync(cancellationToken);
+            if (ApplyObservedRetirement()) return TickResult.Skipped;
             if (result.ProjectionStatus is { } projectionStatus)
             {
                 _publicationSnapshot = projectionStatus;
@@ -798,6 +926,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             if (shouldSettle && _isCatchUpActive && _needsLifecycleSettlement)
             {
                 await CompleteCatchUpAsync(cancellationToken);
+                if (ApplyObservedRetirement()) return TickResult.Skipped;
             }
             else if (shouldSettle && _isCatchUpActive)
             {
@@ -806,6 +935,16 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _isCatchUpActive = false;
                 _needsImmediateCatchUp = false;
             }
+        }
+        catch (Exception) when (_retirementObserved || IsRetired)
+        {
+            ApplyObservedRetirement();
+            return TickResult.Skipped;
+        }
+        catch (MvVersionRetiredException)
+        {
+            MarkRetired();
+            return TickResult.Skipped;
         }
         catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } message)
         {
@@ -849,15 +988,18 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         }
 
         await RefreshPositionFromRegistryAsync(cancellationToken);
+        if (ApplyObservedRetirement()) return;
 
         // Registry truth is the readiness gate. A legacy row, failed read, or
         // malformed/unknown checkpoint must never be promoted to Ready just
         // because the executor returned an empty batch.
-        var entries = await _registryStore.GetEntriesAsync(
+        var entries = await _registryStore.GetCommittedEntriesAsync(
             _serviceId!,
             _host!.ViewName,
             _host.ViewVersion,
             cancellationToken);
+        if (ApplyObservedRetirement()) return;
+        MvVersionRetiredException.ThrowIfRetired(entries);
         _publicationSnapshot = MvProjectionStatusSnapshot.FromEntries(entries);
         if (entries.Count == 0 || entries.Any(entry => !entry.CurrentCheckpointTruth.IsKnown))
         {
@@ -883,6 +1025,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     _serviceId!,
                     _host!.ViewName,
                     cancellationToken);
+            if (ApplyObservedRetirement()) return;
             if (active?.ActiveVersion == _host.ViewVersion)
             {
                 var restoreRequest = MvActiveStatusRestoreRequest.FromEntries(
@@ -897,8 +1040,9 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     restoration = await _registryStore.TryRestoreActiveStatusAsync(
                             restoreRequest,
                             cancellationToken: cancellationToken);
+                    if (ApplyObservedRetirement()) return;
                 }
-                catch (NotSupportedException ex)
+                catch (NotSupportedException ex) when (!_retirementObserved && !IsRetired)
                 {
                     EndCatchUpAfterActiveStatusRestoreFailure(
                         $"Serving materialized-view status restoration is unsupported: {ex.Message}");
@@ -953,12 +1097,14 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                     _host.ViewVersion,
                     MvStatus.Ready,
                     cancellationToken: cancellationToken);
+            if (ApplyObservedRetirement()) return;
             _publicationSnapshot = _publicationSnapshot with { Status = MvStatus.Ready };
 
             var activation = await activationExecutor.TryActivateAsync(
                     _host,
                     _serviceId,
                     cancellationToken);
+            if (ApplyObservedRetirement()) return;
             if (!activation.Succeeded && activation.FailureReason != MvActivationFailureReason.AlreadyActive)
             {
                 _lastError = $"Materialized view activation was rejected: {activation.FailureReason}.";
@@ -982,6 +1128,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _host.ViewVersion,
             MvStatus.Ready,
             cancellationToken: cancellationToken);
+        if (ApplyObservedRetirement()) return;
         _publicationSnapshot = _publicationSnapshot with { Status = MvStatus.Ready };
         _isCatchUpActive = false;
         _needsImmediateCatchUp = false;
@@ -1085,7 +1232,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     internal async Task OnStreamBatchAsync(IEnumerable<SerializableEvent> events)
     {
         var capabilities = ResolveCapabilities(MvTransition.Apply);
-        if (!capabilities.AllowsProjectorApply)
+        if (IsRetired || _retirementObserved || !capabilities.AllowsProjectorApply)
         {
             return;
         }
@@ -1136,7 +1283,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         // A receipt is durable even when the stream callback arrives before startup or while a batch is in flight.
         // The next bounded store read discovers events in SUID order. A permanently halted grain remains halted until
         // an explicit RefreshAsync or a fresh activation, so a bad store cannot become a busy loop.
-        if (!_started || _catchUpHalted)
+        if (IsRetired || _retirementObserved || !_started || _catchUpHalted)
         {
             return;
         }
@@ -1172,7 +1319,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private void RequeueStreamHint(string? sortableUniqueId)
     {
-        if (string.IsNullOrWhiteSpace(sortableUniqueId))
+        if (IsRetired || string.IsNullOrWhiteSpace(sortableUniqueId))
         {
             return;
         }
@@ -1187,7 +1334,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private bool IsNewerThanCurrent(string? sortableUniqueId, MvCatchUpResult result)
     {
-        if (string.IsNullOrWhiteSpace(sortableUniqueId))
+        if (IsRetired || string.IsNullOrWhiteSpace(sortableUniqueId))
         {
             return false;
         }
@@ -1201,33 +1348,35 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private async Task<bool> HasSettledEpochChangedAsync(CancellationToken cancellationToken)
     {
-        var entries = await _registryStore.GetEntriesAsync(
+        var entries = await _registryStore.GetCommittedEntriesAsync(
                 _serviceId!,
                 _host!.ViewName,
                 _host.ViewVersion,
-                cancellationToken)
-            .ConfigureAwait(false);
+                cancellationToken);
+        if (ApplyObservedRetirement()) return false;
+        MvVersionRetiredException.ThrowIfRetired(entries);
         var active = await _registryStore.GetActiveAsync(
                 _serviceId!,
                 _host.ViewName,
-                cancellationToken)
-            .ConfigureAwait(false);
+                cancellationToken);
+        if (ApplyObservedRetirement()) return false;
         return !string.Equals(_settledEpochKey, CreateEpochKey(entries, active), StringComparison.Ordinal);
     }
 
     private async Task CaptureSettledEpochAsync(CancellationToken cancellationToken)
     {
-        var entries = await _registryStore.GetEntriesAsync(
+        var entries = await _registryStore.GetCommittedEntriesAsync(
                 _serviceId!,
                 _host!.ViewName,
                 _host.ViewVersion,
-                cancellationToken)
-            .ConfigureAwait(false);
+                cancellationToken);
+        if (ApplyObservedRetirement()) return;
+        MvVersionRetiredException.ThrowIfRetired(entries);
         var active = await _registryStore.GetActiveAsync(
                 _serviceId!,
                 _host.ViewName,
-                cancellationToken)
-            .ConfigureAwait(false);
+                cancellationToken);
+        if (ApplyObservedRetirement()) return;
         _settledEpochKey = CreateEpochKey(entries, active);
     }
 
@@ -1258,8 +1407,10 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         ResolveHost();
         var capabilities = ResolveCapabilities(MvTransition.VerifyInitialization);
         var entries = capabilities.UsesReadOnlyInspection && _registryStore is IMvReadOnlyMvInspector inspector
-            ? await inspector.ReadRegistryEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken)
-            : await _registryStore.GetEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken);
+            ? await inspector.InspectCommittedEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken)
+            : await _registryStore.GetCommittedEntriesAsync(_serviceId!, _host!.ViewName, _host.ViewVersion, cancellationToken);
+        if (ApplyObservedRetirement()) return;
+        MvVersionRetiredException.ThrowIfRetired(entries);
         _publicationSnapshot = MvProjectionStatusSnapshot.FromEntries(entries);
         var currentPosition = entries
             .Select(entry => entry.CurrentCheckpointTruth.IsKnown ? entry.CurrentCheckpointTruth.PositionValue : null)

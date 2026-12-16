@@ -35,8 +35,10 @@ public sealed class SqliteMvStatusTargetIsolationTests(SqliteMvFixture fixture) 
 
 public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixture)
 {
-    [SkippableFact]
-    public async Task HostedWorker_HeartbeatAndG24Readers_PerformZeroTargetIo()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedWorker_HeartbeatAndG24Readers_PerformZeroTargetIo(bool retirementEnabled)
     {
         Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage ?? "Integration fixture is unavailable.");
         await fixture.ResetAsync().ConfigureAwait(false);
@@ -46,9 +48,15 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             fixture.Services.GetRequiredService<IMvRegistryStore>(),
             targetIo);
         await AssertTargetCounterIsNonVacuousAsync(registry, targetIo).ConfigureAwait(false);
+        // Undo the control probe's provisioning so startup encounters a missing registry.
+        await fixture.ResetAsync().ConfigureAwait(false);
         var statusStore = new CountingProjectionStatusStore(targetIo);
         var publisher = CreatePublisher(statusStore);
-        var options = fixture.Services.GetRequiredService<IOptions<MvOptions>>();
+        var options = Options.Create(new MvOptions
+        {
+            ServiceId = MultiProviderFixtureBase.ServiceId,
+            EnableVersionRetirement = retirementEnabled
+        });
         var executor = new BoundaryResettingExecutor(CreateProviderExecutor(registry, options), targetIo);
         var hostFactory = CreateIsolationHostFactory();
         using var worker = new MvCatchUpWorker(
@@ -72,8 +80,10 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
         Assert.Equal(0, targetIo.ProviderCalls);
     }
 
-    [SkippableFact]
-    public async Task OrleansGrain_HeartbeatAndG24Readers_PerformZeroTargetIo()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrleansGrain_HeartbeatAndG24Readers_PerformZeroTargetIo(bool retirementEnabled)
     {
         Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage ?? "Integration fixture is unavailable.");
         await fixture.ResetAsync().ConfigureAwait(false);
@@ -83,12 +93,15 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             fixture.Services.GetRequiredService<IMvRegistryStore>(),
             targetIo);
         await AssertTargetCounterIsNonVacuousAsync(registry, targetIo).ConfigureAwait(false);
+        // Undo the control probe's provisioning so startup encounters a missing registry.
+        await fixture.ResetAsync().ConfigureAwait(false);
         var statusStore = new CountingProjectionStatusStore(targetIo);
         var hostFactory = CreateIsolationHostFactory();
         var sharedOptions = fixture.Services.GetRequiredService<IOptions<MvOptions>>().Value;
         // Keep the grain healthy while excluding scheduled idle probes from this heartbeat-only window.
         var options = Options.Create(new MvOptions
         {
+            EnableVersionRetirement = retirementEnabled,
             PollInterval = TimeSpan.FromMinutes(5),
             BatchSize = sharedOptions.BatchSize,
             StreamReorderWindow = sharedOptions.StreamReorderWindow,
@@ -116,7 +129,7 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             options,
             statusStore);
 
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
         builder.Options.InitialSilosCount = 1;
         builder.Options.ClusterId = $"mv-target-isolation-{Guid.NewGuid():N}";
         builder.Options.ServiceId = $"mv-target-isolation-{Guid.NewGuid():N}";
@@ -138,14 +151,17 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             targetIo.Reset();
             await statusStore.WaitForWriteAfterAsync(writesBefore, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             await AssertReadableThroughExistingG24SurfacesAsync(statusStore, fixture.EventStore).ConfigureAwait(false);
-            var status = await grain.GetStatusAsync().ConfigureAwait(false);
-            Assert.False(status.CatchUpHalted);
-            Assert.Null(status.LastError);
-
+            await grain.EnsureStartedAsync();
             Assert.Equal(0, targetIo.FactoryResolutions);
             Assert.Equal(0, targetIo.OpenCalls);
             Assert.Equal(0, targetIo.QueryCalls);
             Assert.Equal(0, targetIo.ProviderCalls);
+
+            // Explicit grain status inspects the committed tombstone independently of the heartbeat and G24 readers.
+            var status = await grain.GetStatusAsync().ConfigureAwait(false);
+            Assert.False(status.CatchUpHalted);
+            Assert.Null(status.LastError);
+            Assert.Equal(1, targetIo.OpenCalls);
         }
         finally
         {
@@ -198,7 +214,7 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             TargetIsolationProjector.ViewNameConst,
             2).ConfigureAwait(false);
 
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
         builder.Options.InitialSilosCount = 1;
         builder.Options.ClusterId = $"mv-generation-switch-{Guid.NewGuid():N}";
         builder.Options.ServiceId = $"mv-generation-switch-{Guid.NewGuid():N}";
@@ -237,6 +253,25 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
 
     private static MvProjectionStatusPublisher CreatePublisher(IProjectionStatusStore statusStore) =>
         new(statusStore, StatusOptions(), NullLogger<MvProjectionStatusPublisher>.Instance);
+
+    [SkippableFact]
+    public async Task DecoratedRegistry_InitializationRefusesRetiredVersionUnderLock()
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage);
+        await fixture.ResetAsync();
+        const string service = MultiProviderFixtureBase.ServiceId;
+        const string view = TargetIsolationProjector.ViewNameConst;
+        var registry = new CountingDelegatingMvRegistryStore(
+            fixture.Services.GetRequiredService<IMvRegistryStore>(), new TargetProviderIoCounter());
+        var options = Options.Create(new MvOptions { ServiceId = service, EnableVersionRetirement = true });
+        var executor = CreateProviderExecutor(registry, options);
+        var host = CreateIsolationHostFactory().Create(view, 1);
+        await executor.InitializeAsync(host, service);
+        await registry.SetActiveAsync(service, view, 2);
+        var coordinator = new MvGenerationCoordinator(executor, registry, options);
+        Assert.Equal(MvRetirementOutcome.Retired, (await coordinator.RetireAsync(view, 1, 2)).Outcome);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => executor.InitializeAsync(host, service));
+    }
 
     private IMvApplyHostFactory CreateIsolationHostFactory() => new NativeMvApplyHostFactory(
         [new TargetIsolationProjector(1), new TargetIsolationProjector(2)],

@@ -6,9 +6,27 @@ namespace Sekiban.Dcb.MaterializedView;
 /// </summary>
 internal static class MvLifecycleTestHooks
 {
+    internal static readonly AsyncLocal<int?> MySqlLockWaitSeconds = new();
+    internal static readonly AsyncLocal<Action<bool>?> RetirementCommit = new();
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyTransaction = new();
     private static readonly AsyncLocal<Func<System.Data.Common.DbConnection, CancellationToken, Task>?> BeforeApplyLockRead = new();
     private static readonly AsyncLocal<Func<CancellationToken, Task<IReadOnlyList<MvRegistryEntry>>>?> LockReadOverride = new();
+
+    internal enum LockKind { Initialization, Registry, SqliteWriter }
+
+    private static readonly AsyncLocal<Action<LockKind>?> LockAttempt = new();
+    internal static IDisposable PushLockAttempt(Action<LockKind> hook) => Push(LockAttempt, hook);
+    internal static void AttemptingSqliteWrite(MvDbType? provider)
+    {
+        // BEGIN IMMEDIATE blocks synchronously, before a Task is returned.
+        if (provider == MvDbType.Sqlite) LockAttempt.Value?.Invoke(LockKind.SqliteWriter);
+    }
+
+    internal static T ObserveLock<T>(T pending, LockKind kind = LockKind.Initialization) where T : Task
+    {
+        if (!pending.IsCompleted) LockAttempt.Value?.Invoke(kind);
+        return pending;
+    }
 
     private static readonly AsyncLocal<Action?> BeforeApplyOpen = new();
     internal static IDisposable PushBeforeApplyOpen(Action hook) => Push(BeforeApplyOpen, hook);
@@ -76,5 +94,7 @@ internal enum MvLifecycleLockPoint
 {
     ActivationRegistry = 0,
     ForcedReverseRegistry = 1,
-    ApplyRegistry = 2
+    ApplyRegistry = 2,
+    Retirement = 3,
+    GuardedWrite = 4
 }

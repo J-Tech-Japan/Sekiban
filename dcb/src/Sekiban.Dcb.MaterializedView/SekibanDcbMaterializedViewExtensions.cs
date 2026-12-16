@@ -34,6 +34,9 @@ public static class SekibanDcbMaterializedViewExtensions
                 storageInfoProvider, sp.GetService<IExternalValueProviderRegistry>());
         });
         services.TryAddSingleton<IMvGenerationCoordinator, MvGenerationCoordinator>();
+        services.TryAddSingleton<IMvVersionRetirement>(sp =>
+            sp.GetRequiredService<IMvGenerationCoordinator>() as IMvVersionRetirement
+            ?? new UnsupportedMvRetirement(sp.GetRequiredService<IOptions<MvOptions>>().Value));
         if (configure is not null)
         {
             services.Configure(configure);

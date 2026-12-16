@@ -13,7 +13,8 @@ public enum MvTransition
     CaptureTargetCheckpoint = 4,
     Activate = 5,
     ForceReverse = 6,
-    Refresh = 7
+    Refresh = 7,
+    Retire = 8
 }
 
 /// <summary>Typed reason for a materialized-view transition refusal.</summary>

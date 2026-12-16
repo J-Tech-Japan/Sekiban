@@ -20,13 +20,17 @@ namespace Sekiban.Dcb.MaterializedView.MultiProvider.Tests;
 [Collection(nameof(PostgresMvCollection))]
 public sealed class PostgresMvApplyRegistryGuardTests(PostgresMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
 [Collection(nameof(MySqlMvCollection))]
-public sealed class MySqlMvApplyRegistryGuardTests(MySqlMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
+public sealed class MySqlMvApplyRegistryGuardTests(MySqlMvFixture fixture) : MvApplyRegistryGuardTests(fixture)
+{
+    [SkippableFact]
+    public Task RolledBackRetirementKeepsGrainAndWorkerLive() => CheckDirtyRetirementAsync();
+}
 [Collection(nameof(SqlServerMvCollection))]
 public sealed class SqlServerMvApplyRegistryGuardTests(SqlServerMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
 [Collection(nameof(SqliteMvCollection))]
 public sealed class SqliteMvApplyRegistryGuardTests(SqliteMvFixture fixture) : MvApplyRegistryGuardTests(fixture);
 
-public abstract class MvApplyRegistryGuardTests(MultiProviderFixtureBase fixture) : IDisposable
+public abstract partial class MvApplyRegistryGuardTests(MultiProviderFixtureBase fixture) : IDisposable
 {
     private const string Service = MultiProviderFixtureBase.ServiceId;
     private readonly CancellationTokenSource _timeout = new(TimeSpan.FromSeconds(120));
@@ -400,12 +404,13 @@ public abstract class MvApplyRegistryGuardTests(MultiProviderFixtureBase fixture
         return (CreateExecutor(mode), host, events);
     }
 
-    private IMvExecutor CreateExecutor(MvInitializationMode mode, IMvExecutionObserver? observer = null, IMvRegistryStore? registry = null, WarningLog? log = null)
+    private IMvExecutor CreateExecutor(MvInitializationMode mode, IMvExecutionObserver? observer = null, IMvRegistryStore? registry = null, WarningLog? log = null,
+        IMvSqlStatementPolicy? policy = null)
     {
         var options = Options.Create(new MvOptions
         {
             ServiceId = Service, InitializationMode = mode, SafeWindowMs = 0, BatchSize = 100,
-            SqlStatementPolicyMode = MvSqlStatementPolicyMode.Enforced, SqlStatementPolicy = new RecordingAllowPolicy(),
+            SqlStatementPolicyMode = MvSqlStatementPolicyMode.Enforced, SqlStatementPolicy = policy ?? new RecordingAllowPolicy(),
             ExecutionObserver = observer, SqlServerInspectionConnectionString = fixture.InspectionConnectionStringForTests
         });
         var cs = fixture.ConnectionStringForTests;
@@ -461,12 +466,12 @@ public abstract class MvApplyRegistryGuardTests(MultiProviderFixtureBase fixture
     private class LegacyRegistryDecorator(IMvRegistryStore inner) : IMvRegistryStore
     {
         protected IMvRegistryStore Inner => inner;
-        public Task EnsureInfrastructureAsync(CancellationToken ct = default) => inner.EnsureInfrastructureAsync(ct);
-        public Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? tx = null, CancellationToken ct = default) => inner.RegisterAsync(entry, tx, ct);
+        public virtual Task EnsureInfrastructureAsync(CancellationToken ct = default) => inner.EnsureInfrastructureAsync(ct);
+        public virtual Task RegisterAsync(MvRegistryEntry entry, IDbTransaction? tx = null, CancellationToken ct = default) => inner.RegisterAsync(entry, tx, ct);
         public virtual Task UpdatePositionAsync(MvPositionUpdate update, IDbTransaction? tx = null, CancellationToken ct = default) => inner.UpdatePositionAsync(update, tx, ct);
         public Task MarkStreamReceivedAsync(string service, string view, int version, string position, DateTimeOffset at, IDbTransaction? tx = null, CancellationToken ct = default) => inner.MarkStreamReceivedAsync(service, view, version, position, at, tx, ct);
         public Task UpdateStatusAsync(string service, string view, int version, MvStatus status, IDbTransaction? tx = null, CancellationToken ct = default) => inner.UpdateStatusAsync(service, view, version, status, tx, ct);
-        public Task<IReadOnlyList<MvRegistryEntry>> GetEntriesAsync(string service, string view, int version, CancellationToken ct = default) => inner.GetEntriesAsync(service, view, version, ct);
+        public virtual Task<IReadOnlyList<MvRegistryEntry>> GetEntriesAsync(string service, string view, int version, CancellationToken ct = default) => inner.GetEntriesAsync(service, view, version, ct);
         public Task<MvActiveEntry?> GetActiveAsync(string service, string view, CancellationToken ct = default) => inner.GetActiveAsync(service, view, ct);
         public Task SetActiveAsync(string service, string view, int version, IDbTransaction? tx = null, CancellationToken ct = default) => inner.SetActiveAsync(service, view, version, tx, ct);
     }

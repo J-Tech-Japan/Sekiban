@@ -70,6 +70,104 @@ public class MaterializedViewGrainTests : IAsyncLifetime
                 MvGrainKey.Build("orders", host.ViewName, host.ViewVersion), host) { UtcNow = () => _now };
         }
 
+        private sealed class Hosts(IMvApplyHost host) : IMvApplyHostFactory
+        {
+            public IReadOnlyList<MvApplyHostRegistration> GetRegistrations() => [];
+            public IMvApplyHost Create(string viewName, int viewVersion) => host;
+        }
+
+        private sealed class TestTimer : IDisposable
+        {
+            public bool Disposed { get; private set; }
+            public void Dispose() => Disposed = true;
+        }
+
+        private async Task ObserveRetirementAsync(MaterializedViewGrain grain)
+        {
+            var projector = new TestMaterializedViewProjector();
+            await _registry.UpdateStatusAsync("orders", projector.ViewName, projector.ViewVersion, MvStatus.Retired);
+            Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+            Assert.False(grain.IsRetired);
+        }
+
+        private static async Task AssertRetiredAsync(MaterializedViewGrain grain)
+        {
+            Assert.True(grain.IsRetired);
+            Assert.False(grain.HasTimers);
+            Assert.Equal(0, grain.ConsecutiveCatchUpFailures);
+            var status = await grain.GetStatusAsync();
+            Assert.Equal(MvStatus.Retired, status.Status);
+            Assert.False(status.IsCatchUpActive || status.CatchUpInProgress || status.CatchUpHalted);
+            Assert.Null(status.LastError);
+        }
+
+        [Fact]
+        public async Task RetirementDuringSubscriptionPreventsTimerStartup()
+        {
+            var host = new NativeMvApplyHost(new TestMaterializedViewProjector(), new SimpleEventTypes());
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var grain = new MaterializedViewGrain(new Hosts(host), _executor, _registry, null!,
+                Options.Create(new MvOptions()), _log, MvGrainKey.Build("orders", host.ViewName, host.ViewVersion))
+            {
+                SubscriptionTestHook = () => { entered.SetResult(); return release.Task; }
+            };
+            var startup = grain.EnsureStartedAsync();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await ObserveRetirementAsync(grain);
+            release.SetResult();
+            await startup;
+            await AssertRetiredAsync(grain);
+            Assert.False((await grain.GetStatusAsync()).Started);
+        }
+
+        [Theory]
+        [InlineData(MvCatchUpOutcome.ExternalValueUnavailable)]
+        [InlineData(MvCatchUpOutcome.RetryableFailure)]
+        [InlineData(null)]
+        public async Task RetirementDuringExecutorDiscardsLateFailure(MvCatchUpOutcome? outcome)
+        {
+            var catchUp = new TestTimer();
+            var status = new TestTimer();
+            _grain.SetTestTimers(catchUp, status);
+            _executor.BlockNextCatchUp();
+            if (outcome is null) _executor.NextException = new InvalidOperationException("late failure");
+            else _executor.ScriptedCatchUpResults.Enqueue(outcome == MvCatchUpOutcome.ExternalValueUnavailable
+                ? Outage : new MvCatchUpResult(0, false) { Outcome = outcome.Value, IsRetryable = true });
+            var tick = _grain.ProcessCatchUpTickAsync();
+            try
+            {
+                await _executor.CatchUpEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await ObserveRetirementAsync(_grain);
+                Assert.False(catchUp.Disposed || status.Disposed);
+            }
+            finally
+            {
+                _executor.ReleaseBlockedCatchUp();
+                await tick;
+            }
+            Assert.True(catchUp.Disposed && status.Disposed);
+            await AssertRetiredAsync(_grain);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task RetirementStopsCatchUpWithoutFault(bool throws)
+        {
+            if (throws) _executor.NextException = new MvVersionRetiredException();
+            else _executor.ScriptedCatchUpResults.Enqueue(new MvCatchUpResult(0, false) { Outcome = MvCatchUpOutcome.Retired });
+            await _grain.ProcessCatchUpTickAsync();
+            await _grain.RefreshAsync();
+            await _grain.OnStreamBatchAsync([_hint]);
+            await _grain.ProcessCatchUpTickAsync();
+            Assert.Equal(1, _executor.CatchUpCalls);
+            var status = await _grain.GetStatusAsync();
+            Assert.Equal(MvStatus.Retired, status.Status);
+            Assert.False(status.CatchUpHalted || status.IsCatchUpActive);
+            Assert.Null(status.LastError);
+        }
+
         [Theory]
         [InlineData(MvCatchUpOutcome.Empty)]
         [InlineData(MvCatchUpOutcome.NoProgress)]
@@ -159,12 +257,13 @@ public class MaterializedViewGrainTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
+        _useLegacyCoordinator = false;
         SharedRegistry.Reset();
         SharedExecutor.Reset();
         SharedStatusStore.Reset();
         SharedExecutor.SeedInitial(CreateSerializableEvent(1, DateTime.UtcNow.AddSeconds(-5)));
 
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
         builder.Options.InitialSilosCount = 1;
         builder.Options.ClusterId = $"mv-grain-{Guid.NewGuid():N}";
         builder.Options.ServiceId = $"mv-grain-{Guid.NewGuid():N}";
@@ -179,6 +278,51 @@ public class MaterializedViewGrainTests : IAsyncLifetime
     {
         await _cluster.StopAllSilosAsync();
         _cluster.Dispose();
+    }
+
+    private static bool _useLegacyCoordinator;
+
+    public class LegacyCoordinator : System.Reflection.DispatchProxy
+    {
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? arguments) =>
+            throw new InvalidOperationException("A legacy coordinator has no retirement method.");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetirementGrainChecksOptInBeforeUnsupportedCoordinatorOrExecutor(bool legacy)
+    {
+        _useLegacyCoordinator = legacy;
+        var grain = _cluster.Client.GetGrain<IMvVersionRetirementGrain>(
+            MvGenerationCoordinatorGrainKey.Build("orders", "Removed"));
+        Assert.Equal(MvRetirementOutcome.RejectedNotEnabled, (await grain.RetireAsync(1, 2)).Outcome);
+        var services = ((InProcessSiloHandle)_cluster.Silos[0]).ServiceProvider;
+        var options = services.GetRequiredService<IOptions<MvOptions>>().Value;
+        options.EnableVersionRetirement = true;
+        Assert.Equal(MvRetirementOutcome.NotSupported, (await grain.RetireAsync(1, 2)).Outcome);
+        options.InitializationMode = MvInitializationMode.VerifyOnly;
+        await Assert.ThrowsAsync<MvTransitionNotAllowedException>(() => grain.RetireAsync(1, 2));
+        options.InitializationMode = MvInitializationMode.VerifyAndExecute;
+        await Assert.ThrowsAsync<MvVerifiedExecutionConfigurationException>(() => grain.RetireAsync(1, 2));
+    }
+
+    [Fact]
+    public async Task RemovedProjectorIsRetiredOnActivationAndRefresh()
+    {
+        await SharedRegistry.RegisterAsync(new MvRegistryEntry
+        {
+            ServiceId = "orders", ViewName = "Removed", ViewVersion = 3, LogicalTable = "main", Status = MvStatus.Retired
+        });
+        var grain = _cluster.Client.GetGrain<IMaterializedViewGrain>(MvGrainKey.Build("orders", "Removed", 3));
+        Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+        await grain.EnsureStartedAsync();
+        await grain.RefreshAsync();
+        var status = await grain.GetStatusAsync();
+        Assert.Equal(MvStatus.Retired, status.Status);
+        Assert.False(status.CatchUpHalted || status.IsCatchUpActive);
+        Assert.Null(status.LastError);
+        Assert.Equal(0, SharedExecutor.CatchUpCalls);
     }
 
     [Fact]
@@ -1054,6 +1198,9 @@ public class MaterializedViewGrainTests : IAsyncLifetime
                 .ConfigureServices(services =>
                 {
                     services.AddSekibanDcbMaterializedView();
+                    services.AddTransient<IMvGenerationCoordinator>(sp => _useLegacyCoordinator
+                        ? System.Reflection.DispatchProxy.Create<IMvGenerationCoordinator, LegacyCoordinator>()
+                        : ActivatorUtilities.CreateInstance<MvGenerationCoordinator>(sp));
                     services.AddSingleton<IEventTypes>(_ => new SimpleEventTypes());
                     services.Configure<MvOptions>(options =>
                     {

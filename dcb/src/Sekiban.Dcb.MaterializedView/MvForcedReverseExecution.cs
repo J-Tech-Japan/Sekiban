@@ -23,10 +23,12 @@ public sealed record MvForcedReverseSqlPlan(
     /// <summary>Whether <see cref="RegistryLockSql"/> returns rows that must be drained through a reader.</summary>
     public bool RegistryLockReturnsRows { get; init; }
 
+    internal MvDbType? Provider { get; init; }
+
     private const string CommonCandidateCountSql = """
         SELECT COUNT(*) FROM sekiban_mv_registry
         WHERE service_id = @ServiceId AND view_name = @ViewName AND view_version = @ViewVersion
-          AND status = @ExpectedStatus;
+          AND status = @ExpectedStatus AND status <> 'retired';
         """;
 
     private const string CommonPointerCasSql = """
@@ -44,13 +46,13 @@ public sealed record MvForcedReverseSqlPlan(
 
     private const string CommonMarkPreviousReadySql = """
         UPDATE sekiban_mv_registry SET status = 'ready', last_updated = @RequestedAtUtc
-        WHERE service_id = @ServiceId AND view_name = @ViewName AND view_version = @ExpectedActiveVersion;
+        WHERE service_id = @ServiceId AND view_name = @ViewName AND view_version = @ExpectedActiveVersion AND status <> 'retired';
         """;
 
     private const string CommonMarkCandidateActiveSql = """
         UPDATE sekiban_mv_registry SET status = 'active', last_updated = @RequestedAtUtc
         WHERE service_id = @ServiceId AND view_name = @ViewName AND view_version = @ViewVersion
-          AND status = @ExpectedStatus;
+          AND status = @ExpectedStatus AND status <> 'retired';
         """;
 
     public static MvForcedReverseSqlPlan Create(
@@ -128,7 +130,7 @@ public sealed record MvOrdinarySwitchAuditSqlPlan(
         """,
         """
         UPDATE sekiban_mv_registry SET status = 'ready', last_updated = @SwitchedAtUtc
-        WHERE service_id = @ServiceId AND view_name = @ViewName AND view_version = @ExpectedActiveVersion;
+        WHERE service_id = @ServiceId AND view_name = @ViewName AND view_version = @ExpectedActiveVersion AND status <> 'retired';
         """);
 }
 
@@ -273,8 +275,9 @@ public static class MvForcedReverseExecution
         }
 
         await using var connection = createConnection();
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await MvQueryRead.OpenOutsideAmbientAsync(connection, cancellationToken).ConfigureAwait(false);
+        MvLifecycleTestHooks.AttemptingSqliteWrite(sql.Provider);
+        await using var transaction = await connection.BeginTransactionAsync(MvLifecycleSql.Isolation(sql.Provider), cancellationToken).ConfigureAwait(false);
         var result = await ExecuteInTransactionAsync(
                 transaction,
                 request,
@@ -351,7 +354,9 @@ public static class MvForcedReverseExecution
         {
             if (sql.RegistryLockReturnsRows)
             {
-                await MvDbCommandHelper.CountRowsAsync(transaction, sql.RegistryLockSql, parameters, cancellationToken).ConfigureAwait(false);
+                await MvLifecycleTestHooks.ObserveLock(MvDbCommandHelper.CountRowsAsync(
+                    transaction, sql.RegistryLockSql, parameters, cancellationToken),
+                    MvLifecycleTestHooks.LockKind.Registry).ConfigureAwait(false);
             }
             else
             {
@@ -367,6 +372,10 @@ public static class MvForcedReverseExecution
         var fenced = sql.FenceReturnsRows
             ? await MvDbCommandHelper.CountRowsAsync(transaction, sql.CandidateFenceSql, parameters, cancellationToken).ConfigureAwait(false)
             : await MvDbCommandHelper.ExecuteNonQueryAsync(transaction, sql.CandidateFenceSql, parameters, cancellationToken).ConfigureAwait(false);
+        if (sql.Provider is { } db && await MvLifecycleSql.IsRetiredAsync(transaction, db,
+                new(request.ServiceId, request.ViewName, request.ViewVersion), cancellationToken, lockActive: true)
+                .ConfigureAwait(false))
+            return Conflict();
         var matching = Convert.ToInt32(
             await ExecuteScalarAsync(transaction, sql.CandidateCountSql, parameters, cancellationToken).ConfigureAwait(false),
             System.Globalization.CultureInfo.InvariantCulture);
@@ -428,7 +437,7 @@ public static class MvForcedReverseExecution
 
 /// <summary>Infrastructure base that keeps the provider entry point free of repeated transaction mechanics.</summary>
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-public abstract class MvForcedReverseRegistryStoreBase<TConnection>
+public abstract partial class MvForcedReverseRegistryStoreBase<TConnection>
     where TConnection : DbConnection
 {
     protected abstract MvForcedReverseSqlPlan ForcedReversePlan { get; }
@@ -453,16 +462,22 @@ public abstract class MvForcedReverseRegistryStoreBase<TConnection>
         string viewName,
         int activeVersion,
         System.Data.IDbTransaction? transaction,
-        CancellationToken cancellationToken) =>
-        MvForcedReverseExecution.SetLegacyActiveAsync(
+        CancellationToken cancellationToken)
+    {
+        return Provider is null
+            ? WriteAsync(transaction)
+            : GuardWriteAsync(new(serviceId, viewName, activeVersion), transaction, WriteAsync, cancellationToken);
+
+        Task WriteAsync(System.Data.IDbTransaction? tx) => MvForcedReverseExecution.SetLegacyActiveAsync(
             serviceId,
             viewName,
             activeVersion,
-            transaction,
+            tx,
             CreateForcedReverseConnection,
             LegacySetActiveSql,
             FormatForcedReverseTimestamp(DateTimeOffset.UtcNow),
             cancellationToken);
+    }
 
     protected Task PersistOrdinarySwitchAuditAsync(
         System.Data.IDbTransaction transaction,

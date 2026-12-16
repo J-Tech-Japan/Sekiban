@@ -29,7 +29,9 @@ public sealed partial class SqliteMvRegistryStore
             """,
         registryLockReturnsRows: false);
 
-    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql;
+    internal override MvDbType? Provider => MvDbType.Sqlite;
+
+    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql with { Provider = MvDbType.Sqlite };
     protected override string LegacySetActiveSql => LegacyActiveUpsertSql;
     protected override SqliteConnection CreateForcedReverseConnection() => new(_connectionString);
     protected override object FormatForcedReverseTimestamp(DateTimeOffset value) =>

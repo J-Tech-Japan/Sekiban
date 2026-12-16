@@ -37,7 +37,7 @@ public interface IMvGenerationCoordinator
 ///     Provider-neutral coordinator. Process-local gates provide bounded single-flight behavior while provider CAS
 ///     remains the restart-safe and cross-process authority.
 /// </summary>
-public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
+public sealed class MvGenerationCoordinator : IMvGenerationCoordinator, IMvVersionRetirement
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _lanes = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _capacity;
@@ -62,6 +62,30 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
         _statusPublisher = statusPublisher;
     }
 
+    public async Task<MvRetirementResult> RetireAsync(string viewName, int viewVersion, int expectedActiveVersion,
+        string? serviceId = null, CancellationToken cancellationToken = default)
+    {
+        var identity = new MvTransitionIdentity(serviceId ?? _options.ServiceId ?? "unknown", viewName, viewVersion);
+        if (UnsupportedMvRetirement.CheckMode(_options, identity) is { } refusal) return refusal;
+        if (_executor is not IMvRetirementExecutor { SupportsRetirement: true } executor ||
+            !_registry.SupportsApplyLocking)
+            return MvRetirementResult.From(MvRetirementOutcome.NotSupported);
+
+        MvRegistryIdentity.Validate(executor.Provider, identity.ServiceId, viewName);
+        identity = identity with { ServiceId = ValidateServiceId(serviceId) };
+        try
+        {
+            return await InLaneAsync(identity.ServiceId, viewName,
+                () => executor.RetireAsync(identity, expectedActiveVersion, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Cancellation while waiting for the lane never reached the database.
+            return MvRetirementResult.From(MvRetirementOutcome.Aborted);
+        }
+    }
+
     public async Task PrepareGenerationAsync(
         IMvApplyHost candidate,
         string? serviceId = null,
@@ -84,6 +108,17 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
             candidate.ViewName,
             async () =>
             {
+                try
+                {
+                    if (await MvQueryRead.IsRetiredAsync(_registry, capabilities, identity, cancellationToken).ConfigureAwait(false))
+                        throw new MvVersionRetiredException();
+                }
+                catch (System.Data.Common.DbException) when (capabilities.AllowsInfrastructureEnsure)
+                {
+                    // First preparation can precede registry creation. Initialization checks again under lock.
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
                 await _executor.InitializeAsync(candidate, exactServiceId, cancellationToken).ConfigureAwait(false);
                 await _executor.CaptureTargetCheckpointAsync(candidate, exactServiceId, cancellationToken).ConfigureAwait(false);
                 return true;
@@ -112,6 +147,9 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
             candidate.ViewName,
             async () =>
             {
+                if (await MvQueryRead.IsRetiredAsync(_registry, capabilities, identity, cancellationToken).ConfigureAwait(false))
+                    throw new MvVersionRetiredException();
+
                 var result = await _executor.TryActivateAsync(candidate, exactServiceId, cancellationToken)
                     .ConfigureAwait(false);
                 if (result.Succeeded)
@@ -194,7 +232,7 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
         MvProjectionStatusPublisherKind publisherKind,
         CancellationToken cancellationToken)
     {
-        var entries = await _registry.GetEntriesAsync(
+        var entries = await _registry.GetCommittedEntriesAsync(
                 exactServiceId,
                 retainedCandidate.ViewName,
                 retainedCandidate.ViewVersion,
@@ -403,10 +441,11 @@ public sealed class MvGenerationCoordinator : IMvGenerationCoordinator
             return;
         }
 
-        var entries = await _registry.GetEntriesAsync(serviceId, viewName, viewVersion, cancellationToken)
+        var entries = await _registry.GetCommittedEntriesAsync(serviceId, viewName, viewVersion, cancellationToken)
             .ConfigureAwait(false);
         var active = await _registry.GetActiveAsync(serviceId, viewName, cancellationToken).ConfigureAwait(false);
-        if (entries.Count == 0 || active is null || active.ActiveVersion != viewVersion)
+        if (entries.Count == 0 || entries.Any(entry => entry.Status == MvStatus.Retired) ||
+            active is null || active.ActiveVersion != viewVersion)
         {
             return;
         }

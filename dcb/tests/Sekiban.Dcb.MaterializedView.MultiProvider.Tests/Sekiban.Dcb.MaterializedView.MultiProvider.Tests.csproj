@@ -50,4 +50,7 @@
         <Compile Include="../Sekiban.Dcb.TestSupport/StorageResultBoxExtensions.cs" Link="StorageResultBoxExtensions.cs" />
     </ItemGroup>
 
+    <ItemGroup>
+        <Compile Include="../Sekiban.Dcb.Orleans.Tests/MaterializedViewTestPorts.cs" Link="MaterializedViewTestPorts.cs" />
+    </ItemGroup>
 </Project>

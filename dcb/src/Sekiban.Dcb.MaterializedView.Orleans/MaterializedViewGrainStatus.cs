@@ -39,6 +39,9 @@ public sealed record MaterializedViewGrainStatus(
     [property: Id(17)]
     long CatchUpBatchSkipCount = 0)
 {
+    [Id(19)]
+    public MvStatus Status { get; init; }
+
     [Id(18)]
     public bool CatchUpHalted { get; init; }
 }

@@ -12,5 +12,6 @@ internal static class PostgresMvInitializationLock
         """;
 
     internal static Task AcquireAsync(IDbConnection connection, IDbTransaction transaction, CancellationToken cancellationToken) =>
-        connection.ExecuteAsync(new CommandDefinition(Sql, transaction: transaction, cancellationToken: cancellationToken));
+        MvLifecycleTestHooks.ObserveLock(connection.ExecuteAsync(
+            new CommandDefinition(Sql, transaction: transaction, cancellationToken: cancellationToken)));
 }

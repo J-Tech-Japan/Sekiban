@@ -30,7 +30,16 @@ public sealed partial class PostgresMvRegistryStore
             ORDER BY view_version, logical_table FOR UPDATE;
             """);
 
-    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql;
+    internal override async Task<IAsyncDisposable?> AcquireWriteLockAsync(
+        NpgsqlConnection connection, System.Data.Common.DbTransaction? transaction, CancellationToken ct)
+    {
+        await PostgresMvInitializationLock.AcquireAsync(connection, transaction!, ct).ConfigureAwait(false);
+        return null;
+    }
+
+    internal override MvDbType? Provider => MvDbType.Postgres;
+
+    protected override MvForcedReverseSqlPlan ForcedReversePlan => ForcedReverseSql with { Provider = MvDbType.Postgres };
     protected override string LegacySetActiveSql => LegacyActiveUpsertSql;
     protected override NpgsqlConnection CreateForcedReverseConnection() => new(_connectionString);
 }
