@@ -881,7 +881,17 @@ public abstract partial class MvApplyRegistryGuardTests
         await Assert.ThrowsAsync<MvVersionRetiredException>(() => accessor.GetPinnedAsync(projector, Service));
         Assert.False(grain.IsRetired);
 
-        if (trigger == "poll")
+        if (trigger == "status")
+        {
+            now += interval - TimeSpan.FromTicks(1);
+            Assert.NotEqual(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+            now += TimeSpan.FromTicks(1);
+            Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+            Assert.False(grain.IsRetired);
+            await grain.EnsureStartedAsync();
+            Assert.True(grain.IsRetired);
+        }
+        else if (trigger == "poll")
         {
             now += interval - TimeSpan.FromTicks(1);
             await grain.EnsureStartedAsync();

@@ -70,6 +70,86 @@ public class MaterializedViewGrainTests : IAsyncLifetime
                 MvGrainKey.Build("orders", host.ViewName, host.ViewVersion), host) { UtcNow = () => _now };
         }
 
+        private sealed class Hosts(IMvApplyHost host) : IMvApplyHostFactory
+        {
+            public IReadOnlyList<MvApplyHostRegistration> GetRegistrations() => [];
+            public IMvApplyHost Create(string viewName, int viewVersion) => host;
+        }
+
+        private sealed class TestTimer : IDisposable
+        {
+            public bool Disposed { get; private set; }
+            public void Dispose() => Disposed = true;
+        }
+
+        private async Task ObserveRetirementAsync(MaterializedViewGrain grain)
+        {
+            var projector = new TestMaterializedViewProjector();
+            await _registry.UpdateStatusAsync("orders", projector.ViewName, projector.ViewVersion, MvStatus.Retired);
+            Assert.Equal(MvStatus.Retired, (await grain.GetStatusAsync()).Status);
+            Assert.False(grain.IsRetired);
+        }
+
+        private static async Task AssertRetiredAsync(MaterializedViewGrain grain)
+        {
+            Assert.True(grain.IsRetired);
+            Assert.False(grain.HasTimers);
+            Assert.Equal(0, grain.ConsecutiveCatchUpFailures);
+            var status = await grain.GetStatusAsync();
+            Assert.Equal(MvStatus.Retired, status.Status);
+            Assert.False(status.IsCatchUpActive || status.CatchUpInProgress || status.CatchUpHalted);
+            Assert.Null(status.LastError);
+        }
+
+        [Fact]
+        public async Task RetirementDuringSubscriptionPreventsTimerStartup()
+        {
+            var host = new NativeMvApplyHost(new TestMaterializedViewProjector(), new SimpleEventTypes());
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var grain = new MaterializedViewGrain(new Hosts(host), _executor, _registry, null!,
+                Options.Create(new MvOptions()), _log, MvGrainKey.Build("orders", host.ViewName, host.ViewVersion))
+            {
+                SubscriptionTestHook = () => { entered.SetResult(); return release.Task; }
+            };
+            var startup = grain.EnsureStartedAsync();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await ObserveRetirementAsync(grain);
+            release.SetResult();
+            await startup;
+            await AssertRetiredAsync(grain);
+            Assert.False((await grain.GetStatusAsync()).Started);
+        }
+
+        [Theory]
+        [InlineData(MvCatchUpOutcome.ExternalValueUnavailable)]
+        [InlineData(MvCatchUpOutcome.RetryableFailure)]
+        [InlineData(null)]
+        public async Task RetirementDuringExecutorDiscardsLateFailure(MvCatchUpOutcome? outcome)
+        {
+            var catchUp = new TestTimer();
+            var status = new TestTimer();
+            _grain.SetTestTimers(catchUp, status);
+            _executor.BlockNextCatchUp();
+            if (outcome is null) _executor.NextException = new InvalidOperationException("late failure");
+            else _executor.ScriptedCatchUpResults.Enqueue(outcome == MvCatchUpOutcome.ExternalValueUnavailable
+                ? Outage : new MvCatchUpResult(0, false) { Outcome = outcome.Value, IsRetryable = true });
+            var tick = _grain.ProcessCatchUpTickAsync();
+            try
+            {
+                await _executor.CatchUpEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await ObserveRetirementAsync(_grain);
+                Assert.False(catchUp.Disposed || status.Disposed);
+            }
+            finally
+            {
+                _executor.ReleaseBlockedCatchUp();
+                await tick;
+            }
+            Assert.True(catchUp.Disposed && status.Disposed);
+            await AssertRetiredAsync(_grain);
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
