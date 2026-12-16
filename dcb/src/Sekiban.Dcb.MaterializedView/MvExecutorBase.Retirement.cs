@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Data.Common;
 
 namespace Sekiban.Dcb.MaterializedView;
@@ -36,10 +37,14 @@ public abstract partial class MvExecutorBase<TConnection> : IMvRetirementExecuto
             }
             return MvRetirementResult.From(outcome);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // A cleanup failure after acknowledgment cannot undo a committed tombstone.
             if (acknowledged) return MvRetirementResult.From(MvRetirementOutcome.Retired);
+            if (!committing)
+            {
+                _logger.LogWarning("Materialized view retirement aborted before commit ({ExceptionType}).", ex.GetType().Name);
+            }
             return MvRetirementResult.From(committing ? MvRetirementOutcome.CommitUnknown : MvRetirementOutcome.Aborted);
         }
     }

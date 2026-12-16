@@ -426,7 +426,7 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
                 "The configured materialized-view provider does not expose a dedicated read-only inspector.");
         }
 
-        IReadOnlyList<MvRegistryEntry> existingEntries;
+        IReadOnlyList<MvRegistryEntry>? existingEntries;
         try
         {
             existingEntries = await inspector.ReadRegistryEntriesAsync(
@@ -438,13 +438,11 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         }
         catch (DbException)
         {
-            // Preserve the structured schema diagnostic on an unprovisioned database.
-            var registry = await inspector.VerifySchemaAsync(MvSchemaRequirements.RegistryTables(), cancellationToken)
-                .ConfigureAwait(false);
-            if (!registry.IsCompatible) return registry;
-            throw;
+            // Let schema verification diagnose missing infrastructure before retrying the required read.
+            cancellationToken.ThrowIfCancellationRequested();
+            existingEntries = null;
         }
-        MvVersionRetiredException.ThrowIfRetired(existingEntries);
+        if (existingEntries is not null) MvVersionRetiredException.ThrowIfRetired(existingEntries);
 
         // The declarative schema provider is the only binding source in VerifyOnly. Calling projector initialization
         // here would execute arbitrary projector code and would reintroduce the DDL/host side-effect boundary.
@@ -477,6 +475,13 @@ public abstract partial class MvExecutorBase<TConnection> : IMvExecutor, IMvOrle
         if (!verificationResult.IsCompatible)
         {
             return verificationResult;
+        }
+
+        if (existingEntries is null)
+        {
+            existingEntries = await inspector.ReadRegistryEntriesAsync(
+                serviceId, host.ViewName, host.ViewVersion, cancellationToken).ConfigureAwait(false);
+            MvVersionRetiredException.ThrowIfRetired(existingEntries);
         }
 
         var expectedTables = bindings.Tables.ToDictionary(table => table.LogicalName, StringComparer.Ordinal);

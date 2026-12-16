@@ -230,19 +230,17 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 : await _registryStore.GetEntriesAsync(_serviceId!, _viewName!, _viewVersion, ct);
             if (entries.Any(row => row.Status == MvStatus.Retired)) MarkRetired();
         }
-        catch (System.Data.Common.DbException) when (!_started && capabilities.AllowsInfrastructureEnsure &&
-                                                     _registryStore is IMvReadOnlyMvInspector)
+        catch (System.Data.Common.DbException) when (!_started)
         {
-            // A fresh database may not have a registry yet. Leave provisioning to initialization.
-            var schema = await ((IMvReadOnlyMvInspector)_registryStore).VerifySchemaAsync(
-                MvSchemaRequirements.RegistryTables(), ct);
-            if (schema.IsCompatible) throw;
+            // Initialization handles missing infrastructure and checks retirement under lock.
+            ct.ThrowIfCancellationRequested();
         }
         return _retired;
     }
 
     public async Task EnsureStartedAsync()
     {
+        if (_started || _retired) return;
         try
         {
             if (!await InspectRetirementAsync(CancellationToken.None)) await StartCoreAsync();
