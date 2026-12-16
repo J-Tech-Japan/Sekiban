@@ -115,7 +115,7 @@ public class InMemoryEventStore : IEventStore, ISerializableEventStreamReader, I
                 events = events.Take(maxCount.Value);
             }
 
-            return Task.FromResult(events);
+            return Task.FromResult<IEnumerable<Event>>(events.ToList());
         }
     }
 
@@ -136,7 +136,7 @@ public class InMemoryEventStore : IEventStore, ISerializableEventStreamReader, I
                     0);
             }
 
-            return Task.FromResult(events);
+            return Task.FromResult<IEnumerable<Event>>(events.ToList());
         }
     }
 
@@ -215,7 +215,7 @@ public class InMemoryEventStore : IEventStore, ISerializableEventStreamReader, I
         {
             if (state.TagStreams.TryGetValue(tagString, out var streams))
             {
-                return Task.FromResult(streams.AsEnumerable());
+                return Task.FromResult<IEnumerable<TagStream>>(streams.ToList());
             }
 
             return Task.FromResult(Enumerable.Empty<TagStream>());

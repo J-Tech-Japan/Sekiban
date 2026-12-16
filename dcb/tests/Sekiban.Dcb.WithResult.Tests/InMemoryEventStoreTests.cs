@@ -24,6 +24,69 @@ public class InMemoryEventStoreTests
     public InMemoryEventStoreTests() => _store = new InMemoryEventStore();
 
     [Fact]
+    public async Task Reads_Should_Exclude_Later_Writes_To_The_Same_Tag()
+    {
+        var store = new Sekiban.Dcb.Testing.InMemoryEventStore();
+        var studentId = Guid.NewGuid();
+        var tag = new StudentTag(studentId);
+        var first = EventTestHelper.CreateEvent(new StudentCreated(studentId, "First"), tag);
+        await store.WriteEventAsync(first);
+
+        var all = await store.ReadAllEventsAsync();
+        var tagged = await store.ReadEventsByTagAsync(tag);
+        var streams = await store.ReadTagsAsync(tag);
+
+        await store.WriteEventAsync(EventTestHelper.CreateEvent(new StudentCreated(studentId, "Second"), tag));
+
+        Assert.Equal(first.Id, Assert.Single(all).Id);
+        Assert.Equal(first.Id, Assert.Single(tagged).Id);
+        Assert.Equal(first.Id, Assert.Single(streams).EventId);
+    }
+
+    [Fact]
+    public async Task Reads_Should_Remain_Stable_During_Concurrent_Writes()
+    {
+        const int iterations = 100;
+        var store = new Sekiban.Dcb.Testing.InMemoryEventStore();
+        var studentId = Guid.NewGuid();
+        var tag = new StudentTag(studentId);
+        var readerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var writer = Task.Run(async () =>
+        {
+            await readerStarted.Task;
+            for (var i = 0; i < iterations; i++)
+            {
+                var payload = new StudentCreated(studentId, $"Student {i}");
+                await store.WriteEventAsync(EventTestHelper.CreateEvent(payload, tag));
+                await Task.Yield();
+            }
+        });
+
+        var reader = Task.Run(async () =>
+        {
+            readerStarted.SetResult();
+            for (var i = 0; i < iterations; i++)
+            {
+                var all = await store.ReadAllEventsAsync();
+                var tagged = await store.ReadEventsByTagAsync(tag);
+                var streams = await store.ReadTagsAsync(tag);
+                var firstAll = all.ToArray();
+                var firstTagged = tagged.ToArray();
+                var firstStreams = streams.ToArray();
+
+                await Task.Yield();
+
+                Assert.True(firstAll.SequenceEqual(all));
+                Assert.True(firstTagged.SequenceEqual(tagged));
+                Assert.True(firstStreams.SequenceEqual(streams));
+            }
+        });
+
+        await Task.WhenAll(writer, reader);
+    }
+
+    [Fact]
     public async Task WriteEventAsync_Should_Return_EventId()
     {
         // Arrange
