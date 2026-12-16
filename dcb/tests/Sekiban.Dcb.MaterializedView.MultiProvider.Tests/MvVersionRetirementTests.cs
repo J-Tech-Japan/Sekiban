@@ -11,6 +11,7 @@ using Sekiban.Dcb.MaterializedView.Postgres;
 using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Testing;
 using Xunit;
+using Transactions = System.Transactions;
 
 namespace Sekiban.Dcb.MaterializedView.MultiProvider.Tests;
 
@@ -82,7 +83,14 @@ public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
     [InlineData("aba")]
     [InlineData("moving")]
     [InlineData("retired-at-limit")]
-    public async Task RetirementQueryFinalRead(string scenario)
+    public Task RetirementQueryFinalRead(string scenario) => CheckQueryAsync(scenario, false);
+
+    [SkippableTheory]
+    [InlineData("switch")]
+    [InlineData("inactive")]
+    public Task RetirementQueryIgnoresAmbientRepeatableRead(string scenario) => CheckQueryAsync(scenario, true);
+
+    private async Task CheckQueryAsync(string scenario, bool ambient)
     {
         Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage);
         await fixture.ResetAsync();
@@ -114,6 +122,9 @@ public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
         {
             starts++;
             if (starts > 1 && scenario is not ("moving" or "retired-at-limit")) return;
+            // Simulate a separate host committing outside the query caller's transaction.
+            using var host = new Transactions.TransactionScope(
+                Transactions.TransactionScopeOption.Suppress, Transactions.TransactionScopeAsyncFlowOption.Enabled);
             if (scenario != "inactive") await Point(2);
             if (scenario is "moving" or "aba" || scenario == "retired-at-limit" && starts < 4)
                 await Point(1);
@@ -122,6 +133,17 @@ public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
         };
         var accessor = new MvOrleansQueryAccessor(client, store, new DefaultServiceIdProvider(),
             fixture.Services.GetRequiredService<IMvStorageInfoProvider>());
+        using var caller = ambient
+            ? new Transactions.TransactionScope(
+                Transactions.TransactionScopeOption.RequiresNew,
+                new Transactions.TransactionOptions { IsolationLevel = Transactions.IsolationLevel.RepeatableRead },
+                Transactions.TransactionScopeAsyncFlowOption.Enabled)
+            : null;
+        var transaction = Transactions.Transaction.Current;
+        // Establish a snapshot even if only the final accessor read accidentally enlists.
+        if (ambient && fixture is PostgresMvFixture)
+            Assert.Single(await store.GetEntriesAsync(service, view, 1));
+
         if (scenario is "pinned" or "inactive")
             await Assert.ThrowsAsync<MvVersionRetiredException>(() => accessor.GetPinnedAsync(projector, service));
         else if (scenario == "moving")
@@ -132,9 +154,12 @@ public abstract class MvRetirementTests(MultiProviderFixtureBase fixture)
         {
             var context = await accessor.GetAsync(projector, service);
             Assert.Equal(scenario == "aba" ? 1 : 2, context.ViewVersion);
+            using var current = new Transactions.TransactionScope(
+                Transactions.TransactionScopeOption.Suppress, Transactions.TransactionScopeAsyncFlowOption.Enabled);
             Assert.Equal(await store.GetActiveAsync(service, view), context.ActivePointer);
             Assert.Equal(context.ActivePointer!.ActiveVersion, Assert.Single(context.Entries).ViewVersion);
         }
+        Assert.Same(transaction, Transactions.Transaction.Current);
         Assert.Equal(scenario switch { "pinned" or "inactive" => 1, "moving" or "retired-at-limit" => 4, _ => 2 }, starts);
     }
 
