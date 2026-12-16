@@ -203,11 +203,12 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         Volatile.Read(ref s_deactivationTestHook)?.Invoke(this);
     }
 
-    private bool _retired;
+    internal bool IsRetired { get; private set; }
+    private DateTimeOffset? _lastVerifyOnlyInspection;
 
     private void MarkRetired()
     {
-        _retired = true;
+        IsRetired = true;
         _isCatchUpActive = _needsImmediateCatchUp = _needsLifecycleSettlement = _catchUpHalted = false;
         _lastError = null;
         _consecutiveCatchUpFailures = 0;
@@ -219,8 +220,9 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private async Task<bool> InspectRetirementAsync(CancellationToken ct)
     {
-        if (_retired) return true;
+        if (IsRetired) return true;
         var capabilities = ResolveCapabilities(MvTransition.VerifyInitialization);
+        if (capabilities.UsesReadOnlyInspection) _lastVerifyOnlyInspection = UtcNow();
         // VerifyOnly cannot fall back to an ordinary connection on a store without an inspector.
         if (capabilities.UsesReadOnlyInspection && _registryStore is not IMvReadOnlyMvInspector) return false;
         try
@@ -233,12 +235,19 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             // Initialization handles missing infrastructure and checks retirement under lock.
             ct.ThrowIfCancellationRequested();
         }
-        return _retired;
+        return IsRetired;
     }
 
     public async Task EnsureStartedAsync()
     {
-        if (_started || _retired) return;
+        if (IsRetired) return;
+        if (_started)
+        {
+            // VerifyOnly has no catch-up timer. Bound inspections on the query path.
+            if (_lastVerifyOnlyInspection is { } last && UtcNow() - last >= _options.PollInterval)
+                await InspectRetirementAsync(CancellationToken.None);
+            return;
+        }
         try
         {
             if (!await InspectRetirementAsync(CancellationToken.None)) await StartCoreAsync();
@@ -317,7 +326,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         }
         await EnsureStartedAsync();
 
-        if (_retired) return;
+        if (IsRetired) return;
         // Refresh is the explicit operator/user boundary that is allowed to restart a halted or exhausted cycle.
         _catchUpHalted = false;
         _lastError = null;
@@ -393,7 +402,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     public async Task<bool> IsSortableUniqueIdReceived(string sortableUniqueId)
     {
         await EnsureStartedAsync();
-        if (_retired || string.IsNullOrWhiteSpace(sortableUniqueId))
+        if (IsRetired || string.IsNullOrWhiteSpace(sortableUniqueId))
         {
             return false;
         }
@@ -407,33 +416,33 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                string.Compare(_lastAppliedSortableUniqueId, sortableUniqueId, StringComparison.Ordinal) >= 0;
     }
 
-    public Task<MaterializedViewGrainStatus> GetStatusAsync()
+    public async Task<MaterializedViewGrainStatus> GetStatusAsync()
     {
         ResolveIdentity();
-        return Task.FromResult(
-            new MaterializedViewGrainStatus(
-                _serviceId!,
-                _viewName!,
-                _viewVersion,
-                _started,
-                _isCatchUpActive || _batchInFlight,
-                _streamHandle is not null,
-                _pendingStreamHintCount,
-                _lastAppliedSortableUniqueId,
-                _lastReceivedSortableUniqueId,
-                _lastError,
-                _lastCatchUpStartedAt,
-                _lastCatchUpCompletedAt,
-                _isCatchUpActive,
-                _lastCatchUpAttemptAt,
-                _consecutiveEmptyBatches,
-                _lastProgressSortableUniqueId,
-                _needsImmediateCatchUp,
-                _catchUpBatchSkipCount)
-            {
-                Status = _retired ? MvStatus.Retired : _publicationSnapshot.Status,
-                CatchUpHalted = _catchUpHalted
-            });
+        await InspectRetirementAsync(CancellationToken.None);
+        return new MaterializedViewGrainStatus(
+            _serviceId!,
+            _viewName!,
+            _viewVersion,
+            _started,
+            _isCatchUpActive || _batchInFlight,
+            _streamHandle is not null,
+            _pendingStreamHintCount,
+            _lastAppliedSortableUniqueId,
+            _lastReceivedSortableUniqueId,
+            _lastError,
+            _lastCatchUpStartedAt,
+            _lastCatchUpCompletedAt,
+            _isCatchUpActive,
+            _lastCatchUpAttemptAt,
+            _consecutiveEmptyBatches,
+            _lastProgressSortableUniqueId,
+            _needsImmediateCatchUp,
+            _catchUpBatchSkipCount)
+        {
+            Status = IsRetired ? MvStatus.Retired : _publicationSnapshot.Status,
+            CatchUpHalted = _catchUpHalted
+        };
     }
 
     public Task RequestDeactivationAsync()
@@ -626,7 +635,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     private async Task<TickResult> RunCatchUpTickAsync(
         bool ignoreImmediateFlag, CancellationToken cancellationToken, bool bypassBackoff = false)
     {
-        if (_retired) return TickResult.Skipped;
+        if (IsRetired) return TickResult.Skipped;
         if (!bypassBackoff && _externalRetry.RetryAt is { } retryAt && UtcNow() < retryAt)
             return TickResult.Skipped;
 
@@ -1146,7 +1155,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     internal async Task OnStreamBatchAsync(IEnumerable<SerializableEvent> events)
     {
         var capabilities = ResolveCapabilities(MvTransition.Apply);
-        if (_retired || !capabilities.AllowsProjectorApply)
+        if (IsRetired || !capabilities.AllowsProjectorApply)
         {
             return;
         }
@@ -1197,7 +1206,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         // A receipt is durable even when the stream callback arrives before startup or while a batch is in flight.
         // The next bounded store read discovers events in SUID order. A permanently halted grain remains halted until
         // an explicit RefreshAsync or a fresh activation, so a bad store cannot become a busy loop.
-        if (_retired || !_started || _catchUpHalted)
+        if (IsRetired || !_started || _catchUpHalted)
         {
             return;
         }
@@ -1233,7 +1242,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private void RequeueStreamHint(string? sortableUniqueId)
     {
-        if (_retired || string.IsNullOrWhiteSpace(sortableUniqueId))
+        if (IsRetired || string.IsNullOrWhiteSpace(sortableUniqueId))
         {
             return;
         }
@@ -1248,7 +1257,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
     private bool IsNewerThanCurrent(string? sortableUniqueId, MvCatchUpResult result)
     {
-        if (_retired || string.IsNullOrWhiteSpace(sortableUniqueId))
+        if (IsRetired || string.IsNullOrWhiteSpace(sortableUniqueId))
         {
             return false;
         }

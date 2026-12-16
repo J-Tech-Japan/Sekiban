@@ -151,15 +151,17 @@ public abstract class MvStatusTargetIsolationTests(MultiProviderFixtureBase fixt
             targetIo.Reset();
             await statusStore.WaitForWriteAfterAsync(writesBefore, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             await AssertReadableThroughExistingG24SurfacesAsync(statusStore, fixture.EventStore).ConfigureAwait(false);
-            var status = await grain.GetStatusAsync().ConfigureAwait(false);
-            Assert.False(status.CatchUpHalted);
-            Assert.Null(status.LastError);
-
             await grain.EnsureStartedAsync();
             Assert.Equal(0, targetIo.FactoryResolutions);
             Assert.Equal(0, targetIo.OpenCalls);
             Assert.Equal(0, targetIo.QueryCalls);
             Assert.Equal(0, targetIo.ProviderCalls);
+
+            // Explicit grain status inspects the committed tombstone independently of the heartbeat and G24 readers.
+            var status = await grain.GetStatusAsync().ConfigureAwait(false);
+            Assert.False(status.CatchUpHalted);
+            Assert.Null(status.LastError);
+            Assert.Equal(1, targetIo.OpenCalls);
         }
         finally
         {

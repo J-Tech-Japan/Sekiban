@@ -847,6 +847,61 @@ public abstract partial class MvApplyRegistryGuardTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData(MvInitializationMode.VerifyOnly, "status")]
+    [InlineData(MvInitializationMode.VerifyOnly, "refresh")]
+    [InlineData(MvInitializationMode.VerifyOnly, "poll")]
+    [InlineData(MvInitializationMode.VerifyAndExecute, "refresh")]
+    public async Task StartedGrainObservesExternalRetirement(MvInitializationMode mode, string trigger)
+    {
+        var (executor, host, _) = await PrepareAsync(mode);
+        var interval = TimeSpan.FromMinutes(1);
+        var now = DateTimeOffset.UtcNow;
+        var options = Options.Create(new MvOptions
+        {
+            ServiceId = Service, InitializationMode = mode, PollInterval = interval,
+            SqlStatementPolicyMode = MvSqlStatementPolicyMode.Enforced, SqlStatementPolicy = new RecordingAllowPolicy()
+        });
+        var grain = new MaterializedViewGrain(new RetirementHosts(host), executor, Registry, null!, options,
+            NullLogger<MaterializedViewGrain>.Instance, MvGrainKey.Build(Service, host.ViewName, 1),
+            mode == MvInitializationMode.VerifyOnly ? null : host) { UtcNow = () => now };
+        await grain.EnsureStartedAsync();
+        Assert.True((await grain.GetStatusAsync()).Started);
+
+        var client = DispatchProxy.Create<IClusterClient, MvRetirementTests.QueryProxy>();
+        ((MvRetirementTests.QueryProxy)(object)client).GetGrain = _ => grain;
+        var accessor = new MvOrleansQueryAccessor(client, Registry, new DefaultServiceIdProvider(),
+            fixture.Services.GetRequiredService<IMvStorageInfoProvider>());
+        var projector = new VerifiedBatchCounterProjector(VerifiedBatchQuerySurface.Rows, false);
+        await accessor.GetPinnedAsync(projector, Service);
+
+        await Registry.SetActiveAsync(Service, host.ViewName, 2);
+        var coordinator = Retirement(CreateExecutor(MvInitializationMode.CreateOrEnsure), Registry);
+        Assert.Equal(MvRetirementOutcome.Retired, (await coordinator.RetireAsync(host.ViewName, 1, 2)).Outcome);
+        await Assert.ThrowsAsync<MvVersionRetiredException>(() => accessor.GetPinnedAsync(projector, Service));
+        Assert.False(grain.IsRetired);
+
+        if (trigger == "poll")
+        {
+            now += interval - TimeSpan.FromTicks(1);
+            await grain.EnsureStartedAsync();
+            Assert.False(grain.IsRetired);
+            now += TimeSpan.FromTicks(1);
+            await grain.EnsureStartedAsync();
+            Assert.True(grain.IsRetired);
+        }
+        else if (trigger == "refresh")
+        {
+            await grain.RefreshAsync();
+            Assert.True(grain.IsRetired);
+        }
+
+        var status = await grain.GetStatusAsync();
+        Assert.Equal(MvStatus.Retired, status.Status);
+        Assert.False(status.IsCatchUpActive || status.CatchUpHalted);
+        Assert.Null(status.LastError);
+    }
+
     protected async Task CheckDirtyRetirementAsync()
     {
         const MvInitializationMode mode = MvInitializationMode.VerifyOnly;
