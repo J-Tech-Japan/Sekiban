@@ -307,8 +307,8 @@ public sealed class NativeMvApplyHost : IMvApplyHost
 
     internal async Task<MvApplyEvent> PrepareAsync(IReadOnlyList<SerializableEvent> events, CancellationToken ct)
     {
-        var prepared = await MvExternalValues.PrepareAsync(events, ev => ev.ToEvent(_eventTypes),
-            (IMvExternalValueProjector)_projector, _providers, ct).ConfigureAwait(false);
+        var prepared = await MvExternalValues.PrepareAsync(events.Select(ev => ev.ToEvent(_eventTypes)),
+            _projector.ViewName, r => ((IMvExternalValueProjector)_projector).UsesExternalValue(r), _providers, ct).ConfigureAwait(false);
         return (ev, tables, port, position, token) => ApplyAsync(ev, tables, port, position, token,
             prepared.GetValueOrDefault(ev.SortableUniqueIdValue, MvExternalValues.Empty));
     }
