@@ -19,6 +19,7 @@
 > - [デプロイガイド](16_deployment.md)
 > - [マテリアライズドビュー基礎](20_materialized_view.md)
 > - [DCB 11 への移行](24_migrating_to_11.md)
+> - [外部値](25_external_values.md)
 
 ## DCBとは？
 
@@ -95,3 +96,4 @@ Dynamic Consistency Boundary (DCB) は Sekiban が採用する次世代のイベ
 - インターフェース一覧: `tasks/dcb.design/interfaces.md`
 - レコード定義: `tasks/dcb.design/records.md`
 - DCB 概念サイト: <https://dcb.events>
+- [外部値](25_external_values.md)
