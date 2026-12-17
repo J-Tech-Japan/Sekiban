@@ -72,8 +72,11 @@ The application owns the write store. Sekiban supplies the read contract.
 1. Store the value or key **before** appending the referencing event. Give each changed value a fresh id.
 2. Use the same consistency tag for references and deletion of the same subject and generation.
    Reject new references to a deleted generation.
-3. **Append the deletion event first.** After it commits, delete the value or all applicable keys.
-   Retry cleanup idempotently so a crash between the two steps leaves recoverable work.
+3. **Append the deletion event first.** After it commits, delete the value or the applicable keys.
+   Retry cleanup idempotently so a crash between the two steps leaves recoverable work. Each retry must
+   target the original `KeyId` (or subject generation) recorded by the deletion, never "all keys of the
+   subject": if the subject received a new key before the retry, deleting by subject would destroy the
+   new generation's key.
 4. For a new generation allocate fresh ids and keys. A `KeyId` always identifies one immutable key.
    Never reuse a deleted id, even for the same subject.
 
@@ -175,6 +178,11 @@ while the provider still returns it. **Deletion equivalence** means that replay 
 produce the same final state whether the deleted references were present or absent from the start.
 For example, a running total of note lengths would also need to be corrected on deletion.
 
+**Never let a value decide how later events apply.** Use external values only for fields you store,
+show, filter or sort. If a later event's effect depends on a value (for example, applying a status
+change only when a note is present), replay after deletion produces a different state from the
+original history, and deletion equivalence breaks.
+
 ### Unavailable and recovery
 
 If preparation cannot fetch a value, the actor throws `ExternalValueUnavailableException` before
@@ -186,7 +194,8 @@ In Orleans, `Sekiban.Dcb.Orleans.Grains.MultiProjectionGrain` serializes applica
 and schedules a reload. It restores a fresh host from the latest durable snapshot for that projector
 version and catches up from the event store. Without a snapshot it starts empty. **Three consecutive
 failures opening or restoring the same snapshot position** trigger a full rebuild. A change of position
-resets the count. Three provider outages alone do not trigger this rule.
+resets the count. Three provider outages alone do not trigger this rule. If the durable checkpoint
+slot is tombstoned, the grain switches to a full rebuild immediately.
 
 **Safe window.** The grain assumes deliveries at or before the durable snapshot position are already
 included, even after restore clears processed ids. Size the safe window to cover commit delays and
@@ -266,9 +275,13 @@ default. Override `UsesExternalValue` to filter them.
 ## Limits and operations
 
 - Set provider timeouts. Orleans reload and MV retry delays double from 1 second up to 60 seconds.
-  Unsafe-window retries also respect the idle delay as a minimum. Watch restore and provider warnings.
+  Unsafe-window retries use the idle delay, and the Orleans `MaterializedViewGrain` uses its `PollInterval`,
+  as a minimum. Watch restore and provider warnings.
   Exception messages can contain ids. Keep personal data out of ids and logs.
 - Custom actor hosts must promote buffered events and compact history to release retained values.
+- Value-using multi-projectors cannot use payloads that implement `IDualStateAccessor`,
+  `ISafeAndUnsafeStateAccessor<>` or `IMutatesProjectionInput`; the actor rejects them with
+  `NotSupportedException`.
 - [Unsafe-window promotion](21_unsafe_window_materialized_view.md) reads values under the key lock
   inside the write transaction. SQLite holds the database writer lock.
 - Deleting an external value leaves embedded event data, backups, database logs and old row versions
