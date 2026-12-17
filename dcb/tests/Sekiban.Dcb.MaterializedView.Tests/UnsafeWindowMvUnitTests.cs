@@ -169,3 +169,30 @@ public class UnsafeWindowMvUnitTests
 
     private sealed record UnrelatedPayload : IEventPayload;
 }
+
+public class UnsafeWindowEraseTests
+{
+    [Fact]
+    public void EraseCarriesOnlyItsKey()
+    {
+        UnsafeWindowMvApplyOutcome outcome = new UnsafeWindowMvApplyOutcome.Erase("opaque");
+        Assert.Equal("opaque", Assert.IsType<UnsafeWindowMvApplyOutcome.Erase>(outcome).ProjectionKey);
+    }
+
+    [Theory]
+    [InlineData("09", "10", true)]
+    [InlineData("10", "10", true)]
+    [InlineData("11", "10", false)]
+    [InlineData("01", null, false)]
+    public void BoundaryIsInclusive(string position, string? boundary, bool ignore) =>
+        Assert.Equal(ignore, WindowOrder.Ignore(position, boundary));
+
+    [Theory]
+    [InlineData(null, null, false, null)]
+    [InlineData("20", "10", false, "20")]
+    [InlineData("10", "20", false, "20")]
+    [InlineData("10", "20", true, "10")]
+    [InlineData(null, "20", true, null)]
+    public void RebuildDiscardsOnlySafePosition(string? boundary, string? safe, bool rebuild, string? expected) =>
+        Assert.Equal(expected, WindowOrder.LowerBound(boundary, safe, rebuild));
+}
