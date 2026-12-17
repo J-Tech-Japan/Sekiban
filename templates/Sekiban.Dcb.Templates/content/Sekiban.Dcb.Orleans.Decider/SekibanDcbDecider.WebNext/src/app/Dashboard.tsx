@@ -20,11 +20,19 @@ export default function Dashboard({ development }: { development: boolean }) {
   const { data: classrooms } = trpc.classrooms.list.useQuery({ pageNumber: 1, pageSize: 100 });
   const { data: weather } = trpc.weather.list.useQuery({ pageNumber: 1, pageSize: 100 });
   const { data: enrollments } = trpc.enrollments.list.useQuery({});
-  const { data: rooms } = trpc.rooms.list.useQuery({ pageNumber: 1, pageSize: 100 });
-  const { data: reservations } = trpc.reservations.list.useQuery({ pageNumber: 1, pageSize: 100 });
+  // Rooms and reservations require a signed-in user, so the dashboard only asks for them after login.
+  const { data: authStatus } = useAuthStatus();
+  const isAuthenticated = authStatus?.isAuthenticated ?? false;
+  const { data: rooms } = trpc.rooms.list.useQuery(
+    { pageNumber: 1, pageSize: 100 },
+    { enabled: isAuthenticated }
+  );
+  const { data: reservations } = trpc.reservations.list.useQuery(
+    { pageNumber: 1, pageSize: 100 },
+    { enabled: isAuthenticated }
+  );
 
   // Test data creates rooms, which is an administrator action (the API enforces the same rule)
-  const { data: authStatus } = useAuthStatus();
   const isAdmin = authStatus?.roles?.includes("Admin") ?? false;
 
   const generateTestData = trpc.testData.generate.useMutation({

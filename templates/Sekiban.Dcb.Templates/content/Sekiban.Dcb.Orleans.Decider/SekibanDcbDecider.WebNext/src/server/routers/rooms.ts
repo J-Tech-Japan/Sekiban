@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, extractErrorMessage } from "../lib/api-error-helpers";
+import { apiFailure, extractErrorMessage, apiStatusError } from "../lib/api-error-helpers";
 
 const roomSchema = z.object({
   roomId: z.string().uuid(),
@@ -55,7 +55,7 @@ export const roomsRouter = router({
       );
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         throw new Error("Failed to fetch rooms");
       }
@@ -81,7 +81,7 @@ export const roomsRouter = router({
       });
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
           throw new Error("Admin access required");
@@ -111,7 +111,7 @@ export const roomsRouter = router({
       );
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
           throw new Error("Admin access required");

@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { createAuthHeaders } from "../lib/auth-helpers";
+import { apiStatusError } from "../lib/api-error-helpers";
 
 const testDataResultSchema = z.object({
   roomsCreated: z.number(),
@@ -34,7 +35,7 @@ export const testDataRouter = router({
     });
     if (!res.ok) {
       if (res.status === 401) {
-        throw new Error("Authentication required");
+        throw apiStatusError(401, "Authentication required");
       }
       if (res.status === 403) {
         throw new Error("Admin access required");
@@ -53,7 +54,7 @@ export const testDataRouter = router({
     });
     if (!res.ok) {
       if (res.status === 401) {
-        throw new Error("Authentication required");
+        throw apiStatusError(401, "Authentication required");
       }
       if (res.status === 403) {
         throw new Error("Admin access required");
@@ -82,7 +83,7 @@ export const testDataRouter = router({
       });
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
           throw new Error("Admin access required");
