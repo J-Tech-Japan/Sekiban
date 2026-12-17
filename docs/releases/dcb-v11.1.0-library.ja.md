@@ -3,7 +3,7 @@
 - バージョン `11.1.0` では DCB ライブラリ 26 パッケージをリリースします。
 - 対象は **net10.0 と net11.0** です。.NET 11 SDK `11.0.101` でビルドしています。
 - DCB のイベントデータの移行は不要です。
-- **11.0.1 からの更新では Orleans クラスター全体の再起動は不要です。** 既存の grain のシグネチャに変更はありません。`MultiProjectionGrainState` のシリアライズ対象に `CheckpointRevision` を追加しました。ローリング更新中に旧 silo が書き込むと、チェックポイントが変更後に元の値に戻ったことを検出できない場合があります。
+- **11.0.1 からの更新では Orleans クラスター全体の再起動は不要です。** 既存の grain のシグネチャに変更はありません。`MultiProjectionGrainState` のシリアライズ対象に `CheckpointRevision` を追加しました。ローリング更新中に旧 silo が書き込むと、チェックポイントが変更後に元の値に戻ったことを検出できない場合があります。また、旧 silo が `CheckpointRevision` を持たない状態を書き込むとガードが安全側に倒れ、更新が終わるまで新しい silo の後続の書き込みが拒否されることがあります。
 
 ## 外部値（削除できる個人データ）
 
@@ -59,12 +59,12 @@
 
 - **`DualStateProjectionWrapper` を使う全プロジェクターに安全ウィンドウの規則が適用されます。** 復元または圧縮後は、安全が確定した最新位置（ソート可能 ID とイベント ID の組）以前のイベントを受信時も昇格時も重複として扱います。復元した位置のイベント ID が `Guid.Empty` ならソート可能 ID だけで判定します。スキップしたイベントは適用もバッファリングもせず、適用件数もバージョンも進めません。新規構築時の動作は変わりません。
 - この場合、ラッパーは再構築を要求しません。**実際に境界より前のイベントが遅れてコミットされた場合は、明示的な再構築が必要です。** コミットの遅延と時計のずれを見込んでウィンドウ幅を設定してください。
-- 条件不一致、永続化された障害、再読み込みの停止によりチェックポイントを書けなかった場合は、保存失敗として扱い、キャッチアップを完了しません。管理者によるリセットではコミット済みの状態全体を比較します。メタデータだけの変更でも古い状態に基づくリセットは拒否され、grain が非アクティブになることがあります。
+- ガードによる拒否、永続化された障害、再読み込みの停止によりチェックポイントを書けなかった場合は、保存失敗として扱い、キャッチアップを完了しません。管理者によるリセットではコミット済みの状態全体を比較します。メタデータだけの変更でも古い状態に基づくリセットは拒否され、grain が非アクティブになることがあります。
 
 ### 通常のビュー
 
 - `RegisterAsync` と従来の `SetActiveAsync` は初期化ロックを取得します。PostgreSQL と SQL Server では呼び出し側のトランザクションに `READ COMMITTED` が必要で、終了までロックを保持します。MySQL ではサーバー全体のロックを最大 60 秒待ち、ライブラリの初期化処理以外では呼び出し側のトランザクションを拒否します。ライブラリのライフサイクル処理は SQLite を除き `READ COMMITTED` を明示します。
-- レジストリの識別子が列長を超えるか末尾に空白があると `ArgumentException` が発生します。`RegisterAsync` と `UpdateStatusAsync` は `MvStatus.Retired` の指定を拒否します。廃止済みの版を登録したり `VerifyInitializationAsync` で検証したりすると `MvVersionRetiredException` が発生します。
+- レジストリの識別子が列長を超えるか末尾に空白があると `ArgumentException` が発生します。`RegisterAsync` と `UpdateStatusAsync` は `MvStatus.Retired` の指定を拒否します。廃止済みの版を登録したり `IMvExecutor.VerifyInitializationAsync` で検証したりすると `MvVersionRetiredException` が発生します（以前の検証は結果を返していました）。新しい列挙値として `MvRetirementOutcome`（`CommitUnknown` を含む）と `MvCatchUpOutcome.Retired = 9` が加わります。網羅的な switch を確認してください。
 - ワーカーは廃止済みの登録を処理対象から外します。`GetStatusAsync` は `PollInterval` ごとに最大 1 回レジストリを確認します。追加した `MaterializedViewGrainStatus.Status` は旧 silo から受信すると 0 になります。Orleans のクエリは grain 起動後に現行版と世代を再確認し、最大 3 回やり直します。
 
 ### Unsafe Window ビュー
@@ -78,7 +78,7 @@
 
 ### ビューで外部値を取得できない場合
 
-- 取得不能は失敗回数に含めず、ビューごとに再試行します。間隔は 1 秒から倍増し、60 秒で打ち止めになりますが、通常の grain では `PollInterval`、Unsafe Window では `idleDelay` が下限です。Unsafe Window ではキャッチアップと昇格の両方を待機させます。失敗した処理の行やチェックポイントの変更はコミットされません。
+- 取得不能は失敗回数に含めず、ビューごとに再試行します。間隔は 1 秒から倍増し、60 秒で打ち止めになりますが、通常の grain では `PollInterval`、Unsafe Window では `idleDelay` が下限です。Unsafe Window ではキャッチアップと昇格の両方を待機させます。失敗した処理の行やチェックポイントの変更はコミットされません。Unsafe Window の昇格では、キーのロックと書き込みトランザクションを保持したまま値を読みます（SQLite ではデータベースの書き込みロック）。取得できない ID が 1 つ残り続けると、解消するまでそのビュー全体の昇格が止まります。
 - 通常のビューの `CatchUpOnceAsync` は例外を呼び出し元に伝えます。Orleans では `MvCatchUpOutcome.ExternalValueUnavailable` を返し、`RefreshAsync` は最初の取得不能で終了します。未登録のプロバイダーを指定すると grain ではそのビューが停止し、ホストのワーカーでは失敗回数の上限でワーカー全体が停止することがあります。
 - 外部値を使う Unsafe Window ビューは `IExternalValueProviderRegistry` がないと起動に失敗します。未登録のプロバイダー名は実行時エラーとなり、`idleDelay` を挟んで試行のたびに記録されます。
 

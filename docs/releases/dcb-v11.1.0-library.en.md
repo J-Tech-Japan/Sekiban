@@ -3,7 +3,7 @@
 - Version `11.1.0` includes 26 DCB library packages.
 - Targets **net10.0 and net11.0**. Built with the .NET 11 SDK `11.0.101`.
 - No DCB event data migration is required.
-- **Orleans clusters upgrading from 11.0.1 do not require a full restart.** Existing grain signatures are unchanged. `MultiProjectionGrainState` adds a serialized `CheckpointRevision`. During a rolling upgrade, writes from older silos can hide a change that returns the checkpoint to its original value.
+- **Orleans clusters upgrading from 11.0.1 do not require a full restart.** Existing grain signatures are unchanged. `MultiProjectionGrainState` adds a serialized `CheckpointRevision`. During a rolling upgrade, writes from older silos can hide a change that returns the checkpoint to its original value, and a state write from an older silo (without `CheckpointRevision`) makes the guard fail safe: upgraded silos can reject later writes until the rollout finishes.
 
 ## External values (deletable personal data)
 
@@ -64,7 +64,7 @@ Set `MvOptions.EnableVersionRetirement = true` (off by default) and call `IMvVer
 ### Classic views
 
 - `RegisterAsync` and legacy `SetActiveAsync` take the initialization lock. PostgreSQL and SQL Server require caller transactions at `READ COMMITTED` and hold the lock to transaction end. MySQL uses a server-wide lock with up to 60 seconds of waiting and rejects caller transactions outside library initialization. Library lifecycle transactions explicitly use `READ COMMITTED` except on SQLite.
-- Registry identifiers exceeding column limits or ending in a space throw `ArgumentException`. `RegisterAsync` and `UpdateStatusAsync` reject `MvStatus.Retired`. Registration and `VerifyInitializationAsync` throw `MvVersionRetiredException` for retired versions.
+- Registry identifiers exceeding column limits or ending in a space throw `ArgumentException`. `RegisterAsync` and `UpdateStatusAsync` reject `MvStatus.Retired`. Registration and `IMvExecutor.VerifyInitializationAsync` throw `MvVersionRetiredException` for retired versions (verification previously returned a result instead). New enum values: `MvRetirementOutcome` (including `CommitUnknown`) and `MvCatchUpOutcome.Retired = 9`; review exhaustive switches.
 - Workers remove retired registrations. `GetStatusAsync` checks the registry at most once per `PollInterval`. The new `MaterializedViewGrainStatus.Status` reads as zero from older silos. Orleans queries recheck active version and generation after grain startup, restarting up to three times.
 
 ### Unsafe-window views
@@ -78,7 +78,7 @@ Set `MvOptions.EnableVersionRetirement = true` (off by default) and call `IMvVer
 
 ### External value failures in views
 
-- Unavailable retries per view without counting as a failure. Delays double from 1 second to 60 seconds, subject to a minimum of `PollInterval` for classic grains or `idleDelay` for unsafe-window loops. Unsafe-window views pause both catch-up and promotion. The failed operation commits no rows or checkpoint changes.
+- Unavailable retries per view without counting as a failure. Delays double from 1 second to 60 seconds, subject to a minimum of `PollInterval` for classic grains or `idleDelay` for unsafe-window loops. Unsafe-window views pause both catch-up and promotion. The failed operation commits no rows or checkpoint changes. In unsafe-window promotion, values are read while the key lock and the write transaction are held (on SQLite, the database writer lock), and one persistently missing ID blocks promotion of the whole view until it is resolved.
 - Classic `CatchUpOnceAsync` propagates the exception. Orleans returns `MvCatchUpOutcome.ExternalValueUnavailable` and `RefreshAsync` stops on the first unavailable result. An unknown provider halts that grain's view and can stop the whole hosted worker at its failure limit.
 - Unsafe-window views using values fail startup without `IExternalValueProviderRegistry`. An unknown provider name logs a runtime error on each attempt, spaced by `idleDelay`.
 
