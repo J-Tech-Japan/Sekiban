@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Storage;
 using static Sekiban.Dcb.MaterializedView.UnsafeWindowMvReservedColumns;
 
@@ -19,18 +20,23 @@ internal static class WindowOrder
 }
 
 internal sealed class WindowProcessor<TRow, TConnection>(
-    WindowTables tables, IUnsafeWindowMvProjector<TRow> projector)
+    WindowTables tables, IUnsafeWindowMvProjector<TRow> projector, IExternalValueProviderRegistry? registry = null)
     where TRow : class, new()
     where TConnection : DbConnection
 {
+    private readonly IUnsafeWindowMvExternalValueProjector<TRow>? _external =
+        projector as IUnsafeWindowMvExternalValueProjector<TRow>;
+
     private static string? Position(Dictionary<string, object>? row) => (string?)row?[LastSortableUniqueId];
     private static long Version(Dictionary<string, object>? row) => Convert.ToInt64(row?[LastEventVersion]);
     private TRow? Hydrate(Dictionary<string, object>? row) =>
         row is null ? null : UnsafeWindowMvRowHydrator<TRow>.Hydrate(projector.Schema, row);
 
-    private UnsafeWindowMvApplyOutcome Apply(string key, TRow? current, Event ev)
+    private UnsafeWindowMvApplyOutcome Apply(string key, TRow? current, Event ev, IExternalValueAccessor values)
     {
-        var outcome = projector.Apply(current, ev);
+        var outcome = _external is null ? projector.Apply(current, ev) : _external.Apply(current, ev, values);
+        if (_external is not null && outcome is UnsafeWindowMvApplyOutcome.Delete)
+            throw new InvalidOperationException("Delete retains business columns. Use Erase for external-value views.");
         var actual = outcome switch
         {
             UnsafeWindowMvApplyOutcome.Upsert up => up.ProjectionKey,
@@ -43,11 +49,13 @@ internal sealed class WindowProcessor<TRow, TConnection>(
         return outcome;
     }
 
-    internal async Task StreamAsync(TConnection connection, IDbTransaction tx, Event ev, CancellationToken ct,
+    internal async Task StreamAsync(TConnection connection, IDbTransaction tx, Event ev, IExternalValueAccessor? values, CancellationToken ct,
         Func<TConnection, IDbTransaction, string, IDictionary<string, object>, CancellationToken, Task> mirror,
         Func<TConnection, IDbTransaction, string, object, bool, Event, long, CancellationToken, Task> upsert,
         Func<TConnection, IDbTransaction, string, TRow?, IDictionary<string, object>?, Event, long, CancellationToken, Task> delete)
     {
+        if (_external is not null && values is null)
+            throw new InvalidOperationException("Use the catch-up worker to prefetch external values.");
         var key = projector.GetProjectionKey(ev);
         if (key is null) return;
         var db = new WindowSession(tables, connection, tx, ct);
@@ -81,7 +89,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
 
         var current = Hydrate(row);
         var version = Version(row) + 1;
-        switch (Apply(key, current, ev))
+        switch (Apply(key, current, ev, values ?? MvExternalValues.Empty))
         {
             case UnsafeWindowMvApplyOutcome.Upsert up:
                 await upsert(connection, tx, key, up.Row, false, ev, version, ct).ConfigureAwait(false);
@@ -143,7 +151,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
 
     internal async Task<int> CatchUpAsync(Func<TConnection> open, IEventStore store, IEventTypes types,
         int limit, ILogger logger, CancellationToken ct,
-        Func<TConnection, IDbTransaction, Event, CancellationToken, Task> apply)
+        Func<TConnection, IDbTransaction, Event, IExternalValueAccessor, CancellationToken, Task> apply)
     {
         // Read the store outside the writer transaction. A retry must re-run
         // every guard and deserialize fresh payloads even for the same batch.
@@ -156,12 +164,16 @@ internal sealed class WindowProcessor<TRow, TConnection>(
         var since = string.IsNullOrEmpty(resume) ? null : new SortableUniqueId(resume);
         var events = (await store.ReadAllSerializableEventsAsync(since).ConfigureAwait(false)).Take(limit).ToList();
         if (events.Count == 0) return 0;
+        var prepared = _external is null ? null : await MvExternalValues.PrepareAsync(
+            events.Select(item => item.ToEvent(types)).Where(ev => projector.GetProjectionKey(ev) is not null),
+            projector.ViewName, _external.UsesExternalValue, registry, ct).ConfigureAwait(false);
         var count = await RunAsync(open, ct, async (connection, tx, db) =>
         {
             foreach (var serialized in events)
             {
                 ct.ThrowIfCancellationRequested();
-                await apply(connection, tx, serialized.ToEvent(types), ct).ConfigureAwait(false);
+                var values = prepared?.GetValueOrDefault(serialized.SortableUniqueIdValue) ?? MvExternalValues.Empty;
+                await apply(connection, tx, serialized.ToEvent(types), values, ct).ConfigureAwait(false);
             }
             await db.ExecuteAsync(tables.Advance, position: events[^1].SortableUniqueIdValue).ConfigureAwait(false);
             return events.Count;
@@ -228,12 +240,20 @@ internal sealed class WindowProcessor<TRow, TConnection>(
             }
         }
 
-        foreach (var ev in combined.Values.OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal))
+        IEnumerable<Event> replay = combined.Values.OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal)
+            .Where(ev => string.Equals(projector.GetProjectionKey(ev), key, StringComparison.Ordinal));
+        Dictionary<string, MvExternalValues>? prepared = null;
+        if (_external is not null)
         {
-            if (!string.Equals(projector.GetProjectionKey(ev), key, StringComparison.Ordinal)) continue;
+            replay = replay.ToArray();
+            prepared = await MvExternalValues.PrepareAsync(replay, projector.ViewName,
+                _external.UsesExternalValue, registry, ct).ConfigureAwait(false);
+        }
+        foreach (var ev in replay)
+        {
             last = ev.SortableUniqueIdValue;
             version++; // Replay counts NoChange too. Erase resets only the live counter.
-            switch (Apply(key, current, ev))
+            switch (Apply(key, current, ev, prepared?.GetValueOrDefault(last) ?? MvExternalValues.Empty))
             {
                 case UnsafeWindowMvApplyOutcome.Upsert up:
                     current = (TRow)up.Row;

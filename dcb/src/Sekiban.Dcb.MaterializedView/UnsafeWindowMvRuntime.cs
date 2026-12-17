@@ -227,70 +227,9 @@ public sealed class UnsafeWindowMvHostedService : BackgroundService
         _idleDelay = idleDelay ?? TimeSpan.FromSeconds(1);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var initialized = false;
-
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            if (!initialized)
-            {
-                // Initialization can fail if the database is not yet reachable
-                // at boot. Retry on the loop cadence instead of bailing out so
-                // the service recovers as soon as the DB comes up, without
-                // requiring the entire host to be restarted.
-                try
-                {
-                    await _initializer.InitializeAsync(stoppingToken).ConfigureAwait(false);
-                    initialized = true;
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Unsafe window MV '{View}' initialization failed; retrying after {Delay}.", _viewName, _idleDelay);
-                    try
-                    {
-                        await Task.Delay(_idleDelay, stoppingToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    continue;
-                }
-            }
-
-            var did = 0;
-            try
-            {
-                did += await _catchUp.CatchUpOnceAsync(stoppingToken).ConfigureAwait(false);
-                did += await _promoter.PromoteOnceAsync(stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unsafe window MV '{View}' iteration failed; retrying after {Delay}.", _viewName, _idleDelay);
-            }
-
-            if (did == 0)
-            {
-                try
-                {
-                    await Task.Delay(_idleDelay, stoppingToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-            }
-        }
-    }
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        WindowLoop.RunAsync(_initializer.InitializeAsync, _catchUp.CatchUpOnceAsync, _promoter.PromoteOnceAsync,
+            _logger, _viewName, _idleDelay, stoppingToken);
 }
 
 /// <summary>
@@ -339,5 +278,52 @@ public static class UnsafeWindowMvLogicalTypes
         }
 
         return declaredType;
+    }
+}
+
+internal static class WindowLoop
+{
+    internal static async Task RunAsync(Func<CancellationToken, Task> initialize,
+        Func<CancellationToken, Task<int>> catchUp,
+        Func<CancellationToken, Task<int>> promote, ILogger logger, string view, TimeSpan idleDelay,
+        CancellationToken ct)
+    {
+        var initialized = false;
+        var retry = new MvExternalRetry();
+        while (!ct.IsCancellationRequested)
+        {
+            var delay = idleDelay;
+            try
+            {
+                if (!initialized)
+                {
+                    await initialize(ct).ConfigureAwait(false);
+                    initialized = true;
+                }
+                var did = await catchUp(ct).ConfigureAwait(false);
+                did += await promote(ct).ConfigureAwait(false);
+                retry.Reset();
+                if (did != 0) continue;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex) when (MvExternalRetry.UnavailableMessage(ex) is { } warning)
+            {
+                logger.LogWarning("{Warning}", warning);
+                var now = DateTimeOffset.UtcNow;
+                retry.Schedule(now, minimum: idleDelay);
+                delay = retry.RetryAt!.Value - now;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Unsafe window MV '{View}' {Phase} failed; retrying after {Delay}.",
+                    view, initialized ? "iteration" : "initialization", idleDelay);
+            }
+
+            try { await Task.Delay(delay, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        }
     }
 }

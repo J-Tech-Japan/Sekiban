@@ -1,3 +1,4 @@
+using Sekiban.Dcb.ExternalValues;
 using System.Data;
 using Dapper;
 using Microsoft.Extensions.Hosting;
@@ -367,8 +368,15 @@ public sealed class UnsafeWindowMvStreamApplier<TRow> where TRow : class, new()
         IDbTransaction transaction,
         Event ev,
         CancellationToken ct) =>
+        ApplyEventAsync(connection, transaction, ev, null, ct);
+
+    internal Task ApplyEventAsync(
+        NpgsqlConnection connection,
+        IDbTransaction transaction,
+        Event ev, IExternalValueAccessor? values,
+        CancellationToken ct) =>
         new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
-            .StreamAsync(connection, transaction, ev, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+            .StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         NpgsqlConnection connection,
@@ -555,6 +563,16 @@ public sealed class UnsafeWindowMvPromoter<TRow> where TRow : class, new()
     private readonly ILogger _logger;
     private readonly int _batchSize;
 
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvPromoter(UnsafeWindowMvSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
+
     public UnsafeWindowMvPromoter(
         UnsafeWindowMvSchemaResolver resolver,
         IUnsafeWindowMvProjector<TRow> projector,
@@ -574,7 +592,7 @@ public sealed class UnsafeWindowMvPromoter<TRow> where TRow : class, new()
     }
 
     public Task<int> PromoteOnceAsync(CancellationToken ct) =>
-        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector, _registry)
             .PromoteAsync(() => new NpgsqlConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, ct, UpsertSafeAsync);
 
@@ -643,6 +661,16 @@ public sealed class UnsafeWindowMvCatchUpWorker<TRow> where TRow : class, new()
     private readonly ILogger _logger;
     private readonly int _batchSize;
 
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvCatchUpWorker(UnsafeWindowMvSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
+
     public UnsafeWindowMvCatchUpWorker(
         UnsafeWindowMvSchemaResolver resolver,
         IUnsafeWindowMvProjector<TRow> projector,
@@ -663,7 +691,7 @@ public sealed class UnsafeWindowMvCatchUpWorker<TRow> where TRow : class, new()
     }
 
     public Task<int> CatchUpOnceAsync(CancellationToken ct) =>
-        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector, _registry)
             .CatchUpAsync(() => new NpgsqlConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, ct, _applier.ApplyEventAsync);
 }
@@ -697,68 +725,7 @@ public sealed class UnsafeWindowMvHostedService<TRow> : BackgroundService where 
         _idleDelay = idleDelay ?? TimeSpan.FromSeconds(1);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var initialized = false;
-
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            if (!initialized)
-            {
-                // Initialization can fail if the database is not yet reachable
-                // at boot. Retry on the loop cadence instead of bailing out so
-                // the service recovers as soon as Postgres comes up, without
-                // requiring the entire host to be restarted.
-                try
-                {
-                    await _initializer.InitializeAsync(stoppingToken).ConfigureAwait(false);
-                    initialized = true;
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Unsafe window MV '{View}' initialization failed; retrying after {Delay}.", _viewName, _idleDelay);
-                    try
-                    {
-                        await Task.Delay(_idleDelay, stoppingToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    continue;
-                }
-            }
-
-            var did = 0;
-            try
-            {
-                did += await _catchUp.CatchUpOnceAsync(stoppingToken).ConfigureAwait(false);
-                did += await _promoter.PromoteOnceAsync(stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unsafe window MV '{View}' iteration failed; retrying after {Delay}.", _viewName, _idleDelay);
-            }
-
-            if (did == 0)
-            {
-                try
-                {
-                    await Task.Delay(_idleDelay, stoppingToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-            }
-        }
-    }
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        WindowLoop.RunAsync(_initializer.InitializeAsync, _catchUp.CatchUpOnceAsync, _promoter.PromoteOnceAsync,
+            _logger, _viewName, _idleDelay, stoppingToken);
 }
