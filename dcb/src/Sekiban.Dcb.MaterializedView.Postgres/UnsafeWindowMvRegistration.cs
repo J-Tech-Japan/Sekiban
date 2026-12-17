@@ -42,7 +42,7 @@ public static class UnsafeWindowMvRegistration
         where TProjector : class, IUnsafeWindowMvProjector<TRow>
         where TRow : class, new()
     {
-        if (WindowServices<TProjector, TRow>.AlreadyRegistered(services, SchemaResolverKey<TProjector>())) return services;
+        if (WindowRegistrationMarker.AlreadyRegistered(services, SchemaResolverKey<TProjector>())) return services;
         if (string.IsNullOrWhiteSpace(connectionStringName))
         {
             throw new ArgumentException("Connection string name must be non-empty.", nameof(connectionStringName));
@@ -53,18 +53,15 @@ public static class UnsafeWindowMvRegistration
             ?? throw new InvalidOperationException(
                 $"Connection string '{connectionStringName}' not found — unsafe window MV requires a Postgres database.");
 
-        return WindowServices<TProjector, TRow>.Add<
-            UnsafeWindowMvSchemaResolver, UnsafeWindowMvInitializer,
-            UnsafeWindowMvCatchUpWorker<TRow>, UnsafeWindowMvPromoter<TRow>, UnsafeWindowMvHostedService<TRow>>(
+        return WindowServices<TProjector, TRow, UnsafeWindowMvHostedService<TRow>>.Add(
             services, SchemaResolverKey<TProjector>(), ConnectionStringKey<TProjector>(), connectionString,
             catchUpBatchSize, promotionBatchSize, idleDelay,
-            p => new(p.ViewName, p.ViewVersion, p.Schema),
-            (r, cs, log) => new(r, cs, log),
+            p => new UnsafeWindowMvSchemaResolver(p.ViewName, p.ViewVersion, p.Schema),
+            (r, cs, log) => new UnsafeWindowMvInitializer(r, cs, log),
             (r, p, store, types, cs, log, size, registry) =>
-                new(r, p, store, types, cs, log, size, registry),
+                new UnsafeWindowMvCatchUpWorker<TRow>(r, p, store, types, cs, log, size, registry),
             (r, p, store, types, cs, log, size, registry) =>
-                new(r, p, store, types, cs, log, size, registry),
-            (init, worker, promoter, view, log, delay) =>
-                new(init, worker, promoter, view, log, delay));
+                new UnsafeWindowMvPromoter<TRow>(r, p, store, types, cs, log, size, registry),
+            (init, worker, promoter, view, log, delay) => new(init, worker, promoter, view, log, delay));
     }
 }

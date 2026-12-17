@@ -11,12 +11,7 @@ namespace Sekiban.Dcb.MaterializedView;
 internal sealed class WindowRegistrationMarker
 {
     internal bool Duplicate { get; set; }
-}
 
-internal static class WindowServices<TProjector, TRow>
-    where TProjector : class, IUnsafeWindowMvProjector<TRow>
-    where TRow : class, new()
-{
     internal static bool AlreadyRegistered(IServiceCollection services, string key)
     {
         var descriptor = services.FirstOrDefault(d => d.ServiceType == typeof(WindowRegistrationMarker) && Equals(d.ServiceKey, key));
@@ -24,12 +19,18 @@ internal static class WindowServices<TProjector, TRow>
         marker.Duplicate = true;
         return true;
     }
+}
 
+internal static class WindowServices<TProjector, TRow, THost>
+    where TProjector : class, IUnsafeWindowMvProjector<TRow>
+    where TRow : class, new()
+    where THost : class, IHostedService
+{
     internal delegate TWorker WorkerFactory<in TResolver, out TWorker>(TResolver resolver, TProjector projector,
         IEventStore store, IEventTypes types, string connection, ILogger logger, int batchSize,
         IExternalValueProviderRegistry? registry);
 
-    internal static IServiceCollection Add<TResolver, TInitializer, TCatchUp, TPromoter, THost>(
+    internal static IServiceCollection Add<TResolver, TInitializer, TCatchUp, TPromoter>(
         IServiceCollection services, string key, string connectionKey, string connection,
         int catchUpSize, int promotionSize, TimeSpan? idleDelay,
         Func<TProjector, TResolver> resolve,
@@ -37,7 +38,6 @@ internal static class WindowServices<TProjector, TRow>
         WorkerFactory<TResolver, TCatchUp> catchUp, WorkerFactory<TResolver, TPromoter> promote,
         Func<TInitializer, TCatchUp, TPromoter, string, ILogger<THost>, TimeSpan?, THost> host)
         where TResolver : class where TInitializer : class where TCatchUp : class where TPromoter : class
-        where THost : class, IHostedService
     {
         var marker = new WindowRegistrationMarker();
         services.AddKeyedSingleton(key, marker);
