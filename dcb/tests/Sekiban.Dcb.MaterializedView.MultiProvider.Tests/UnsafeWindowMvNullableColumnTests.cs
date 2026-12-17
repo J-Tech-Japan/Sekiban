@@ -212,14 +212,15 @@ internal sealed class PostgresUnsafeWindowHarness : IWeatherWindowHarness
 
     public PostgresUnsafeWindowHarness(string connectionString, MultiProviderFixtureBase fixture,
         IUnsafeWindowMvProjector<WeatherForecastUnsafeRow>? projector = null, int promotionLimit = 256,
-        Sekiban.Dcb.Storage.IEventStore? store = null)
+        Sekiban.Dcb.Storage.IEventStore? store = null, Sekiban.Dcb.Domains.IEventTypes? types = null,
+        Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry? registry = null)
     {
         _projector = projector ?? new WeatherForecastUnsafeWindowMvV1();
         _connectionString = connectionString;
         _resolver = new PgUwmv.UnsafeWindowMvSchemaResolver(_projector.ViewName, _projector.ViewVersion, _projector.Schema);
         _initializer = new PgUwmv.UnsafeWindowMvInitializer(_resolver, connectionString, NullLogger.Instance);
-        _catchUp = new PgUwmv.UnsafeWindowMvCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
-        _promoter = new PgUwmv.UnsafeWindowMvPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit);
+        _catchUp = new PgUwmv.UnsafeWindowMvCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, 256, registry);
+        _promoter = new PgUwmv.UnsafeWindowMvPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit, registry);
     }
 
     public Task InitializeAsync(CancellationToken ct) => _initializer.InitializeAsync(ct);
