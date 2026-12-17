@@ -1,0 +1,225 @@
+using System.Data;
+using System.Data.Common;
+
+namespace Sekiban.Dcb.MaterializedView;
+
+internal enum WindowDialect { Postgres, MySql, SqlServer, Sqlite }
+internal enum WindowFailure { Fatal, Retry, Busy }
+
+internal sealed record WindowTables(
+    string Safe, string Pending, string Tombstone, string Checkpoint,
+    WindowDialect Dialect, Func<DbException, WindowFailure> Classify)
+{
+    internal bool Server => Dialect == WindowDialect.SqlServer;
+    internal bool MySql => Dialect == WindowDialect.MySql;
+    internal bool Postgres => Dialect == WindowDialect.Postgres;
+    internal string Now => Dialect switch
+    {
+        WindowDialect.Postgres => "clock_timestamp()",
+        WindowDialect.MySql => "CURRENT_TIMESTAMP(6)",
+        WindowDialect.SqlServer => "SYSUTCDATETIME()",
+        _ => "CURRENT_TIMESTAMP"
+    };
+
+    internal string Resume => $"SELECT _last_sortable_unique_id FROM {Checkpoint} WHERE _id = 1";
+    internal string Advance => $"""
+        UPDATE {Checkpoint} SET _last_sortable_unique_id = @pos, _updated_at = {Now}
+        WHERE _id = 1 AND COALESCE(_last_sortable_unique_id, '') < @pos
+        """;
+
+    private string Create(string table, string columns) => Server
+        ? $"IF OBJECT_ID(N'{table}', N'U') IS NULL CREATE TABLE {table} ({columns})"
+        : $"CREATE TABLE IF NOT EXISTS {table} ({columns})";
+
+    internal async Task InitializeAsync(DbConnection connection, IDbTransaction? tx, CancellationToken ct)
+    {
+        var db = new WindowSession(this, connection, tx, ct);
+        var (key, position, time) = Dialect switch
+        {
+            WindowDialect.SqlServer => ("NVARCHAR(450)", "NVARCHAR(64)", "DATETIMEOFFSET"),
+            WindowDialect.MySql => ("VARCHAR(191)", "VARCHAR(64)", "DATETIME(6)"),
+            WindowDialect.Postgres => ("TEXT", "TEXT", "TIMESTAMPTZ"),
+            _ => ("TEXT", "TEXT", "TEXT")
+        };
+        await db.ExecuteAsync(Create(Tombstone, $"""
+            _projection_key {key} NOT NULL PRIMARY KEY,
+            _last_sortable_unique_id {position} NOT NULL,
+            _last_event_version BIGINT NOT NULL, _erased_at {time} NOT NULL
+            """)).ConfigureAwait(false);
+        await db.ExecuteAsync(Create(Checkpoint, $"""
+            _id INTEGER NOT NULL PRIMARY KEY, _last_sortable_unique_id {position},
+            _updated_at {time} NOT NULL
+            """)).ConfigureAwait(false);
+
+        // Resolve all required columns even on empty tables before starting workers.
+        await db.ExecuteAsync($"SELECT _projection_key, _last_sortable_unique_id, _last_event_version, _erased_at FROM {Tombstone} WHERE 1=0").ConfigureAwait(false);
+        await db.ExecuteAsync($"SELECT _id, _last_sortable_unique_id, _updated_at FROM {Checkpoint} WHERE 1=0").ConfigureAwait(false);
+        if (await db.ScalarAsync(Resume).ConfigureAwait(false) != null) return;
+
+        var hint = Server ? " WITH (UPDLOCK, HOLDLOCK)" : "";
+        var conflict = Server ? "" : MySql ? "ON DUPLICATE KEY UPDATE _id = 1" : "ON CONFLICT (_id) DO NOTHING";
+        await db.ExecuteAsync($"""
+            INSERT INTO {Checkpoint} (_id, _last_sortable_unique_id, _updated_at)
+            SELECT 1, COALESCE((SELECT MAX(p) FROM (
+                SELECT _last_sortable_unique_id AS p FROM {Safe}
+                UNION ALL SELECT _last_sortable_unique_id FROM {Pending}
+            ) positions), ''), {Now}
+            {(MySql ? "FROM DUAL" : "")}
+            WHERE NOT EXISTS (SELECT 1 FROM {Checkpoint}{hint} WHERE _id = 1)
+            {conflict}
+            """).ConfigureAwait(false);
+    }
+
+    // Candidate reads are hints only. Even uncommitted SQL Server results must
+    // pass the locked due and position checks before any replay or mutation.
+    internal string Candidates(int limit)
+    {
+        var hint = Server ? " WITH (READUNCOMMITTED)" : "";
+        return $"""
+            SELECT {(Server ? $"TOP ({limit})" : "")} _projection_key FROM {Pending}{hint}
+            WHERE _safe_due_at <= {Now} AND _last_sortable_unique_id <=
+                (SELECT _last_sortable_unique_id FROM {Checkpoint}{hint} WHERE _id = 1)
+            ORDER BY _safe_due_at {(Server ? "" : $"LIMIT {limit}")}
+            """;
+    }
+
+    internal string Locked(string table, bool tryLock = false, bool due = false)
+    {
+        var hint = Server ? " WITH (UPDLOCK, HOLDLOCK, ROWLOCK)" : "";
+        var suffix = Postgres || MySql ? " FOR UPDATE" : "";
+        if (MySql && tryLock) suffix += " NOWAIT";
+        return $"SELECT * FROM {table}{hint} WHERE _projection_key = @k" +
+            (due ? $" AND _safe_due_at <= {Now}" : "") + suffix;
+    }
+
+    // The caller holds the key lock and has already checked the boundary.
+    // MySQL evaluates assignments left to right, so update the position last.
+    internal string EraseSql
+    {
+        get
+        {
+            var insert = $"""
+                INSERT INTO {Tombstone} (_projection_key, _last_sortable_unique_id, _last_event_version, _erased_at)
+                VALUES (@k, @pos, @version, {Now})
+                """;
+            var update = $"_last_event_version = @version, _erased_at = {Now}, _last_sortable_unique_id = @pos";
+            if (Server) return $"""
+                IF EXISTS (SELECT 1 FROM {Tombstone} WHERE _projection_key = @k)
+                    UPDATE {Tombstone} SET {update} WHERE _projection_key = @k AND _last_sortable_unique_id < @pos
+                ELSE {insert}
+                """;
+            if (MySql) return $"""
+                {insert} ON DUPLICATE KEY UPDATE
+                _last_event_version = IF(_last_sortable_unique_id < @pos, @version, _last_event_version),
+                _erased_at = IF(_last_sortable_unique_id < @pos, {Now}, _erased_at),
+                _last_sortable_unique_id = GREATEST(_last_sortable_unique_id, @pos)
+                """;
+            return $"""
+                {insert} ON CONFLICT (_projection_key) DO UPDATE SET {update}
+                WHERE {Tombstone}._last_sortable_unique_id < @pos
+                """;
+        }
+    }
+}
+
+internal sealed class WindowSession(WindowTables tables, DbConnection connection, IDbTransaction? tx, CancellationToken ct)
+{
+    private DbCommand Command(string sql, string? key, string? position = null, long? version = null)
+    {
+        var cmd = connection.CreateCommand();
+        cmd.Transaction = (DbTransaction?)tx;
+        cmd.CommandText = sql;
+        void Add(string name, object? value)
+        {
+            if (value is null) return;
+            var parameter = cmd.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value;
+            cmd.Parameters.Add(parameter);
+        }
+        Add("@k", key);
+        Add("@pos", position);
+        Add("@version", version);
+        return cmd;
+    }
+
+    internal async Task ExecuteAsync(string sql, string? key = null, string? position = null, long? version = null)
+    {
+        using var cmd = Command(sql, key, position, version);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    internal async Task<object?> ScalarAsync(string sql, string? key = null)
+    {
+        using var cmd = Command(sql, key);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+    }
+
+    internal async Task<List<string>> CandidatesAsync(int limit)
+    {
+        using var cmd = Command(tables.Candidates(limit), null);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var keys = new List<string>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false)) keys.Add(reader.GetString(0));
+        return keys;
+    }
+
+    private async Task<Dictionary<string, object>?> ReadAsync(string table, string key, bool tryLock = false, bool due = false)
+    {
+        using var cmd = Command(tables.Locked(table, tryLock, due), key);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return null;
+        var row = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < reader.FieldCount; i++) row.Add(reader.GetName(i), reader.IsDBNull(i) ? null! : reader.GetValue(i));
+        return row;
+    }
+
+    internal sealed record State(Dictionary<string, object>? Pending, Dictionary<string, object>? Safe,
+        Dictionary<string, object>? Tombstone);
+
+    internal async Task<State?> LockAsync(string key, bool promote)
+    {
+        Dictionary<string, object>? tombstone = null;
+        if (tables.Postgres)
+        {
+            // Two-int namespace "UWMV", disjoint from bigint initialization locks.
+            var function = promote ? "pg_try_advisory_xact_lock" : "pg_advisory_xact_lock";
+            if (await ScalarAsync($"SELECT {function}(1431784790, hashtext(@k))", key).ConfigureAwait(false) is false)
+                return null;
+        }
+        else
+        {
+            int? timeout = null;
+            try
+            {
+                if (promote && tables.Server)
+                {
+                    timeout = Convert.ToInt32(await ScalarAsync("SELECT @@LOCK_TIMEOUT").ConfigureAwait(false));
+                    await ExecuteAsync("SET LOCK_TIMEOUT 0").ConfigureAwait(false);
+                }
+                tombstone = await ReadAsync(tables.Tombstone, key, promote).ConfigureAwait(false);
+            }
+            catch (DbException ex) when (promote && tables.Classify(ex) == WindowFailure.Busy)
+            {
+                return null;
+            }
+            finally
+            {
+                if (timeout.HasValue)
+                {
+                    using var restore = Command($"SET LOCK_TIMEOUT {timeout.Value}", null);
+                    await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+        }
+
+        var pending = await ReadAsync(tables.Pending, key, due: promote).ConfigureAwait(false);
+        if (promote && pending is null) return null;
+        var safe = promote || pending is null ? await ReadAsync(tables.Safe, key).ConfigureAwait(false) : null;
+        if (tables.Postgres) tombstone = await ReadAsync(tables.Tombstone, key).ConfigureAwait(false);
+        return new State(pending, safe, tombstone);
+    }
+
+    internal Task DeleteAsync(string table, string key) =>
+        ExecuteAsync($"DELETE FROM {table} WHERE _projection_key = @k", key);
+}
