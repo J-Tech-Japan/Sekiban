@@ -201,22 +201,25 @@ internal static class UnsafeWindowNullableColumnAssertions
     };
 }
 
-internal sealed class PostgresUnsafeWindowHarness : IUnsafeWindowTestHarness
+internal sealed class PostgresUnsafeWindowHarness : IWeatherWindowHarness
 {
-    private readonly WeatherForecastUnsafeWindowMvV1 _projector = new();
+    private readonly IUnsafeWindowMvProjector<WeatherForecastUnsafeRow> _projector;
     private readonly string _connectionString;
     private readonly PgUwmv.UnsafeWindowMvSchemaResolver _resolver;
     private readonly PgUwmv.UnsafeWindowMvInitializer _initializer;
     private readonly PgUwmv.UnsafeWindowMvCatchUpWorker<WeatherForecastUnsafeRow> _catchUp;
     private readonly PgUwmv.UnsafeWindowMvPromoter<WeatherForecastUnsafeRow> _promoter;
 
-    public PostgresUnsafeWindowHarness(string connectionString, MultiProviderFixtureBase fixture)
+    public PostgresUnsafeWindowHarness(string connectionString, MultiProviderFixtureBase fixture,
+        IUnsafeWindowMvProjector<WeatherForecastUnsafeRow>? projector = null, int promotionLimit = 256,
+        Sekiban.Dcb.Storage.IEventStore? store = null)
     {
+        _projector = projector ?? new WeatherForecastUnsafeWindowMvV1();
         _connectionString = connectionString;
         _resolver = new PgUwmv.UnsafeWindowMvSchemaResolver(_projector.ViewName, _projector.ViewVersion, _projector.Schema);
         _initializer = new PgUwmv.UnsafeWindowMvInitializer(_resolver, connectionString, NullLogger.Instance);
-        _catchUp = new PgUwmv.UnsafeWindowMvCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
-        _promoter = new PgUwmv.UnsafeWindowMvPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
+        _catchUp = new PgUwmv.UnsafeWindowMvCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
+        _promoter = new PgUwmv.UnsafeWindowMvPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit);
     }
 
     public Task InitializeAsync(CancellationToken ct) => _initializer.InitializeAsync(ct);
@@ -241,6 +244,8 @@ internal sealed class PostgresUnsafeWindowHarness : IUnsafeWindowTestHarness
             DROP VIEW IF EXISTS {_resolver.CurrentView};
             DROP TABLE IF EXISTS {_resolver.UnsafeTable};
             DROP TABLE IF EXISTS {_resolver.SafeTable};
+            DROP TABLE IF EXISTS {SafeTable[..^5]}_checkpoint;
+            DROP TABLE IF EXISTS {SafeTable[..^5]}_tombstone;
             """);
         await _initializer.InitializeAsync(CancellationToken.None);
     }
@@ -250,10 +255,13 @@ internal sealed class PostgresUnsafeWindowHarness : IUnsafeWindowTestHarness
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        await new PgUwmv.UnsafeWindowMvStreamApplier<WeatherForecastUnsafeRow>(_resolver, _projector)
-            .ApplyEventAsync(connection, transaction, ev, ct);
+        await ApplyInTransactionAsync(connection, transaction, ev, ct);
         await transaction.CommitAsync(ct);
     }
+
+    public Task ApplyInTransactionAsync(DbConnection connection, DbTransaction transaction, Event ev, CancellationToken ct) =>
+        new PgUwmv.UnsafeWindowMvStreamApplier<WeatherForecastUnsafeRow>(_resolver, _projector)
+            .ApplyEventAsync((NpgsqlConnection)connection, transaction, ev, ct);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
