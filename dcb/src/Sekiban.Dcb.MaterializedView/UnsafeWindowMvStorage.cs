@@ -214,7 +214,7 @@ internal sealed class WindowSession(WindowTables tables, DbConnection connection
         return keys;
     }
 
-    private async Task<Dictionary<string, object>?> ReadAsync(string table, string key, bool tryLock = false, bool due = false)
+    internal async Task<Dictionary<string, object>?> ReadAsync(string table, string key, bool tryLock = false, bool due = false)
     {
         using var cmd = Command(tables.Locked(table, tryLock, due), key);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);

@@ -55,6 +55,20 @@ internal sealed class WindowProcessor<TRow, TConnection>(
         var position = ev.SortableUniqueIdValue;
         if (WindowOrder.Ignore(position, Position(state.Tombstone))) return;
 
+        // A legacy writer may have recreated rows behind the erase boundary.
+        if (Position(state.Tombstone) is { } boundary)
+        {
+            if (state.Pending is not null && string.CompareOrdinal(Position(state.Pending), boundary) <= 0)
+            {
+                await db.DeleteAsync(tables.Pending, key).ConfigureAwait(false);
+                state = state with { Pending = null, Safe = await db.ReadAsync(tables.Safe, key).ConfigureAwait(false) };
+            }
+            if (state.Safe is not null && string.CompareOrdinal(Position(state.Safe), boundary) <= 0)
+            {
+                await db.DeleteAsync(tables.Safe, key).ConfigureAwait(false);
+                state = state with { Safe = null };
+            }
+        }
         var row = state.Pending ?? state.Safe;
         if (string.CompareOrdinal(position, Position(row)) <= 0)
         {

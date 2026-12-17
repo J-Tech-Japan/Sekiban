@@ -128,6 +128,26 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
     private Task<int> Count(string table) => _db.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<long> Version(string table) => _db.QuerySingleAsync<long>($"SELECT _last_event_version FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<bool> Rebuild() => _db.QuerySingleAsync<bool>($"SELECT _needs_rebuild FROM {Pending} WHERE _projection_key=@k", new { k = _a.ToString() });
+
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LegacyRowAtEraseBoundaryCannotSeedRecreation(bool promoteFirst)
+    {
+        var stale = Fact(_a, "old");
+        await Append(stale);
+        await CatchUp();
+        if (promoteFirst) await Promote();
+        await _db.ExecuteAsync($"""
+            INSERT INTO {Tomb} (_projection_key, _last_sortable_unique_id, _last_event_version, _erased_at)
+            VALUES (@key, @position, 1, CURRENT_TIMESTAMP)
+            """, new { key = _a.ToString(), position = stale.SortableUniqueIdValue });
+        await Append(Fact(_a, "fresh"));
+        Assert.Equal(1, await CatchUp());
+        Assert.Equal(1, await Version(Pending));
+        Assert.Equal(1, await Promote());
+        Assert.Equal(1, await Version(Safe));
+    }
     [SkippableTheory]
     [InlineData("erase", "new")]
     [InlineData("erase", "delete")]
