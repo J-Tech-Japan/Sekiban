@@ -27,7 +27,7 @@ public class DynamoDbEventStoreOptions
 
     /// <summary>
     ///     Service URL for DynamoDB (for LocalStack or DynamoDB Local).
-    ///     Leave null to use AWS default endpoint.
+    ///     When set, requests use the configured AWS:Region for signing. Leave null to use AWS default endpoint.
     /// </summary>
     public Uri? ServiceUrl { get; set; }
 

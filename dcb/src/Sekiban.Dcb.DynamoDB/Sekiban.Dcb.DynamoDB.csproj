@@ -59,4 +59,7 @@
         <ProjectReference Include="..\Sekiban.Dcb.Core\Sekiban.Dcb.Core.csproj"/>
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="Sekiban.Dcb.WithResult.Tests" />
+    </ItemGroup>
 </Project>
