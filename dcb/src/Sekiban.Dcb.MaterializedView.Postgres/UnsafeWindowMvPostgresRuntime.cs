@@ -1,4 +1,3 @@
-using Sekiban.Dcb.ExternalValues;
 using System.Data;
 using Dapper;
 using Microsoft.Extensions.Hosting;
@@ -6,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.Storage;
 
@@ -368,15 +368,15 @@ public sealed class UnsafeWindowMvStreamApplier<TRow> where TRow : class, new()
         IDbTransaction transaction,
         Event ev,
         CancellationToken ct) =>
-        ApplyEventAsync(connection, transaction, ev, null, ct);
+        ApplyEventAsync(new(_resolver.Tables, _projector), connection, transaction, ev, null, ct);
 
     internal Task ApplyEventAsync(
+        WindowProcessor<TRow, NpgsqlConnection> processor,
         NpgsqlConnection connection,
         IDbTransaction transaction,
         Event ev, IExternalValueAccessor? values,
         CancellationToken ct) =>
-        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
-            .StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+        processor.StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         NpgsqlConnection connection,

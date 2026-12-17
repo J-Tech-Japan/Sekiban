@@ -8,19 +8,19 @@ using Sekiban.Dcb.Storage;
 
 namespace Sekiban.Dcb.MaterializedView;
 
+internal sealed class WindowRegistrationMarker
+{
+    internal bool Duplicate { get; set; }
+}
+
 internal static class WindowServices<TProjector, TRow>
     where TProjector : class, IUnsafeWindowMvProjector<TRow>
     where TRow : class, new()
 {
-    private sealed class Marker
-    {
-        internal bool Duplicate { get; set; }
-    }
-
     internal static bool AlreadyRegistered(IServiceCollection services, string key)
     {
-        var descriptor = services.FirstOrDefault(d => d.ServiceType == typeof(Marker) && Equals(d.ServiceKey, key));
-        if (descriptor?.KeyedImplementationInstance is not Marker marker) return false;
+        var descriptor = services.FirstOrDefault(d => d.ServiceType == typeof(WindowRegistrationMarker) && Equals(d.ServiceKey, key));
+        if (descriptor?.KeyedImplementationInstance is not WindowRegistrationMarker marker) return false;
         marker.Duplicate = true;
         return true;
     }
@@ -39,7 +39,7 @@ internal static class WindowServices<TProjector, TRow>
         where TResolver : class where TInitializer : class where TCatchUp : class where TPromoter : class
         where THost : class, IHostedService
     {
-        var marker = new Marker();
+        var marker = new WindowRegistrationMarker();
         services.AddKeyedSingleton(key, marker);
         services.TryAddSingleton<TProjector>();
         services.AddSingleton<IUnsafeWindowMvProjector<TRow>>(sp => sp.GetRequiredService<TProjector>());

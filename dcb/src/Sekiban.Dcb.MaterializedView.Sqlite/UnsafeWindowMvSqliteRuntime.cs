@@ -1,10 +1,10 @@
-using Sekiban.Dcb.ExternalValues;
 using System.Data;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Storage;
 
 namespace Sekiban.Dcb.MaterializedView.Sqlite;
@@ -356,15 +356,15 @@ public sealed class UnsafeWindowMvSqliteStreamApplier<TRow> where TRow : class, 
         IDbTransaction transaction,
         Event ev,
         CancellationToken ct) =>
-        ApplyEventAsync(connection, transaction, ev, null, ct);
+        ApplyEventAsync(new(_resolver.Tables, _projector), connection, transaction, ev, null, ct);
 
     internal Task ApplyEventAsync(
+        WindowProcessor<TRow, SqliteConnection> processor,
         SqliteConnection connection,
         IDbTransaction transaction,
         Event ev, IExternalValueAccessor? values,
         CancellationToken ct) =>
-        new WindowProcessor<TRow, SqliteConnection>(_resolver.Tables, _projector)
-            .StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+        processor.StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         SqliteConnection connection,

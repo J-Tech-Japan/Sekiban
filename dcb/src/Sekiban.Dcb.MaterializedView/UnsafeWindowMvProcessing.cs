@@ -32,7 +32,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
     private TRow? Hydrate(Dictionary<string, object>? row) =>
         row is null ? null : UnsafeWindowMvRowHydrator<TRow>.Hydrate(projector.Schema, row);
 
-    private UnsafeWindowMvApplyOutcome Apply(string key, TRow? current, Event ev, IExternalValueAccessor values)
+    internal UnsafeWindowMvApplyOutcome Apply(string key, TRow? current, Event ev, IExternalValueAccessor values)
     {
         var outcome = _external is null ? projector.Apply(current, ev) : _external.Apply(current, ev, values);
         if (_external is not null && outcome is UnsafeWindowMvApplyOutcome.Delete)
@@ -151,7 +151,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
 
     internal async Task<int> CatchUpAsync(Func<TConnection> open, IEventStore store, IEventTypes types,
         int limit, ILogger logger, CancellationToken ct,
-        Func<TConnection, IDbTransaction, Event, IExternalValueAccessor, CancellationToken, Task> apply)
+        Func<WindowProcessor<TRow, TConnection>, TConnection, IDbTransaction, Event, IExternalValueAccessor, CancellationToken, Task> apply)
     {
         // Read the store outside the writer transaction. A retry must re-run
         // every guard and deserialize fresh payloads even for the same batch.
@@ -173,7 +173,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
             {
                 ct.ThrowIfCancellationRequested();
                 var values = prepared?.GetValueOrDefault(serialized.SortableUniqueIdValue) ?? MvExternalValues.Empty;
-                await apply(connection, tx, serialized.ToEvent(types), values, ct).ConfigureAwait(false);
+                await apply(this, connection, tx, serialized.ToEvent(types), values, ct).ConfigureAwait(false);
             }
             await db.ExecuteAsync(tables.Advance, position: events[^1].SortableUniqueIdValue).ConfigureAwait(false);
             return events.Count;
