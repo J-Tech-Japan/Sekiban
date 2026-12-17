@@ -1,3 +1,4 @@
+using static Sekiban.Dcb.MaterializedView.MultiProvider.Tests.UnsafeWindowMvEraseTestTables;
 using System.Data;
 using System.Data.Common;
 using Dapper;
@@ -46,7 +47,7 @@ public sealed class SqlServerEraseTests(SqlServerMvFixture fixture) : WindowEras
         DbTransaction? intervening = null;
         // Simulate a connection that remains open but cannot execute the
         // restore command after the original (missing table) error.
-        var tables = new WindowTables("missing_" + Guid.NewGuid().ToString("N"), WindowDialect.SqlServer, _ =>
+        var tables = PrefixTables("missing_" + Guid.NewGuid().ToString("N"), WindowDialect.SqlServer, _ =>
         {
             intervening = connection.BeginTransaction();
             return WindowFailure.Fatal;
@@ -167,7 +168,7 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
 
     protected async Task CheckCollation(bool mysql)
     {
-        var tables = new WindowTables("legacy_" + Guid.NewGuid().ToString("N"),
+        var tables = PrefixTables("legacy_" + Guid.NewGuid().ToString("N"),
             mysql ? WindowDialect.MySql : WindowDialect.SqlServer, _ => WindowFailure.Fatal);
         var original = mysql ? await _db.QuerySingleAsync<string>("SELECT @@collation_database") : null;
         var type = mysql ? "VARCHAR" : "NVARCHAR";
@@ -208,7 +209,7 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         await Append(first);
         await CatchUp();
         await using var tx = await _db.BeginTransactionAsync(IsolationLevel.RepeatableRead);
-        var tables = new WindowTables(Safe[..^5], WindowDialect.MySql, _ => WindowFailure.Fatal);
+        var tables = PrefixTables(Safe[..^5], WindowDialect.MySql, _ => WindowFailure.Fatal);
         var session = new WindowSession(tables, _db, tx, default);
         Assert.Single(await session.CandidatesAsync(1));
         var next = Fact(_a, "new");
@@ -626,4 +627,11 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         await AssertGone(erase, 1);
         Assert.Equal(erase.SortableUniqueIdValue, await Resume());
     }
+}
+
+internal static class UnsafeWindowMvEraseTestTables
+{
+    internal static WindowTables PrefixTables(
+        string prefix, WindowDialect dialect, Func<System.Data.Common.DbException, WindowFailure> classify) =>
+        new(prefix + "_safe", prefix + "_unsafe", prefix + "_tombstone", prefix + "_checkpoint", dialect, classify);
 }
