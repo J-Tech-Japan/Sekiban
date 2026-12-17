@@ -57,6 +57,10 @@ internal static class UnsafeWindowMvColumns
 
 public sealed class UnsafeWindowMvSchemaResolver
 {
+    // PostgreSQL identifier limit minus the "_current_live" suffix (13 chars). Keeping the common
+    // prefix under this budget guarantees that every derived table / view name still fits.
+    private const int MaxSharedPrefixLength = 63 - 13;
+
     public UnsafeWindowMvSchemaResolver(string viewName, int viewVersion, UnsafeWindowMvSchema schema)
     {
         if (string.IsNullOrWhiteSpace(viewName))
@@ -93,7 +97,25 @@ public sealed class UnsafeWindowMvSchemaResolver
             ValidateSqlType(column.Name, column.SqlType);
         }
 
-        Tables = WindowTables.Resolve(viewName, viewVersion, WindowDialect.Postgres, Classify);
+        var sanitized = MvPhysicalName.SanitizeSegment(viewName);
+        var rawPrefix = $"sekiban_uwmv_{sanitized}_v{viewVersion}";
+        var prefix = rawPrefix.Length <= MaxSharedPrefixLength
+            ? rawPrefix
+            : BuildBoundedPrefix(sanitized, viewVersion);
+
+        SafeTable = $"{prefix}_safe";
+        UnsafeTable = $"{prefix}_unsafe";
+        Tables = new WindowTables(SafeTable, UnsafeTable, $"{prefix}_tombstone", $"{prefix}_checkpoint", WindowDialect.Postgres, Classify);
+        CurrentView = $"{prefix}_current";
+        CurrentLiveView = $"{prefix}_current_live";
+
+        // The derived names are all at most "{prefix}_current_live" (13 chars), so bounding the
+        // prefix above keeps every identifier under 63 bytes — re-assert it with the shared helper.
+        foreach (var identifier in new[] { SafeTable, UnsafeTable, CurrentView, CurrentLiveView, Tables.Tombstone, Tables.Checkpoint })
+        {
+            MvPhysicalName.ValidateIdentifier(identifier);
+        }
+
         Schema = schema;
         ViewName = viewName;
         ViewVersion = viewVersion;
@@ -105,16 +127,36 @@ public sealed class UnsafeWindowMvSchemaResolver
 
     private static WindowFailure Classify(System.Data.Common.DbException error) => error switch
     {
-        PostgresException { SqlState: "40P01" or "55P03" } => WindowFailure.Retry,
+        PostgresException { SqlState: "40P01" or "40001" or "55P03" } => WindowFailure.Retry,
         { SqlState: "40001" } => WindowFailure.Retry,
         _ => WindowFailure.Fatal
     };
 
-    public string SafeTable => Tables.Safe;
-    public string UnsafeTable => Tables.Pending;
-    public string CurrentView => Tables.Current;
-    public string CurrentLiveView => Tables.Live;
+    public string SafeTable { get; }
+    public string UnsafeTable { get; }
+    public string CurrentView { get; }
+    public string CurrentLiveView { get; }
     public UnsafeWindowMvSchema Schema { get; }
+
+    private static string BuildBoundedPrefix(string sanitized, int viewVersion)
+    {
+        // Deterministic shortening: truncate the sanitized name and append an 8-char SHA1
+        // hash of the original. Hash stays stable across runs so identifiers remain stable
+        // for the same projector between deploys.
+        var versionSuffix = $"_v{viewVersion}";
+        var hash = Convert.ToHexString(
+                System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(sanitized)))
+            .Substring(0, 8)
+            .ToLowerInvariant();
+
+        var headroom = MaxSharedPrefixLength - ("sekiban_uwmv__".Length + hash.Length + versionSuffix.Length);
+        if (headroom < 1)
+        {
+            headroom = 1;
+        }
+        var head = sanitized.Substring(0, Math.Min(headroom, sanitized.Length));
+        return $"sekiban_uwmv_{head}_{hash}{versionSuffix}";
+    }
 
     private static void ValidateSqlType(string columnName, string sqlType)
     {
