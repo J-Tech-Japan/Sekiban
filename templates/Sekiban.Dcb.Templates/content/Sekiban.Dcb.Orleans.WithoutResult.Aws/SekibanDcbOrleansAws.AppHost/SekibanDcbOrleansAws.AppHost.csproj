@@ -1,4 +1,4 @@
-<Project Sdk="Aspire.AppHost.Sdk/17.0.2">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -11,16 +11,12 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Aspire.Hosting" Version="17.0.2" />
+        <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.2" />
+        <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.Azure.Storage" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.Orleans" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="17.0.2" />
         <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
-    </ItemGroup>
-
-    <ItemGroup>
-        <ProjectReference Include="..\SekibanDcbOrleansAws.ApiService\SekibanDcbOrleansAws.ApiService.csproj" />
-        <ProjectReference Include="..\SekibanDcbOrleansAws.Web\SekibanDcbOrleansAws.Web.csproj" />
     </ItemGroup>
 
 </Project>

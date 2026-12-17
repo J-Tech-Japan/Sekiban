@@ -1,4 +1,3 @@
-using Projects;
 var builder = DistributedApplication.CreateBuilder(args);
 
 // Add Azure Storage emulator for Orleans
@@ -40,7 +39,7 @@ var orleans = builder
 
 // Add the API Service
 var apiService = builder
-    .AddProject<SekibanDcbOrleans_ApiService>("apiservice")
+    .AddDotnetProject("apiservice", "../SekibanDcbOrleans.ApiService/SekibanDcbOrleans.ApiService.csproj")
     .WithReference(postgres)
     .WithReference(materializedViewPostgres)
     .WithReference(orleans)
@@ -50,7 +49,7 @@ var apiService = builder
 
 // Add the Web frontend
 builder
-    .AddProject<SekibanDcbOrleans_Web>("webfrontend")
+    .AddDotnetProject("webfrontend", "../SekibanDcbOrleans.Web/SekibanDcbOrleans.Web.csproj")
     .WithExternalHttpEndpoints()
     .WithReference(apiService)
     .WaitFor(apiService);
