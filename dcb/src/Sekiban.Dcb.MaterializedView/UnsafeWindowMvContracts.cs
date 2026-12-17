@@ -68,9 +68,26 @@ public abstract record UnsafeWindowMvApplyOutcome
     /// <summary>
     ///     Logically delete the row for <paramref name="ProjectionKey" />. The
     ///     row survives in <c>safe</c> as a tombstone (<c>_is_deleted = true</c>)
-    ///     and is hidden from <c>current_live</c>.
+    ///     and is hidden from <c>current_live</c>. Delete retains the last business
+    ///     values and does not satisfy personal-data deletion.
     /// </summary>
     public sealed record Delete(string ProjectionKey) : UnsafeWindowMvApplyOutcome;
+
+    /// <summary>
+    /// Physically removes both live table rows. The tombstone retains only the opaque
+    /// key, position, erasure count and time, with no business columns. Events at or
+    /// before that boundary are ignored permanently. Newer events can recreate the row.
+    /// An out-of-order erasure at or before a live row marks it for rebuild. Removal
+    /// then happens during the next due promotion.
+    /// </summary>
+    /// <remarks>
+    /// MVCC dead tuples, WAL, binlogs and backups can retain copies until cleaned up.
+    /// Keep personal data out of keys. Original event payloads remain in the store and
+    /// require separate crypto-shredding or external values for deletion.
+    /// Upgrade every host running this view before using Erase. Rolling back afterwards
+    /// is unsupported because older runners ignore tombstones.
+    /// </remarks>
+    public sealed record Erase(string ProjectionKey) : UnsafeWindowMvApplyOutcome;
 }
 
 /// <summary>
@@ -83,6 +100,17 @@ public abstract record UnsafeWindowMvApplyOutcome
 ///     and (e) the tags needed to replay events for a projection key during
 ///     safe promotion.
 /// </summary>
+/// <remarks>
+/// Return canonical keys. Database-equivalent keys must be ordinally identical.
+/// The runtime filters shared-tag replay and validates outcomes ordinally without normalization.
+/// Initialization seeds the stream checkpoint from the legacy maximum row position.
+/// It cannot recover previously skipped events. Only stream batches advance it, including
+/// irrelevant events. Promotion and erasure cannot cause skips or move it backwards.
+/// The store offers no committed prefix. Late commits below the checkpoint may be missed.
+/// Commits beyond the safe window require a rebuild. Bump the view version to start from scratch.
+/// SQL Server promotion requires XACT_ABORT OFF (the SqlClient default) so a busy key
+/// can be skipped without aborting the transaction.
+/// </remarks>
 /// <typeparam name="TRow">
 ///     The POCO type the projector uses to represent one logical row. It must
 ///     expose a parameterless constructor and public settable properties that

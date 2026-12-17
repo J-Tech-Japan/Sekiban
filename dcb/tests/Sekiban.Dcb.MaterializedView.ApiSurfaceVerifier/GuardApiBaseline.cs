@@ -8,6 +8,13 @@ internal static class GuardApiBaseline
     public static void Verify(Assembly candidate)
     {
         const string ns = "Sekiban.Dcb.MaterializedView.";
+        var apply = candidate.GetType(ns + "UnsafeWindowMvApplyOutcome", true)!;
+        var erase = apply.GetNestedType("Erase");
+        if (erase is not { IsSealed: true } || erase.BaseType != apply ||
+            erase.GetProperty("ProjectionKey")?.PropertyType.FullName != "System.String" ||
+            !erase.GetConstructors().Any(c => c.GetParameters() is [{ ParameterType.FullName: "System.String" }]))
+            throw new InvalidOperationException("The additive Erase(string ProjectionKey) case is missing.");
+
         var outcome = candidate.GetType(ns + "MvCatchUpOutcome", throwOnError: true)!;
         if (!Equals(outcome.GetField("Superseded")?.GetRawConstantValue(), 7))
         {
