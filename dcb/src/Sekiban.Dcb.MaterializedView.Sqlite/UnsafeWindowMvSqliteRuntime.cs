@@ -397,8 +397,7 @@ public sealed class UnsafeWindowMvSqliteStreamApplier<TRow> where TRow : class, 
                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId} = excluded.{UnsafeWindowMvReservedColumns.LastSortableUniqueId},
                 {UnsafeWindowMvReservedColumns.LastEventVersion} = excluded.{UnsafeWindowMvReservedColumns.LastEventVersion},
                 {UnsafeWindowMvReservedColumns.LastAppliedAt} = CURRENT_TIMESTAMP,
-                {UnsafeWindowMvReservedColumns.SafeDueAt} = excluded.{UnsafeWindowMvReservedColumns.SafeDueAt},
-                {UnsafeWindowMvReservedColumns.NeedsRebuild} = 0;
+                {UnsafeWindowMvReservedColumns.SafeDueAt} = excluded.{UnsafeWindowMvReservedColumns.SafeDueAt};
             """;
 
         var parameters = new DynamicParameters();
@@ -455,8 +454,7 @@ public sealed class UnsafeWindowMvSqliteStreamApplier<TRow> where TRow : class, 
                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId} = excluded.{UnsafeWindowMvReservedColumns.LastSortableUniqueId},
                 {UnsafeWindowMvReservedColumns.LastEventVersion} = excluded.{UnsafeWindowMvReservedColumns.LastEventVersion},
                 {UnsafeWindowMvReservedColumns.LastAppliedAt} = CURRENT_TIMESTAMP,
-                {UnsafeWindowMvReservedColumns.SafeDueAt} = excluded.{UnsafeWindowMvReservedColumns.SafeDueAt},
-                {UnsafeWindowMvReservedColumns.NeedsRebuild} = 0;
+                {UnsafeWindowMvReservedColumns.SafeDueAt} = excluded.{UnsafeWindowMvReservedColumns.SafeDueAt};
             """;
 
         var parameters = new DynamicParameters();

@@ -128,6 +128,33 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
     private Task<int> Count(string table) => _db.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<long> Version(string table) => _db.QuerySingleAsync<long>($"SELECT _last_event_version FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<bool> Rebuild() => _db.QuerySingleAsync<bool>($"SELECT _needs_rebuild FROM {Pending} WHERE _projection_key=@k", new { k = _a.ToString() });
+    [SkippableTheory]
+    [InlineData("erase", "new")]
+    [InlineData("erase", "delete")]
+    [InlineData("delete", "new")]
+    [InlineData("late", "delete")]
+    public async Task NewerWritesPreserveOutstandingRebuild(string operation, string tail)
+    {
+        var first = Fact(_a, "first");
+        var late = Fact(_a, operation);
+        var safe = Fact(_a, "safe");
+        var newer = Fact(_a, tail);
+        await Append(first, safe);
+        await CatchUp();
+        await Promote();
+        await Append(late, newer);
+        await Inject(late);
+        Assert.True(await Rebuild());
+        Assert.Equal(1, await CatchUp());
+        Assert.True(await Rebuild());
+        Assert.Equal(1, await Promote());
+        Assert.Equal(operation == "erase" ? 2 : 4, await Version(Safe));
+        Assert.Equal(tail == "delete", await _db.QuerySingleAsync<bool>($"SELECT _is_deleted FROM {Safe}"));
+        Assert.Equal(tail == "delete" ? "safe" : tail, await _db.QuerySingleAsync<string>($"SELECT location FROM {Safe}"));
+        if (operation == "erase")
+            Assert.Equal(late.SortableUniqueIdValue, await _db.QuerySingleAsync<string>($"SELECT _last_sortable_unique_id FROM {Tomb}"));
+    }
+
 
     private async Task AssertGone(Event boundary, long version)
     {

@@ -503,8 +503,7 @@ public sealed class UnsafeWindowMvSqlServerStreamApplier<TRow> where TRow : clas
                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId} = @__suid,
                 {UnsafeWindowMvReservedColumns.LastEventVersion} = @__eventVersion,
                 {UnsafeWindowMvReservedColumns.LastAppliedAt} = SYSUTCDATETIME(),
-                {UnsafeWindowMvReservedColumns.SafeDueAt} = @__safeDueAt,
-                {UnsafeWindowMvReservedColumns.NeedsRebuild} = 0
+                {UnsafeWindowMvReservedColumns.SafeDueAt} = @__safeDueAt
             WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @__projectionKey;
 
             IF @@ROWCOUNT = 0
@@ -580,8 +579,7 @@ public sealed class UnsafeWindowMvSqlServerStreamApplier<TRow> where TRow : clas
                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId} = @__suid,
                 {UnsafeWindowMvReservedColumns.LastEventVersion} = @__eventVersion,
                 {UnsafeWindowMvReservedColumns.LastAppliedAt} = SYSUTCDATETIME(),
-                {UnsafeWindowMvReservedColumns.SafeDueAt} = @__safeDueAt,
-                {UnsafeWindowMvReservedColumns.NeedsRebuild} = 0
+                {UnsafeWindowMvReservedColumns.SafeDueAt} = @__safeDueAt
             WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @__projectionKey;
 
             IF @@ROWCOUNT = 0

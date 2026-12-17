@@ -407,8 +407,7 @@ public sealed class UnsafeWindowMvStreamApplier<TRow> where TRow : class, new()
                 {UnsafeWindowMvColumns.LastSortableUniqueId} = EXCLUDED.{UnsafeWindowMvColumns.LastSortableUniqueId},
                 {UnsafeWindowMvColumns.LastEventVersion} = EXCLUDED.{UnsafeWindowMvColumns.LastEventVersion},
                 {UnsafeWindowMvColumns.LastAppliedAt} = NOW(),
-                {UnsafeWindowMvColumns.SafeDueAt} = EXCLUDED.{UnsafeWindowMvColumns.SafeDueAt},
-                {UnsafeWindowMvColumns.NeedsRebuild} = FALSE;
+                {UnsafeWindowMvColumns.SafeDueAt} = EXCLUDED.{UnsafeWindowMvColumns.SafeDueAt};
             """;
 
         var parameters = new DynamicParameters();
@@ -472,8 +471,7 @@ public sealed class UnsafeWindowMvStreamApplier<TRow> where TRow : class, new()
                 {UnsafeWindowMvColumns.LastSortableUniqueId} = EXCLUDED.{UnsafeWindowMvColumns.LastSortableUniqueId},
                 {UnsafeWindowMvColumns.LastEventVersion} = EXCLUDED.{UnsafeWindowMvColumns.LastEventVersion},
                 {UnsafeWindowMvColumns.LastAppliedAt} = NOW(),
-                {UnsafeWindowMvColumns.SafeDueAt} = EXCLUDED.{UnsafeWindowMvColumns.SafeDueAt},
-                {UnsafeWindowMvColumns.NeedsRebuild} = FALSE;
+                {UnsafeWindowMvColumns.SafeDueAt} = EXCLUDED.{UnsafeWindowMvColumns.SafeDueAt};
             """;
 
         var parameters = new DynamicParameters();

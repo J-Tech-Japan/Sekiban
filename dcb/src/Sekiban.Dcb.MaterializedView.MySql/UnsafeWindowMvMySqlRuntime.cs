@@ -386,8 +386,7 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId} = VALUES({UnsafeWindowMvReservedColumns.LastSortableUniqueId}),
                 {UnsafeWindowMvReservedColumns.LastEventVersion} = VALUES({UnsafeWindowMvReservedColumns.LastEventVersion}),
                 {UnsafeWindowMvReservedColumns.LastAppliedAt} = CURRENT_TIMESTAMP(6),
-                {UnsafeWindowMvReservedColumns.SafeDueAt} = VALUES({UnsafeWindowMvReservedColumns.SafeDueAt}),
-                {UnsafeWindowMvReservedColumns.NeedsRebuild} = 0;
+                {UnsafeWindowMvReservedColumns.SafeDueAt} = VALUES({UnsafeWindowMvReservedColumns.SafeDueAt});
             """;
 
         var parameters = new DynamicParameters();
@@ -444,8 +443,7 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId} = VALUES({UnsafeWindowMvReservedColumns.LastSortableUniqueId}),
                 {UnsafeWindowMvReservedColumns.LastEventVersion} = VALUES({UnsafeWindowMvReservedColumns.LastEventVersion}),
                 {UnsafeWindowMvReservedColumns.LastAppliedAt} = CURRENT_TIMESTAMP(6),
-                {UnsafeWindowMvReservedColumns.SafeDueAt} = VALUES({UnsafeWindowMvReservedColumns.SafeDueAt}),
-                {UnsafeWindowMvReservedColumns.NeedsRebuild} = 0;
+                {UnsafeWindowMvReservedColumns.SafeDueAt} = VALUES({UnsafeWindowMvReservedColumns.SafeDueAt});
             """;
 
         var parameters = new DynamicParameters();
