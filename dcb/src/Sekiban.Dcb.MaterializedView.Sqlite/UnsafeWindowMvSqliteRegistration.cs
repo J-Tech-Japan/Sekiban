@@ -1,9 +1,5 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
-using Sekiban.Dcb.Domains;
-using Sekiban.Dcb.Storage;
 
 namespace Sekiban.Dcb.MaterializedView.Sqlite;
 
@@ -25,6 +21,7 @@ public static class UnsafeWindowMvSqliteRegistration
         where TProjector : class, IUnsafeWindowMvProjector<TRow>
         where TRow : class, new()
     {
+        if (WindowServices<TProjector, TRow>.AlreadyRegistered(services, SchemaResolverKey<TProjector>())) return services;
         if (string.IsNullOrWhiteSpace(connectionStringName))
         {
             throw new ArgumentException("Connection string name must be non-empty.", nameof(connectionStringName));
@@ -51,58 +48,24 @@ public static class UnsafeWindowMvSqliteRegistration
         where TProjector : class, IUnsafeWindowMvProjector<TRow>
         where TRow : class, new()
     {
+        if (WindowServices<TProjector, TRow>.AlreadyRegistered(services, SchemaResolverKey<TProjector>())) return services;
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             throw new ArgumentException("Connection string must be non-empty.", nameof(connectionString));
         }
 
-        services.AddSingleton<TProjector>();
-        services.AddSingleton<IUnsafeWindowMvProjector<TRow>>(sp => sp.GetRequiredService<TProjector>());
-
-        services.AddKeyedSingleton(SchemaResolverKey<TProjector>(), (sp, _) =>
-        {
-            var projector = sp.GetRequiredService<TProjector>();
-            return new UnsafeWindowMvSqliteSchemaResolver(projector.ViewName, projector.ViewVersion, projector.Schema);
-        });
-        services.AddKeyedSingleton(ConnectionStringKey<TProjector>(), (_, _) => connectionString);
-
-        services.AddSingleton(sp =>
-        {
-            var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSqliteSchemaResolver>(SchemaResolverKey<TProjector>());
-            var logger = sp.GetRequiredService<ILogger<UnsafeWindowMvSqliteInitializer>>();
-            return new UnsafeWindowMvSqliteInitializer(resolver, connectionString, logger);
-        });
-
-        services.AddSingleton<UnsafeWindowMvSqliteCatchUpWorker<TRow>>(sp =>
-        {
-            var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSqliteSchemaResolver>(SchemaResolverKey<TProjector>());
-            var projector = sp.GetRequiredService<IUnsafeWindowMvProjector<TRow>>();
-            var eventStore = sp.GetRequiredService<IEventStore>();
-            var eventTypes = sp.GetRequiredService<IEventTypes>();
-            var logger = sp.GetRequiredService<ILogger<UnsafeWindowMvSqliteCatchUpWorker<TRow>>>();
-            return new UnsafeWindowMvSqliteCatchUpWorker<TRow>(resolver, projector, eventStore, eventTypes, connectionString, logger, catchUpBatchSize);
-        });
-
-        services.AddSingleton<UnsafeWindowMvSqlitePromoter<TRow>>(sp =>
-        {
-            var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSqliteSchemaResolver>(SchemaResolverKey<TProjector>());
-            var projector = sp.GetRequiredService<IUnsafeWindowMvProjector<TRow>>();
-            var eventStore = sp.GetRequiredService<IEventStore>();
-            var eventTypes = sp.GetRequiredService<IEventTypes>();
-            var logger = sp.GetRequiredService<ILogger<UnsafeWindowMvSqlitePromoter<TRow>>>();
-            return new UnsafeWindowMvSqlitePromoter<TRow>(resolver, projector, eventStore, eventTypes, connectionString, logger, promotionBatchSize);
-        });
-
-        services.AddHostedService(sp =>
-        {
-            var projector = sp.GetRequiredService<IUnsafeWindowMvProjector<TRow>>();
-            var initializer = sp.GetRequiredService<UnsafeWindowMvSqliteInitializer>();
-            var catchUp = sp.GetRequiredService<UnsafeWindowMvSqliteCatchUpWorker<TRow>>();
-            var promoter = sp.GetRequiredService<UnsafeWindowMvSqlitePromoter<TRow>>();
-            var logger = sp.GetRequiredService<ILogger<UnsafeWindowMvHostedService>>();
-            return new UnsafeWindowMvHostedService(initializer, catchUp, promoter, projector.ViewName, logger, idleDelay);
-        });
-
-        return services;
+        return WindowServices<TProjector, TRow>.Add<
+            UnsafeWindowMvSqliteSchemaResolver, UnsafeWindowMvSqliteInitializer,
+            UnsafeWindowMvSqliteCatchUpWorker<TRow>, UnsafeWindowMvSqlitePromoter<TRow>, UnsafeWindowMvHostedService>(
+            services, SchemaResolverKey<TProjector>(), ConnectionStringKey<TProjector>(), connectionString,
+            catchUpBatchSize, promotionBatchSize, idleDelay,
+            p => new(p.ViewName, p.ViewVersion, p.Schema),
+            (r, cs, log) => new(r, cs, log),
+            (r, p, store, types, cs, log, size, registry) =>
+                new(r, p, store, types, cs, log, size, registry),
+            (r, p, store, types, cs, log, size, registry) =>
+                new(r, p, store, types, cs, log, size, registry),
+            (init, worker, promoter, view, log, delay) =>
+                new(init, worker, promoter, view, log, delay));
     }
 }
