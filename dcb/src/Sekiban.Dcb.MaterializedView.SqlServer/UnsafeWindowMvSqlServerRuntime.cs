@@ -4,6 +4,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Storage;
 
 namespace Sekiban.Dcb.MaterializedView.SqlServer;
@@ -452,8 +453,15 @@ public sealed class UnsafeWindowMvSqlServerStreamApplier<TRow> where TRow : clas
         IDbTransaction transaction,
         Event ev,
         CancellationToken ct) =>
-        new WindowProcessor<TRow, SqlConnection>(_resolver.Tables, _projector)
-            .StreamAsync(connection, transaction, ev, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+        ApplyEventAsync(new(_resolver.Tables, _projector), connection, transaction, ev, null, ct);
+
+    internal Task ApplyEventAsync(
+        WindowProcessor<TRow, SqlConnection> processor,
+        SqlConnection connection,
+        IDbTransaction transaction,
+        Event ev, IExternalValueAccessor? values,
+        CancellationToken ct) =>
+        processor.StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         SqlConnection connection,
@@ -652,6 +660,16 @@ public sealed class UnsafeWindowMvSqlServerCatchUpWorker<TRow> : IUnsafeWindowMv
     private readonly ILogger _logger;
     private readonly int _batchSize;
 
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvSqlServerCatchUpWorker(UnsafeWindowMvSqlServerSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
+
     public UnsafeWindowMvSqlServerCatchUpWorker(
         UnsafeWindowMvSqlServerSchemaResolver resolver,
         IUnsafeWindowMvProjector<TRow> projector,
@@ -672,7 +690,7 @@ public sealed class UnsafeWindowMvSqlServerCatchUpWorker<TRow> : IUnsafeWindowMv
     }
 
     public Task<int> CatchUpOnceAsync(CancellationToken cancellationToken) =>
-        new WindowProcessor<TRow, SqlConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, SqlConnection>(_resolver.Tables, _projector, _registry)
             .CatchUpAsync(() => new SqlConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, cancellationToken, _applier.ApplyEventAsync);
 }
@@ -686,6 +704,16 @@ public sealed class UnsafeWindowMvSqlServerPromoter<TRow> : IUnsafeWindowMvPromo
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly int _batchSize;
+
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvSqlServerPromoter(UnsafeWindowMvSqlServerSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
 
     public UnsafeWindowMvSqlServerPromoter(
         UnsafeWindowMvSqlServerSchemaResolver resolver,
@@ -706,7 +734,7 @@ public sealed class UnsafeWindowMvSqlServerPromoter<TRow> : IUnsafeWindowMvPromo
     }
 
     public Task<int> PromoteOnceAsync(CancellationToken cancellationToken) =>
-        new WindowProcessor<TRow, SqlConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, SqlConnection>(_resolver.Tables, _projector, _registry)
             .PromoteAsync(() => new SqlConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, cancellationToken, UpsertSafeAsync);
 

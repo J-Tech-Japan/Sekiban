@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Storage;
 
 namespace Sekiban.Dcb.MaterializedView.Sqlite;
@@ -355,8 +356,15 @@ public sealed class UnsafeWindowMvSqliteStreamApplier<TRow> where TRow : class, 
         IDbTransaction transaction,
         Event ev,
         CancellationToken ct) =>
-        new WindowProcessor<TRow, SqliteConnection>(_resolver.Tables, _projector)
-            .StreamAsync(connection, transaction, ev, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+        ApplyEventAsync(new(_resolver.Tables, _projector), connection, transaction, ev, null, ct);
+
+    internal Task ApplyEventAsync(
+        WindowProcessor<TRow, SqliteConnection> processor,
+        SqliteConnection connection,
+        IDbTransaction transaction,
+        Event ev, IExternalValueAccessor? values,
+        CancellationToken ct) =>
+        processor.StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         SqliteConnection connection,
@@ -532,6 +540,16 @@ public sealed class UnsafeWindowMvSqliteCatchUpWorker<TRow> : IUnsafeWindowMvCat
     private readonly ILogger _logger;
     private readonly int _batchSize;
 
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvSqliteCatchUpWorker(UnsafeWindowMvSqliteSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
+
     public UnsafeWindowMvSqliteCatchUpWorker(
         UnsafeWindowMvSqliteSchemaResolver resolver,
         IUnsafeWindowMvProjector<TRow> projector,
@@ -552,7 +570,7 @@ public sealed class UnsafeWindowMvSqliteCatchUpWorker<TRow> : IUnsafeWindowMvCat
     }
 
     public Task<int> CatchUpOnceAsync(CancellationToken cancellationToken) =>
-        new WindowProcessor<TRow, SqliteConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, SqliteConnection>(_resolver.Tables, _projector, _registry)
             .CatchUpAsync(() => new SqliteConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, cancellationToken, _applier.ApplyEventAsync);
 }
@@ -566,6 +584,16 @@ public sealed class UnsafeWindowMvSqlitePromoter<TRow> : IUnsafeWindowMvPromoter
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly int _batchSize;
+
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvSqlitePromoter(UnsafeWindowMvSqliteSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
 
     public UnsafeWindowMvSqlitePromoter(
         UnsafeWindowMvSqliteSchemaResolver resolver,
@@ -586,7 +614,7 @@ public sealed class UnsafeWindowMvSqlitePromoter<TRow> : IUnsafeWindowMvPromoter
     }
 
     public Task<int> PromoteOnceAsync(CancellationToken cancellationToken) =>
-        new WindowProcessor<TRow, SqliteConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, SqliteConnection>(_resolver.Tables, _projector, _registry)
             .PromoteAsync(() => new SqliteConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, cancellationToken, UpsertSafeAsync);
 

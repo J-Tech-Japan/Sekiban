@@ -212,14 +212,15 @@ internal sealed class SqlServerUnsafeWindowHarness : IWeatherWindowHarness
 
     public SqlServerUnsafeWindowHarness(string connectionString, MultiProviderFixtureBase fixture,
         IUnsafeWindowMvProjector<WeatherForecastUnsafeRow>? projector = null, int promotionLimit = 256,
-        Sekiban.Dcb.Storage.IEventStore? store = null)
+        Sekiban.Dcb.Storage.IEventStore? store = null, Sekiban.Dcb.Domains.IEventTypes? types = null,
+        Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry? registry = null)
     {
         _projector = projector ?? new WeatherForecastUnsafeWindowMvV1();
         _connectionString = connectionString;
         _resolver = new UnsafeWindowMvSqlServerSchemaResolver(_projector.ViewName, _projector.ViewVersion, _projector.Schema);
         _initializer = new UnsafeWindowMvSqlServerInitializer(_resolver, connectionString, NullLogger.Instance);
-        _catchUp = new UnsafeWindowMvSqlServerCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
-        _promoter = new UnsafeWindowMvSqlServerPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit);
+        _catchUp = new UnsafeWindowMvSqlServerCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, 256, registry);
+        _promoter = new UnsafeWindowMvSqlServerPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit, registry);
     }
 
     public Task InitializeAsync(CancellationToken ct) => _initializer.InitializeAsync(ct);
@@ -277,14 +278,15 @@ internal sealed class MySqlUnsafeWindowHarness : IWeatherWindowHarness
 
     public MySqlUnsafeWindowHarness(string connectionString, MultiProviderFixtureBase fixture,
         IUnsafeWindowMvProjector<WeatherForecastUnsafeRow>? projector = null, int promotionLimit = 256,
-        Sekiban.Dcb.Storage.IEventStore? store = null)
+        Sekiban.Dcb.Storage.IEventStore? store = null, Sekiban.Dcb.Domains.IEventTypes? types = null,
+        Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry? registry = null)
     {
         _projector = projector ?? new WeatherForecastUnsafeWindowMvV1();
         _connectionString = connectionString;
         _resolver = new UnsafeWindowMvMySqlSchemaResolver(_projector.ViewName, _projector.ViewVersion, _projector.Schema);
         _initializer = new UnsafeWindowMvMySqlInitializer(_resolver, connectionString, NullLogger.Instance);
-        _catchUp = new UnsafeWindowMvMySqlCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
-        _promoter = new UnsafeWindowMvMySqlPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit);
+        _catchUp = new UnsafeWindowMvMySqlCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, 256, registry);
+        _promoter = new UnsafeWindowMvMySqlPromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit, registry);
     }
 
     public Task InitializeAsync(CancellationToken ct) => _initializer.InitializeAsync(ct);
@@ -342,14 +344,15 @@ internal sealed class SqliteUnsafeWindowHarness : IWeatherWindowHarness
 
     public SqliteUnsafeWindowHarness(string connectionString, MultiProviderFixtureBase fixture,
         IUnsafeWindowMvProjector<WeatherForecastUnsafeRow>? projector = null, int promotionLimit = 256,
-        Sekiban.Dcb.Storage.IEventStore? store = null)
+        Sekiban.Dcb.Storage.IEventStore? store = null, Sekiban.Dcb.Domains.IEventTypes? types = null,
+        Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry? registry = null)
     {
         _projector = projector ?? new WeatherForecastUnsafeWindowMvV1();
         _connectionString = connectionString;
         _resolver = new UnsafeWindowMvSqliteSchemaResolver(_projector.ViewName, _projector.ViewVersion, _projector.Schema);
         _initializer = new UnsafeWindowMvSqliteInitializer(_resolver, connectionString, NullLogger.Instance);
-        _catchUp = new UnsafeWindowMvSqliteCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance);
-        _promoter = new UnsafeWindowMvSqlitePromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit);
+        _catchUp = new UnsafeWindowMvSqliteCatchUpWorker<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, 256, registry);
+        _promoter = new UnsafeWindowMvSqlitePromoter<WeatherForecastUnsafeRow>(_resolver, _projector, store ?? fixture.EventStore, types ?? fixture.DomainTypes.EventTypes, connectionString, NullLogger.Instance, promotionLimit, registry);
     }
 
     public Task InitializeAsync(CancellationToken ct) => _initializer.InitializeAsync(ct);

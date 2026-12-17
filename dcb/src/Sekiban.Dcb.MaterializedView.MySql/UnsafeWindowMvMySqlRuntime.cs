@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using MySqlConnector;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Storage;
 
 namespace Sekiban.Dcb.MaterializedView.MySql;
@@ -348,8 +349,15 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
         IDbTransaction transaction,
         Event ev,
         CancellationToken ct) =>
-        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector)
-            .StreamAsync(connection, transaction, ev, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+        ApplyEventAsync(new(_resolver.Tables, _projector), connection, transaction, ev, null, ct);
+
+    internal Task ApplyEventAsync(
+        WindowProcessor<TRow, MySqlConnection> processor,
+        MySqlConnection connection,
+        IDbTransaction transaction,
+        Event ev, IExternalValueAccessor? values,
+        CancellationToken ct) =>
+        processor.StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         MySqlConnection connection,
@@ -524,6 +532,16 @@ public sealed class UnsafeWindowMvMySqlCatchUpWorker<TRow> : IUnsafeWindowMvCatc
     private readonly ILogger _logger;
     private readonly int _batchSize;
 
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvMySqlCatchUpWorker(UnsafeWindowMvMySqlSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
+
     public UnsafeWindowMvMySqlCatchUpWorker(
         UnsafeWindowMvMySqlSchemaResolver resolver,
         IUnsafeWindowMvProjector<TRow> projector,
@@ -544,7 +562,7 @@ public sealed class UnsafeWindowMvMySqlCatchUpWorker<TRow> : IUnsafeWindowMvCatc
     }
 
     public Task<int> CatchUpOnceAsync(CancellationToken cancellationToken) =>
-        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector, _registry)
             .CatchUpAsync(() => new MySqlConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, cancellationToken, _applier.ApplyEventAsync);
 }
@@ -558,6 +576,16 @@ public sealed class UnsafeWindowMvMySqlPromoter<TRow> : IUnsafeWindowMvPromoter 
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly int _batchSize;
+
+    private readonly IExternalValueProviderRegistry? _registry;
+
+    public UnsafeWindowMvMySqlPromoter(UnsafeWindowMvMySqlSchemaResolver resolver, IUnsafeWindowMvProjector<TRow> projector,
+        IEventStore eventStore, IEventTypes eventTypes, string connectionString, ILogger logger,
+        int batchSize, IExternalValueProviderRegistry? registry)
+        : this(resolver, projector, eventStore, eventTypes, connectionString, logger, batchSize)
+    {
+        _registry = registry;
+    }
 
     public UnsafeWindowMvMySqlPromoter(
         UnsafeWindowMvMySqlSchemaResolver resolver,
@@ -578,7 +606,7 @@ public sealed class UnsafeWindowMvMySqlPromoter<TRow> : IUnsafeWindowMvPromoter 
     }
 
     public Task<int> PromoteOnceAsync(CancellationToken cancellationToken) =>
-        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector)
+        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector, _registry)
             .PromoteAsync(() => new MySqlConnection(_connectionString), _eventStore, _eventTypes,
                 _batchSize, _logger, cancellationToken, UpsertSafeAsync);
 

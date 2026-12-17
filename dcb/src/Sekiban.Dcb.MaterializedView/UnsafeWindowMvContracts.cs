@@ -1,4 +1,5 @@
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.ExternalValues;
 using Sekiban.Dcb.Tags;
 
 namespace Sekiban.Dcb.MaterializedView;
@@ -150,4 +151,33 @@ public interface IUnsafeWindowMvProjector<TRow> where TRow : class, new()
     ///     for each tag and deduplicates by event id before folding.
     /// </summary>
     IReadOnlyList<ITag> TagsForProjectionKey(string projectionKey);
+}
+
+/// <summary>
+/// Folds prefetched external values synchronously, without I/O. Stream batches prefetch before
+/// writing for every non-null projection key, even when a tombstone or ordering guard later
+/// skips the event. A deleted id yields Absent. An unavailable or unregistered provider for
+/// such an event still stalls the batch. An outage delays both catch-up and promotion for this view.
+/// </summary>
+/// <remarks>
+/// Promotion reads values under the key lock inside the round's write transaction (SQLite holds
+/// the database writer lock). A persistent missing id blocks promotion of the view. A full
+/// _needs_rebuild replay reads the most values, from the tombstone onward.
+/// Values can change between stream and replay. After deletion the correct rebuild is the fold
+/// with Absent values, whose meaning the projector defines. Removing a stored value alone does
+/// not change existing rows. Append a deletion event first, then delete the value. The event
+/// itself must cause Erase or a redacted Upsert even while the value is present. Delete is
+/// forbidden because it retains business columns. Use Erase for physical removal.
+/// </remarks>
+public interface IUnsafeWindowMvExternalValueProjector<TRow> : IUnsafeWindowMvProjector<TRow>, IExternalValueProjector
+    where TRow : class, new()
+{
+    /// <summary>Get returns prefetched values and throws InvalidOperationException for undeclared or filtered references.</summary>
+    UnsafeWindowMvApplyOutcome Apply(TRow? current, Event ev, IExternalValueAccessor values);
+
+    /// <summary>Accept only references needed by this view. All are accepted by default.</summary>
+    bool UsesExternalValue(ExternalValueRef reference) => true;
+
+    UnsafeWindowMvApplyOutcome IUnsafeWindowMvProjector<TRow>.Apply(TRow? current, Event ev) =>
+        throw new InvalidOperationException("This projector requires prefetched external values.");
 }

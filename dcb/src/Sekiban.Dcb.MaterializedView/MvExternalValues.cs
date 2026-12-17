@@ -72,16 +72,16 @@ internal sealed class MvExternalValues(Dictionary<ExternalValueRef, ExternalValu
             throw new InvalidOperationException("External value was not declared and accepted for this event.");
 
     public static async Task<Dictionary<string, MvExternalValues>> PrepareAsync(
-        IReadOnlyList<SerializableEvent> events, Func<SerializableEvent, Event> deserialize,
-        IMvExternalValueProjector projector, IExternalValueProviderRegistry? registry, CancellationToken ct)
+        IEnumerable<Event> events, string viewName, Func<ExternalValueRef, bool> uses,
+        IExternalValueProviderRegistry? registry, CancellationToken ct)
     {
         var declarations = new Dictionary<string, ExternalValueRef[]>();
         foreach (var ev in events)
         {
-            if (deserialize(ev).Payload is not IReferencesExternalValues payload) continue;
-            var refs = Guard(new(projector.ViewName, "refs"), ct,
+            if (ev.Payload is not IReferencesExternalValues payload) continue;
+            var refs = Guard(new(viewName, "refs"), ct,
                 () => payload.GetExternalValueRefs().Distinct().ToArray());
-            declarations.Add(ev.SortableUniqueIdValue, refs.Where(projector.UsesExternalValue).ToArray());
+            declarations.Add(ev.SortableUniqueIdValue, refs.Where(uses).ToArray());
         }
 
         // Materialize every resolution before the first provider read.
