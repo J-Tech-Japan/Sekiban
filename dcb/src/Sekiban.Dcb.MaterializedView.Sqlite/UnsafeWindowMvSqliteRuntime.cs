@@ -23,8 +23,6 @@ namespace Sekiban.Dcb.MaterializedView.Sqlite;
 
 public sealed class UnsafeWindowMvSqliteSchemaResolver
 {
-    private const int MaxSharedPrefixLength = 63 - 13;
-
     public UnsafeWindowMvSqliteSchemaResolver(string viewName, int viewVersion, UnsafeWindowMvSchema schema)
     {
         if (string.IsNullOrWhiteSpace(viewName))
@@ -53,23 +51,7 @@ public sealed class UnsafeWindowMvSqliteSchemaResolver
             ValidateSqlType(column.Name, column.SqlType);
         }
 
-        var sanitized = MvPhysicalName.SanitizeSegment(viewName);
-        var rawPrefix = $"sekiban_uwmv_{sanitized}_v{viewVersion}";
-        var prefix = rawPrefix.Length <= MaxSharedPrefixLength
-            ? rawPrefix
-            : BuildBoundedPrefix(sanitized, viewVersion);
-
-        SafeTable = $"{prefix}_safe";
-        UnsafeTable = $"{prefix}_unsafe";
-        Tables = new WindowTables(SafeTable, UnsafeTable, $"{prefix}_tombstone", $"{prefix}_checkpoint", WindowDialect.Sqlite, Classify);
-        CurrentView = $"{prefix}_current";
-        CurrentLiveView = $"{prefix}_current_live";
-
-        foreach (var identifier in new[] { SafeTable, UnsafeTable, CurrentView, CurrentLiveView, Tables.Tombstone, Tables.Checkpoint })
-        {
-            MvPhysicalName.ValidateIdentifier(identifier);
-        }
-
+        Tables = WindowTables.Resolve(viewName, viewVersion, WindowDialect.Sqlite, Classify);
         Schema = schema;
         ViewName = viewName;
         ViewVersion = viewVersion;
@@ -86,28 +68,11 @@ public sealed class UnsafeWindowMvSqliteSchemaResolver
         _ => WindowFailure.Fatal
     };
 
-    public string SafeTable { get; }
-    public string UnsafeTable { get; }
-    public string CurrentView { get; }
-    public string CurrentLiveView { get; }
+    public string SafeTable => Tables.Safe;
+    public string UnsafeTable => Tables.Pending;
+    public string CurrentView => Tables.Current;
+    public string CurrentLiveView => Tables.Live;
     public UnsafeWindowMvSchema Schema { get; }
-
-    private static string BuildBoundedPrefix(string sanitized, int viewVersion)
-    {
-        var versionSuffix = $"_v{viewVersion}";
-        var hash = Convert.ToHexString(
-                System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(sanitized)))
-            .Substring(0, 8)
-            .ToLowerInvariant();
-
-        var headroom = MaxSharedPrefixLength - ("sekiban_uwmv__".Length + hash.Length + versionSuffix.Length);
-        if (headroom < 1)
-        {
-            headroom = 1;
-        }
-        var head = sanitized.Substring(0, Math.Min(headroom, sanitized.Length));
-        return $"sekiban_uwmv_{head}_{hash}{versionSuffix}";
-    }
 
     private static void ValidateSqlType(string columnName, string sqlType)
     {

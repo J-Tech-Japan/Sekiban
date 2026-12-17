@@ -7,9 +7,38 @@ internal enum WindowDialect { Postgres, MySql, SqlServer, Sqlite }
 internal enum WindowFailure { Fatal, Retry, Busy }
 
 internal sealed record WindowTables(
-    string Safe, string Pending, string Tombstone, string Checkpoint,
+    string Prefix,
     WindowDialect Dialect, Func<DbException, WindowFailure> Classify)
 {
+    internal string Safe { get; } = Prefix + "_safe";
+    internal string Pending { get; } = Prefix + "_unsafe";
+    internal string Tombstone { get; } = Prefix + "_tombstone";
+    internal string Checkpoint { get; } = Prefix + "_checkpoint";
+    internal string Current { get; } = Prefix + "_current";
+    internal string Live { get; } = Prefix + "_current_live";
+
+    internal static WindowTables Resolve(string viewName, int version, WindowDialect dialect,
+        Func<DbException, WindowFailure> classify)
+    {
+        // Preserve the legacy physical names, including the eight-digit hash.
+        const int budget = 63 - 13; // longest suffix is _current_live
+        var name = MvPhysicalName.SanitizeSegment(viewName);
+        var suffix = $"_v{version}";
+        var prefix = $"sekiban_uwmv_{name}{suffix}";
+        if (prefix.Length > budget)
+        {
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(
+                System.Text.Encoding.UTF8.GetBytes(name)))[..8].ToLowerInvariant();
+            var length = budget - "sekiban_uwmv__".Length - hash.Length - suffix.Length;
+            prefix = $"sekiban_uwmv_{name[..length]}_{hash}{suffix}";
+        }
+
+        var result = new WindowTables(prefix, dialect, classify);
+        foreach (var identifier in new[] { result.Safe, result.Pending, result.Tombstone, result.Checkpoint, result.Current, result.Live })
+            MvPhysicalName.ValidateIdentifier(identifier);
+        return result;
+    }
+
     internal bool Server => Dialect == WindowDialect.SqlServer;
     internal bool MySql => Dialect == WindowDialect.MySql;
     internal bool Postgres => Dialect == WindowDialect.Postgres;
