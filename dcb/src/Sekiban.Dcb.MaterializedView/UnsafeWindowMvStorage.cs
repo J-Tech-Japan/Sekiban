@@ -248,6 +248,7 @@ internal sealed class WindowSession(WindowTables tables, DbConnection connection
         else
         {
             int? timeout = null;
+            Exception? failure = null;
             try
             {
                 if (promote && tables.Server)
@@ -261,12 +262,24 @@ internal sealed class WindowSession(WindowTables tables, DbConnection connection
             {
                 return null;
             }
+            catch (Exception ex)
+            {
+                failure = ex;
+                throw;
+            }
             finally
             {
-                if (timeout.HasValue)
+                if (timeout.HasValue && connection.State == ConnectionState.Open)
                 {
-                    using var restore = Command($"SET LOCK_TIMEOUT {timeout.Value}", null);
-                    await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        using var restore = Command($"SET LOCK_TIMEOUT {timeout.Value}", null);
+                        await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception restoreError) when (failure is not null)
+                    {
+                        failure.Data["LockTimeoutRestoreError"] = restoreError;
+                    }
                 }
             }
         }
