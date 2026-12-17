@@ -1,17 +1,12 @@
 using System.Data;
-using System.Globalization;
-using System.Reflection;
-using System.Text;
 using Dapper;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.Storage;
-using Sekiban.Dcb.Tags;
 
 namespace Sekiban.Dcb.MaterializedView.Postgres;
 
@@ -110,12 +105,13 @@ public sealed class UnsafeWindowMvSchemaResolver
 
         SafeTable = $"{prefix}_safe";
         UnsafeTable = $"{prefix}_unsafe";
+        Tables = new WindowTables(SafeTable, UnsafeTable, $"{prefix}_tombstone", $"{prefix}_checkpoint", WindowDialect.Postgres, Classify);
         CurrentView = $"{prefix}_current";
         CurrentLiveView = $"{prefix}_current_live";
 
         // The derived names are all at most "{prefix}_current_live" (13 chars), so bounding the
         // prefix above keeps every identifier under 63 bytes — re-assert it with the shared helper.
-        foreach (var identifier in new[] { SafeTable, UnsafeTable, CurrentView, CurrentLiveView })
+        foreach (var identifier in new[] { SafeTable, UnsafeTable, CurrentView, CurrentLiveView, Tables.Tombstone, Tables.Checkpoint })
         {
             MvPhysicalName.ValidateIdentifier(identifier);
         }
@@ -127,6 +123,15 @@ public sealed class UnsafeWindowMvSchemaResolver
 
     public string ViewName { get; }
     public int ViewVersion { get; }
+    internal WindowTables Tables { get; }
+
+    private static WindowFailure Classify(System.Data.Common.DbException error) => error switch
+    {
+        PostgresException { SqlState: "40P01" or "40001" or "55P03" } => WindowFailure.Retry,
+        { SqlState: "40001" } => WindowFailure.Retry,
+        _ => WindowFailure.Fatal
+    };
+
     public string SafeTable { get; }
     public string UnsafeTable { get; }
     public string CurrentView { get; }
@@ -335,6 +340,7 @@ public sealed class UnsafeWindowMvInitializer
                 .ConfigureAwait(false);
         }
 
+        await _resolver.Tables.InitializeAsync(connection, transaction, ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
         await UnsafeWindowMvValidator.ValidateAsync(_resolver, connection, ct).ConfigureAwait(false);
 
@@ -346,82 +352,6 @@ public sealed class UnsafeWindowMvInitializer
             _resolver.UnsafeTable,
             _resolver.CurrentView,
             _resolver.CurrentLiveView);
-    }
-}
-
-internal static class UnsafeWindowMvRowHydrator<TRow> where TRow : class, new()
-{
-    public static TRow Hydrate(UnsafeWindowMvSchema schema, IDictionary<string, object> dbRow)
-    {
-        var ctor = typeof(TRow).GetConstructors().FirstOrDefault(c => c.GetParameters().Length == 0)
-            ?? throw new InvalidOperationException(
-                $"Row type '{typeof(TRow).FullName}' must expose a parameterless constructor so the runtime can rebuild rows read from the unsafe/safe tables.");
-
-        var instance = (TRow)ctor.Invoke(null);
-        foreach (var column in schema.Columns)
-        {
-            if (!dbRow.TryGetValue(column.Name, out var value) || value is null || value is DBNull)
-            {
-                continue;
-            }
-
-            var property = typeof(TRow).GetProperty(PascalCaseFromSnake(column.Name), BindingFlags.Public | BindingFlags.Instance);
-            if (property is null || !property.CanWrite)
-            {
-                continue;
-            }
-
-            property.SetValue(instance, CoerceValue(value, property.PropertyType));
-        }
-
-        return instance;
-    }
-
-    private static object? CoerceValue(object value, Type targetType)
-    {
-        var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
-        if (underlying.IsInstanceOfType(value))
-        {
-            return value;
-        }
-
-        if (underlying == typeof(DateOnly))
-        {
-            return value switch
-            {
-                DateTime dt => DateOnly.FromDateTime(dt),
-                DateTimeOffset dto => DateOnly.FromDateTime(dto.UtcDateTime),
-                _ => value
-            };
-        }
-        if (underlying == typeof(Guid) && value is string str && Guid.TryParse(str, out var g))
-        {
-            return g;
-        }
-
-        try
-        {
-            return Convert.ChangeType(value, underlying, CultureInfo.InvariantCulture);
-        }
-        catch
-        {
-            return value;
-        }
-    }
-
-    private static string PascalCaseFromSnake(string name)
-    {
-        var parts = name.Split('_', StringSplitOptions.RemoveEmptyEntries);
-        var sb = new StringBuilder();
-        foreach (var part in parts)
-        {
-            sb.Append(char.ToUpperInvariant(part[0]));
-            if (part.Length > 1)
-            {
-                sb.Append(part[1..]);
-            }
-        }
-        return sb.ToString();
     }
 }
 
@@ -440,119 +370,19 @@ public sealed class UnsafeWindowMvStreamApplier<TRow> where TRow : class, new()
         _safeWindow = projector.SafeWindow;
     }
 
-    public async Task ApplyEventAsync(
+    public Task ApplyEventAsync(
         NpgsqlConnection connection,
         IDbTransaction transaction,
         Event ev,
-        CancellationToken ct)
-    {
-        // Determine the target projection key from the event payload alone. If
-        // the projector is not interested in this event we stop early and avoid
-        // the SELECT.
-        var projectionKey = _projector.GetProjectionKey(ev);
-        if (projectionKey is null)
-        {
-            return;
-        }
-
-        var existingRow = await connection.QueryFirstOrDefaultAsync(new CommandDefinition(
-            $"SELECT * FROM {_resolver.UnsafeTable} WHERE {UnsafeWindowMvColumns.ProjectionKey} = @Key FOR UPDATE",
-            new { Key = projectionKey },
-            transaction: transaction,
-            cancellationToken: ct)).ConfigureAwait(false);
-
-        if (existingRow is IDictionary<string, object> existingDict)
-        {
-            var existingSuid = (string)existingDict[UnsafeWindowMvColumns.LastSortableUniqueId];
-            if (string.CompareOrdinal(ev.SortableUniqueIdValue, existingSuid) <= 0)
-            {
-                // Repair path: incoming event is not strictly newer. Mark for
-                // rebuild so safe-promotion replay fixes it; do NOT overwrite
-                // the newer row with the older event.
-                await connection.ExecuteAsync(new CommandDefinition(
-                    $"UPDATE {_resolver.UnsafeTable} SET {UnsafeWindowMvColumns.NeedsRebuild} = TRUE WHERE {UnsafeWindowMvColumns.ProjectionKey} = @Key",
-                    new { Key = projectionKey },
-                    transaction: transaction,
-                    cancellationToken: ct)).ConfigureAwait(false);
-                return;
-            }
-        }
-
-        // If the unsafe row is empty, the previous state for this key may
-        // already have been promoted to safe. Load with `FOR UPDATE` so
-        // promotion for the same key cannot race with this fold and publish a
-        // stale unsafe row. Partial events (e.g. a field rename) need the safe
-        // row to fold against; ordering guards still apply to this fallback.
-        TRow? current = null;
-        IDictionary<string, object>? fallbackBusinessValues = null;
-        long existingEventVersion = 0;
-        if (existingRow is IDictionary<string, object> existing)
-        {
-            current = UnsafeWindowMvRowHydrator<TRow>.Hydrate(_projector.Schema, existing);
-            existingEventVersion = Convert.ToInt64(existing[UnsafeWindowMvColumns.LastEventVersion]);
-        }
-        else
-        {
-            var safeRow = await connection.QueryFirstOrDefaultAsync(new CommandDefinition(
-                $"SELECT * FROM {_resolver.SafeTable} WHERE {UnsafeWindowMvColumns.ProjectionKey} = @Key FOR UPDATE",
-                new { Key = projectionKey },
-                transaction: transaction,
-                cancellationToken: ct)).ConfigureAwait(false);
-            if (safeRow is IDictionary<string, object> safeDict)
-            {
-                // Reorder guard against safe: if the incoming event predates the
-                // safe row, we must NOT overwrite the safe-derived state in
-                // unsafe. Mirror safe into unsafe with `_needs_rebuild = true`
-                // so the current / current_live views stay consistent with safe
-                // until the promoter full-replays the key. Without this the
-                // merged view would temporarily roll back to a stale state.
-                var safeSuid = (string)safeDict[UnsafeWindowMvColumns.LastSortableUniqueId];
-                existingEventVersion = Convert.ToInt64(safeDict[UnsafeWindowMvColumns.LastEventVersion]);
-                if (string.CompareOrdinal(ev.SortableUniqueIdValue, safeSuid) <= 0)
-                {
-                    await MirrorSafeIntoUnsafeForRebuildAsync(
-                            connection,
-                            transaction,
-                            projectionKey,
-                            ct)
-                        .ConfigureAwait(false);
-                    return;
-                }
-
-                current = UnsafeWindowMvRowHydrator<TRow>.Hydrate(_projector.Schema, safeDict);
-                fallbackBusinessValues = safeDict;
-            }
-        }
-
-        var outcome = _projector.Apply(current, ev);
-        var newEventVersion = existingEventVersion + 1;
-        switch (outcome)
-        {
-            case UnsafeWindowMvApplyOutcome.NoChange:
-                return;
-            case UnsafeWindowMvApplyOutcome.Upsert up:
-                if (!string.Equals(up.ProjectionKey, projectionKey, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Projector '{_projector.ViewName}' returned a different projection key from Apply ('{up.ProjectionKey}') than GetProjectionKey ('{projectionKey}'). The two must agree; otherwise the runtime would lock one row and write another.");
-                }
-                await UpsertUnsafeAsync(connection, transaction, projectionKey, up.Row, isDeleted: false, ev, newEventVersion, ct).ConfigureAwait(false);
-                break;
-            case UnsafeWindowMvApplyOutcome.Delete del:
-                if (!string.Equals(del.ProjectionKey, projectionKey, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Projector '{_projector.ViewName}' returned a different projection key from Apply ('{del.ProjectionKey}') than GetProjectionKey ('{projectionKey}'). The two must agree; otherwise the runtime would lock one row and write another.");
-                }
-                await UpsertDeletionAsync(connection, transaction, projectionKey, current, fallbackBusinessValues, ev, newEventVersion, ct).ConfigureAwait(false);
-                break;
-        }
-    }
+        CancellationToken ct) =>
+        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
+            .StreamAsync(connection, transaction, ev, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         NpgsqlConnection connection,
         IDbTransaction transaction,
         string projectionKey,
+        IDictionary<string, object> _,
         CancellationToken ct)
     {
         var businessCols = string.Join(", ", _projector.Schema.Columns.Select(c => c.Name));
@@ -753,160 +583,10 @@ public sealed class UnsafeWindowMvPromoter<TRow> where TRow : class, new()
         _batchSize = batchSize;
     }
 
-    public async Task<int> PromoteOnceAsync(CancellationToken ct)
-    {
-        await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
-
-        // Read the needs_rebuild flag alongside the projection key. A key
-        // whose unsafe row has `_needs_rebuild = true` triggers a full replay
-        // (since = null) so late-arriving events that sit before the safe row's
-        // SUID are actually folded in — the default `since = safe.suid` replay
-        // would otherwise miss them and the view would stay incorrect forever.
-        var dueRows = (await connection.QueryAsync<(string key, bool needs_rebuild)>(new CommandDefinition(
-            $"""
-             SELECT {UnsafeWindowMvColumns.ProjectionKey} AS key,
-                    {UnsafeWindowMvColumns.NeedsRebuild} AS needs_rebuild
-             FROM {_resolver.UnsafeTable}
-             WHERE {UnsafeWindowMvColumns.SafeDueAt} <= NOW()
-             ORDER BY {UnsafeWindowMvColumns.SafeDueAt}
-             LIMIT @Limit
-             FOR UPDATE SKIP LOCKED
-             """,
-            new { Limit = _batchSize },
-            transaction: transaction,
-            cancellationToken: ct))).ToList();
-
-        if (dueRows.Count == 0)
-        {
-            await transaction.RollbackAsync(ct).ConfigureAwait(false);
-            return 0;
-        }
-
-        foreach (var (projectionKey, needsRebuild) in dueRows)
-        {
-            await PromoteKeyAsync(connection, transaction, projectionKey, needsRebuild, ct).ConfigureAwait(false);
-        }
-
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
-        _logger.LogDebug("Unsafe window MV '{View}' promoted {Count} key(s).", _projector.ViewName, dueRows.Count);
-        return dueRows.Count;
-    }
-
-    private async Task PromoteKeyAsync(
-        NpgsqlConnection connection,
-        IDbTransaction transaction,
-        string projectionKey,
-        bool needsRebuild,
-        CancellationToken ct)
-    {
-        var safeRow = await connection.QueryFirstOrDefaultAsync(new CommandDefinition(
-            $"SELECT * FROM {_resolver.SafeTable} WHERE {UnsafeWindowMvColumns.ProjectionKey} = @Key",
-            new { Key = projectionKey },
-            transaction: transaction,
-            cancellationToken: ct)).ConfigureAwait(false);
-
-        TRow? current = null;
-        string? startSuid = null;
-        long startVersion = 0;
-        var isDeleted = false;
-
-        // needsRebuild replays every event for the key from scratch. This is
-        // the recovery path for reorder: an older-than-safe event that has
-        // already arrived and marked this key; fold the whole history so the
-        // result reflects all events in SUID order.
-        if (!needsRebuild && safeRow is IDictionary<string, object> safeDict)
-        {
-            current = UnsafeWindowMvRowHydrator<TRow>.Hydrate(_projector.Schema, safeDict);
-            startSuid = (string)safeDict[UnsafeWindowMvColumns.LastSortableUniqueId];
-            startVersion = Convert.ToInt64(safeDict[UnsafeWindowMvColumns.LastEventVersion]);
-            isDeleted = (bool)safeDict[UnsafeWindowMvColumns.IsDeleted];
-        }
-
-        var events = await FetchReplayEventsAsync(projectionKey, startSuid, ct).ConfigureAwait(false);
-
-        var lastSuid = startSuid;
-        var lastEventVersion = startVersion;
-
-        foreach (var ev in events)
-        {
-            var outcome = _projector.Apply(current, ev);
-            switch (outcome)
-            {
-                case UnsafeWindowMvApplyOutcome.NoChange:
-                    break;
-                case UnsafeWindowMvApplyOutcome.Upsert up:
-                    current = (TRow)up.Row;
-                    isDeleted = false;
-                    break;
-                case UnsafeWindowMvApplyOutcome.Delete:
-                    isDeleted = true;
-                    // Keep the last-known column values so safe retains them
-                    // alongside `_is_deleted = true`; matches design §11.
-                    break;
-            }
-
-            lastSuid = ev.SortableUniqueIdValue;
-            lastEventVersion++;
-        }
-
-        if (lastSuid is null)
-        {
-            // No replay events and no previous safe row — the unsafe row must
-            // have been stale. Drop it so promotion stops retrying.
-            await connection.ExecuteAsync(new CommandDefinition(
-                $"DELETE FROM {_resolver.UnsafeTable} WHERE {UnsafeWindowMvColumns.ProjectionKey} = @Key",
-                new { Key = projectionKey },
-                transaction: transaction,
-                cancellationToken: ct)).ConfigureAwait(false);
-            return;
-        }
-
-        await UpsertSafeAsync(connection, transaction, projectionKey, current, isDeleted, lastSuid, lastEventVersion, ct).ConfigureAwait(false);
-
-        await connection.ExecuteAsync(new CommandDefinition(
-            $"DELETE FROM {_resolver.UnsafeTable} WHERE {UnsafeWindowMvColumns.ProjectionKey} = @Key",
-            new { Key = projectionKey },
-            transaction: transaction,
-            cancellationToken: ct)).ConfigureAwait(false);
-    }
-
-    private async Task<IReadOnlyList<Event>> FetchReplayEventsAsync(string projectionKey, string? sinceSuid, CancellationToken ct)
-    {
-        var since = string.IsNullOrEmpty(sinceSuid) ? null : new SortableUniqueId(sinceSuid);
-        var combined = new Dictionary<string, Event>(StringComparer.Ordinal);
-
-        var tags = _projector.TagsForProjectionKey(projectionKey);
-        if (tags.Count == 0)
-        {
-            return [];
-        }
-
-        foreach (var tag in tags)
-        {
-            ct.ThrowIfCancellationRequested();
-            var serializedEvents = await _eventStore.ReadSerializableEventsByTagAsync(tag, since).ConfigureAwait(false);
-            foreach (var serialized in serializedEvents)
-            {
-                var key = serialized.Id.ToString();
-                if (combined.ContainsKey(key))
-                {
-                    continue;
-                }
-
-                var evResult = serialized.ToEvent(_eventTypes);
-                combined[key] = evResult;
-            }
-        }
-
-        // Stable ordering by sortable unique id. Events that pre-date the safe
-        // row's SUID are filtered out — they have already been folded into it.
-        return combined.Values
-            .Where(e => sinceSuid is null || string.CompareOrdinal(e.SortableUniqueIdValue, sinceSuid) > 0)
-            .OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal)
-            .ToArray();
-    }
+    public Task<int> PromoteOnceAsync(CancellationToken ct) =>
+        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
+            .PromoteAsync(() => new NpgsqlConnection(_connectionString), _eventStore, _eventTypes,
+                _batchSize, _logger, ct, UpsertSafeAsync);
 
     private async Task UpsertSafeAsync(
         NpgsqlConnection connection,
@@ -992,45 +672,10 @@ public sealed class UnsafeWindowMvCatchUpWorker<TRow> where TRow : class, new()
         _batchSize = batchSize;
     }
 
-    public async Task<int> CatchUpOnceAsync(CancellationToken ct)
-    {
-        await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-
-        // Pick the greatest SUID across safe AND unsafe — whichever is higher
-        // is where we should resume. Safe rows that were promoted may have
-        // higher SUIDs than any current unsafe row.
-        var lastSuid = await connection.QuerySingleOrDefaultAsync<string?>(new CommandDefinition(
-            $"""
-             SELECT COALESCE(MAX(x.suid), '')
-             FROM (
-                 SELECT {UnsafeWindowMvColumns.LastSortableUniqueId} AS suid FROM {_resolver.SafeTable}
-                 UNION ALL
-                 SELECT {UnsafeWindowMvColumns.LastSortableUniqueId} AS suid FROM {_resolver.UnsafeTable}
-             ) x
-             """,
-            cancellationToken: ct)).ConfigureAwait(false);
-
-        var since = string.IsNullOrEmpty(lastSuid) ? null : new SortableUniqueId(lastSuid);
-        var serializedEvents = await _eventStore.ReadAllSerializableEventsAsync(since).ConfigureAwait(false);
-        var events = serializedEvents.Take(_batchSize).ToList();
-        if (events.Count == 0)
-        {
-            return 0;
-        }
-
-        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
-        foreach (var serialized in events)
-        {
-            ct.ThrowIfCancellationRequested();
-            var evResult = serialized.ToEvent(_eventTypes);
-
-            await _applier.ApplyEventAsync(connection, transaction, evResult, ct).ConfigureAwait(false);
-        }
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
-        _logger.LogDebug("Unsafe window MV '{View}' caught up {Count} event(s).", _projector.ViewName, events.Count);
-        return events.Count;
-    }
+    public Task<int> CatchUpOnceAsync(CancellationToken ct) =>
+        new WindowProcessor<TRow, NpgsqlConnection>(_resolver.Tables, _projector)
+            .CatchUpAsync(() => new NpgsqlConnection(_connectionString), _eventStore, _eventTypes,
+                _batchSize, _logger, ct, _applier.ApplyEventAsync);
 }
 
 /// <summary>
