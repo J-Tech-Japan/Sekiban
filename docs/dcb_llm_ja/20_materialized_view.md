@@ -1,6 +1,6 @@
 # マテリアライズドビュー基礎
 
-> **Navigation**
+> **ナビゲーション**
 > - [コアコンセプト](01_core_concepts.md)
 > - [はじめに](02_getting_started.md)
 > - [コマンド・イベント・タグ・プロジェクター](03_aggregate_command_events.md)
