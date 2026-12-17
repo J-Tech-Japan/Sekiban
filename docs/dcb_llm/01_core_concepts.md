@@ -19,6 +19,7 @@
 > - [Deployment Guide](16_deployment.md)
 > - [Materialized View Basics](20_materialized_view.md)
 > - [Migrating to DCB 11](24_migrating_to_11.md)
+> - [External Values](25_external_values.md)
 
 ## What is DCB?
 
@@ -109,3 +110,4 @@ intermediate queues, and eventual reconciliation. DCB removes that friction:
 - Interface overview: `tasks/dcb.design/interfaces.md`
 - Record shape reference: `tasks/dcb.design/records.md`
 - Public event stream narrative: <https://dcb.events>
+- [External Values](25_external_values.md)
