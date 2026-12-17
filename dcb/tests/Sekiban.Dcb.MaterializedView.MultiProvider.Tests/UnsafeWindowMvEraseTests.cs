@@ -37,6 +37,32 @@ public sealed class SqlServerEraseTests(SqlServerMvFixture fixture) : WindowEras
 {
     [SkippableFact]
     public Task TombstoneInheritsExplicitLiveKeyCollation() => CheckCollation(false);
+
+    [SkippableFact]
+    public async Task FailedTimeoutRestoreKeepsOriginalLockError()
+    {
+        await using var connection = new Microsoft.Data.SqlClient.SqlConnection(fixture.ConnectionStringForTests);
+        await connection.OpenAsync();
+        DbTransaction? intervening = null;
+        // Simulate a connection that remains open but cannot execute the
+        // restore command after the original (missing table) error.
+        var tables = new WindowTables("missing_" + Guid.NewGuid().ToString("N"), WindowDialect.SqlServer, _ =>
+        {
+            intervening = connection.BeginTransaction();
+            return WindowFailure.Fatal;
+        });
+        try
+        {
+            var session = new WindowSession(tables, connection, null, default);
+            var error = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => session.LockAsync("key", true));
+            Assert.Equal(208, error.Number);
+            Assert.IsType<InvalidOperationException>(error.Data["LockTimeoutRestoreError"]);
+        }
+        finally
+        {
+            if (intervening is not null) await intervening.DisposeAsync();
+        }
+    }
 }
 
 [Collection(nameof(SqliteMvCollection))]
