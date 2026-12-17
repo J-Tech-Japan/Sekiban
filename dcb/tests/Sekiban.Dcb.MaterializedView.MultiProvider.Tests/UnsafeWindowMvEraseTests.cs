@@ -23,6 +23,9 @@ public sealed class PostgresEraseTests(PostgresMvFixture fixture) : WindowEraseT
 public sealed class MySqlEraseTests(MySqlMvFixture fixture) : WindowEraseTests(fixture)
 {
     [SkippableFact]
+    public Task TombstoneInheritsKeyAfterDatabaseCollationChange() => CheckCollation(true);
+
+    [SkippableFact]
     public Task CompatibleGapReadersRetryAfterDeadlock() => RaceGapInserts();
 
     [SkippableFact]
@@ -30,7 +33,11 @@ public sealed class MySqlEraseTests(MySqlMvFixture fixture) : WindowEraseTests(f
 }
 
 [Collection(nameof(SqlServerMvCollection))]
-public sealed class SqlServerEraseTests(SqlServerMvFixture fixture) : WindowEraseTests(fixture);
+public sealed class SqlServerEraseTests(SqlServerMvFixture fixture) : WindowEraseTests(fixture)
+{
+    [SkippableFact]
+    public Task TombstoneInheritsExplicitLiveKeyCollation() => CheckCollation(false);
+}
 
 [Collection(nameof(SqliteMvCollection))]
 public sealed class SqliteEraseTests(SqliteMvFixture fixture) : WindowEraseTests(fixture);
@@ -132,6 +139,43 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
     private Task<long> Version(string table) => _db.QuerySingleAsync<long>($"SELECT _last_event_version FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<bool> Rebuild() => _db.QuerySingleAsync<bool>($"SELECT _needs_rebuild FROM {Pending} WHERE _projection_key=@k", new { k = _a.ToString() });
 
+    protected async Task CheckCollation(bool mysql)
+    {
+        var tables = new WindowTables("legacy_" + Guid.NewGuid().ToString("N"),
+            mysql ? WindowDialect.MySql : WindowDialect.SqlServer, _ => WindowFailure.Fatal);
+        var original = mysql ? await _db.QuerySingleAsync<string>("SELECT @@collation_database") : null;
+        var type = mysql ? "VARCHAR" : "NVARCHAR";
+        var collation = mysql ? "" : "COLLATE Latin1_General_100_BIN2";
+        Task<string> KeyCollation(string table) => _db.QuerySingleAsync<string>($"""
+            SELECT COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_NAME = @table AND COLUMN_NAME = '_projection_key'
+            AND TABLE_SCHEMA = {(mysql ? "DATABASE()" : "SCHEMA_NAME()")}
+            """, new { table });
+        try
+        {
+            foreach (var table in new[] { tables.Safe, tables.Pending })
+                await _db.ExecuteAsync($"""
+                    CREATE TABLE {table} (_projection_key {type}(160) {collation} NOT NULL PRIMARY KEY,
+                        _last_sortable_unique_id {type}(64) {collation} NOT NULL)
+                    """);
+            var expected = await KeyCollation(tables.Safe);
+            if (mysql)
+                await _db.ExecuteAsync($"ALTER DATABASE COLLATE {(expected == "utf8mb4_bin" ? "utf8mb4_general_ci" : "utf8mb4_bin")}");
+            await tables.InitializeAsync(_db, [], default);
+            Assert.Equal(expected, await KeyCollation(tables.Tombstone));
+            await _db.ExecuteAsync($"DROP TABLE {tables.Tombstone}");
+            await _db.ExecuteAsync($"CREATE TABLE {tables.Tombstone} (_projection_key {type}(160) NOT NULL PRIMARY KEY)");
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => tables.InitializeAsync(_db, [], default));
+            Assert.Contains("collation", error.Message);
+        }
+        finally
+        {
+            if (mysql) await _db.ExecuteAsync($"ALTER DATABASE COLLATE {original}");
+            foreach (var table in new[] { tables.Tombstone, tables.Checkpoint, tables.Pending, tables.Safe })
+                await _db.ExecuteAsync($"DROP TABLE IF EXISTS {table}");
+        }
+    }
+
     protected async Task CheckCurrentCeiling()
     {
         var first = Fact(_a, "first");
@@ -187,6 +231,7 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         Assert.Equal(1, await Promote());
         Assert.Equal(1, await Version(Safe));
     }
+
     [SkippableTheory]
     [InlineData("erase", "new")]
     [InlineData("erase", "delete")]
@@ -213,7 +258,6 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         if (operation == "erase")
             Assert.Equal(late.SortableUniqueIdValue, await _db.QuerySingleAsync<string>($"SELECT _last_sortable_unique_id FROM {Tomb}"));
     }
-
 
     private async Task AssertGone(Event boundary, long version)
     {

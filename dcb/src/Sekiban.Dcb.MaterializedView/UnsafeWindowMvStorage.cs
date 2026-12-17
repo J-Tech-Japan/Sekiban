@@ -82,6 +82,29 @@ internal sealed record WindowTables(
         if (tx is not null) await tx.CommitAsync(ct).ConfigureAwait(false);
     }
 
+    // Read catalog attributes only for the supported character types. The
+    // character set must be explicit when the MySQL database default changed.
+    private async Task<string> CharacterDefinitionAsync(WindowSession db, string table, string column)
+    {
+        var sql = Server
+            ? $"""
+                SELECT CONCAT(t.name, '(', c.max_length / CASE WHEN t.name = 'nvarchar' THEN 2 ELSE 1 END,
+                              ') COLLATE ', c.collation_name)
+                FROM sys.columns c JOIN sys.types t ON c.user_type_id = t.user_type_id
+                WHERE c.object_id = OBJECT_ID(@k, 'U') AND c.name = '{column}'
+                  AND t.name IN ('nvarchar', 'varchar') AND c.max_length > 0
+                """
+            : $"""
+                SELECT CONCAT(DATA_TYPE, '(', CHARACTER_MAXIMUM_LENGTH, ') CHARACTER SET ',
+                              CHARACTER_SET_NAME, ' COLLATE ', COLLATION_NAME)
+                FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @k AND COLUMN_NAME = '{column}'
+                  AND DATA_TYPE = 'varchar'
+                """;
+        return await db.ScalarAsync(sql, table).ConfigureAwait(false) as string
+            ?? throw new InvalidOperationException($"Missing or unsupported character column {table}.{column}.");
+    }
+
     private async Task InitializeMetadataAsync(WindowSession db)
     {
         var (key, position, time) = Dialect switch
@@ -91,11 +114,26 @@ internal sealed record WindowTables(
             WindowDialect.Postgres => ("TEXT", "TEXT", "TIMESTAMPTZ"),
             _ => ("TEXT", "TEXT", "TEXT")
         };
+        if (Server || MySql)
+        {
+            key = await CharacterDefinitionAsync(db, Safe, "_projection_key").ConfigureAwait(false);
+            position = await CharacterDefinitionAsync(db, Safe, "_last_sortable_unique_id").ConfigureAwait(false);
+        }
         await db.ExecuteAsync(Create(Tombstone, $"""
             _projection_key {key} NOT NULL PRIMARY KEY,
             _last_sortable_unique_id {position} NOT NULL,
             _last_event_version BIGINT NOT NULL, _erased_at {time} NOT NULL
             """)).ConfigureAwait(false);
+        if (Server || MySql)
+        {
+            foreach (var table in new[] { Pending, Tombstone })
+            {
+                var actual = await CharacterDefinitionAsync(db, table, "_projection_key").ConfigureAwait(false);
+                if (actual != key)
+                    throw new InvalidOperationException(
+                        $"{table}._projection_key type or collation ({actual}) differs from {Safe} ({key}).");
+            }
+        }
         await db.ExecuteAsync(Create(Checkpoint, $"""
             _id INTEGER NOT NULL PRIMARY KEY, _last_sortable_unique_id {position},
             _updated_at {time} NOT NULL
