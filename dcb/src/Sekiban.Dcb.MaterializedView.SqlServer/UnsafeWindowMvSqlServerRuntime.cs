@@ -417,13 +417,8 @@ public sealed class UnsafeWindowMvSqlServerInitializer : IUnsafeWindowMvInitiali
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (var statement in UnsafeWindowMvSqlServerDdl.BuildInitializeStatements(_resolver))
-        {
-            await connection.ExecuteAsync(new CommandDefinition(statement, cancellationToken: cancellationToken))
-                .ConfigureAwait(false);
-        }
-
-        await _resolver.Tables.InitializeAsync(connection, null, cancellationToken).ConfigureAwait(false);
+        await _resolver.Tables.InitializeAsync(connection, UnsafeWindowMvSqlServerDdl.BuildInitializeStatements(_resolver), cancellationToken)
+            .ConfigureAwait(false);
         await UnsafeWindowMvSqlServerValidator.ValidateAsync(_resolver, connection, cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(

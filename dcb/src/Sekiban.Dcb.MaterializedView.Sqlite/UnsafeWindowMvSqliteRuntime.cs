@@ -320,13 +320,8 @@ public sealed class UnsafeWindowMvSqliteInitializer : IUnsafeWindowMvInitializer
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
             cancellationToken: cancellationToken)).ConfigureAwait(false);
 
-        foreach (var statement in UnsafeWindowMvSqliteDdl.BuildInitializeStatements(_resolver))
-        {
-            await connection.ExecuteAsync(new CommandDefinition(statement, cancellationToken: cancellationToken))
-                .ConfigureAwait(false);
-        }
-
-        await _resolver.Tables.InitializeAsync(connection, null, cancellationToken).ConfigureAwait(false);
+        await _resolver.Tables.InitializeAsync(connection, UnsafeWindowMvSqliteDdl.BuildInitializeStatements(_resolver), cancellationToken)
+            .ConfigureAwait(false);
         await UnsafeWindowMvSqliteValidator.ValidateAsync(_resolver, connection, cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(

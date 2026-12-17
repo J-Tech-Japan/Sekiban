@@ -332,16 +332,8 @@ public sealed class UnsafeWindowMvInitializer
     {
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(ct).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
-
-        foreach (var statement in UnsafeWindowMvDdl.BuildInitializeStatements(_resolver))
-        {
-            await connection.ExecuteAsync(new CommandDefinition(statement, transaction: transaction, cancellationToken: ct))
-                .ConfigureAwait(false);
-        }
-
-        await _resolver.Tables.InitializeAsync(connection, transaction, ct).ConfigureAwait(false);
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        await _resolver.Tables.InitializeAsync(connection, UnsafeWindowMvDdl.BuildInitializeStatements(_resolver), ct)
+            .ConfigureAwait(false);
         await UnsafeWindowMvValidator.ValidateAsync(_resolver, connection, ct).ConfigureAwait(false);
 
         _logger.LogInformation(

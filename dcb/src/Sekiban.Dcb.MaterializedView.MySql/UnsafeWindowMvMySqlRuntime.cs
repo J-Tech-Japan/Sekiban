@@ -313,13 +313,8 @@ public sealed class UnsafeWindowMvMySqlInitializer : IUnsafeWindowMvInitializer
         await using var connection = new MySqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (var statement in UnsafeWindowMvMySqlDdl.BuildInitializeStatements(_resolver))
-        {
-            await connection.ExecuteAsync(new CommandDefinition(statement, cancellationToken: cancellationToken))
-                .ConfigureAwait(false);
-        }
-
-        await _resolver.Tables.InitializeAsync(connection, null, cancellationToken).ConfigureAwait(false);
+        await _resolver.Tables.InitializeAsync(connection, UnsafeWindowMvMySqlDdl.BuildInitializeStatements(_resolver), cancellationToken)
+            .ConfigureAwait(false);
         await UnsafeWindowMvMySqlValidator.ValidateAsync(_resolver, connection, cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(

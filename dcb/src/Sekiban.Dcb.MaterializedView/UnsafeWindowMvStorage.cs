@@ -31,9 +31,29 @@ internal sealed record WindowTables(
         ? $"IF OBJECT_ID(N'{table}', N'U') IS NULL CREATE TABLE {table} ({columns})"
         : $"CREATE TABLE IF NOT EXISTS {table} ({columns})";
 
-    internal async Task InitializeAsync(DbConnection connection, IDbTransaction? tx, CancellationToken ct)
+    internal async Task InitializeAsync(DbConnection connection, IReadOnlyList<string> statements, CancellationToken ct)
     {
-        var db = new WindowSession(this, connection, tx, ct);
+        // Serialize view replacement as well as the seed. MySQL DDL implicitly
+        // commits and uses CREATE OR REPLACE and an atomic duplicate-key insert.
+        await using var tx = MySql ? null : await connection.BeginTransactionAsync(
+            Postgres ? IsolationLevel.ReadCommitted : IsolationLevel.Unspecified, ct).ConfigureAwait(false);
+        var session = new WindowSession(this, connection, tx, ct);
+        if (Server)
+            await session.ExecuteAsync("""
+                DECLARE @result int;
+                EXEC @result = sys.sp_getapplock @Resource=@k, @LockMode='Exclusive', @LockOwner='Transaction';
+                IF @result < 0 THROW 50001, 'Unsafe window initialization lock failed', 1;
+                """, Checkpoint).ConfigureAwait(false);
+        if (Postgres)
+            await session.ExecuteAsync("SELECT pg_advisory_xact_lock(1431784791, hashtext(@k))", Checkpoint).ConfigureAwait(false);
+        foreach (var statement in statements)
+            await session.ExecuteAsync(statement).ConfigureAwait(false);
+        await InitializeMetadataAsync(session).ConfigureAwait(false);
+        if (tx is not null) await tx.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task InitializeMetadataAsync(WindowSession db)
+    {
         var (key, position, time) = Dialect switch
         {
             WindowDialect.SqlServer => ("NVARCHAR(450)", "NVARCHAR(64)", "DATETIMEOFFSET"),
@@ -56,7 +76,9 @@ internal sealed record WindowTables(
         await db.ExecuteAsync($"SELECT _id, _last_sortable_unique_id, _updated_at FROM {Checkpoint} WHERE 1=0").ConfigureAwait(false);
         if (await db.ScalarAsync(Resume).ConfigureAwait(false) != null) return;
 
-        var hint = Server ? " WITH (UPDLOCK, HOLDLOCK)" : "";
+        var absent = Server
+            ? $"WHERE NOT EXISTS (SELECT 1 FROM {Checkpoint} WITH (UPDLOCK, HOLDLOCK) WHERE _id = 1)"
+            : "";
         var conflict = Server ? "" : MySql ? "ON DUPLICATE KEY UPDATE _id = 1" : "ON CONFLICT (_id) DO NOTHING";
         await db.ExecuteAsync($"""
             INSERT INTO {Checkpoint} (_id, _last_sortable_unique_id, _updated_at)
@@ -64,8 +86,7 @@ internal sealed record WindowTables(
                 SELECT _last_sortable_unique_id AS p FROM {Safe}
                 UNION ALL SELECT _last_sortable_unique_id FROM {Pending}
             ) positions), ''), {Now}
-            {(MySql ? "FROM DUAL" : "")}
-            WHERE NOT EXISTS (SELECT 1 FROM {Checkpoint}{hint} WHERE _id = 1)
+            {absent}
             {conflict}
             """).ConfigureAwait(false);
     }
@@ -213,7 +234,17 @@ internal sealed class WindowSession(WindowTables tables, DbConnection connection
             }
         }
 
-        var pending = await ReadAsync(tables.Pending, key, due: promote).ConfigureAwait(false);
+        // InnoDB gap locks are compatible when the tombstone is absent.
+        // The pending row can therefore be the first conflicting record lock.
+        Dictionary<string, object>? pending;
+        try
+        {
+            pending = await ReadAsync(tables.Pending, key, tryLock: promote, due: promote).ConfigureAwait(false);
+        }
+        catch (DbException ex) when (promote && tables.MySql && tables.Classify(ex) == WindowFailure.Busy)
+        {
+            return null;
+        }
         if (promote && pending is null) return null;
         var safe = promote || pending is null ? await ReadAsync(tables.Safe, key).ConfigureAwait(false) : null;
         if (tables.Postgres) tombstone = await ReadAsync(tables.Tombstone, key).ConfigureAwait(false);
