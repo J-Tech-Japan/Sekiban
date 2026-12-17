@@ -2,11 +2,9 @@ using System.Data;
 using Dapper;
 using Microsoft.Extensions.Logging;
 using MySqlConnector;
-using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Storage;
-using Sekiban.Dcb.Tags;
 
 namespace Sekiban.Dcb.MaterializedView.MySql;
 
@@ -18,7 +16,7 @@ namespace Sekiban.Dcb.MaterializedView.MySql;
 //     767/3072-byte InnoDB key limit regardless of server configuration.
 //   - BOOLEAN (TINYINT(1)) / DATETIME(6) / VARCHAR(64) / JSON-free plain types.
 //   - ON DUPLICATE KEY UPDATE for upserts.
-//   - FOR UPDATE / FOR UPDATE SKIP LOCKED (MySQL 8.0+ is required).
+//   - FOR UPDATE / FOR UPDATE NOWAIT (MySQL 8.0+ is required).
 //   - information_schema.columns with table_schema = DATABASE() for validation.
 // ============================================================================
 
@@ -65,10 +63,11 @@ public sealed class UnsafeWindowMvMySqlSchemaResolver
 
         SafeTable = $"{prefix}_safe";
         UnsafeTable = $"{prefix}_unsafe";
+        Tables = new WindowTables(SafeTable, UnsafeTable, $"{prefix}_tombstone", $"{prefix}_checkpoint", WindowDialect.MySql, Classify);
         CurrentView = $"{prefix}_current";
         CurrentLiveView = $"{prefix}_current_live";
 
-        foreach (var identifier in new[] { SafeTable, UnsafeTable, CurrentView, CurrentLiveView })
+        foreach (var identifier in new[] { SafeTable, UnsafeTable, CurrentView, CurrentLiveView, Tables.Tombstone, Tables.Checkpoint })
         {
             MvPhysicalName.ValidateIdentifier(identifier);
         }
@@ -80,6 +79,16 @@ public sealed class UnsafeWindowMvMySqlSchemaResolver
 
     public string ViewName { get; }
     public int ViewVersion { get; }
+    internal WindowTables Tables { get; }
+
+    private static WindowFailure Classify(System.Data.Common.DbException error) => error switch
+    {
+        MySqlException { Number: 3572 } => WindowFailure.Busy,
+        MySqlException { Number: 1205 or 1213 } => WindowFailure.Retry,
+        { SqlState: "40001" } => WindowFailure.Retry,
+        _ => WindowFailure.Fatal
+    };
+
     public string SafeTable { get; }
     public string UnsafeTable { get; }
     public string CurrentView { get; }
@@ -310,6 +319,7 @@ public sealed class UnsafeWindowMvMySqlInitializer : IUnsafeWindowMvInitializer
                 .ConfigureAwait(false);
         }
 
+        await _resolver.Tables.InitializeAsync(connection, null, cancellationToken).ConfigureAwait(false);
         await UnsafeWindowMvMySqlValidator.ValidateAsync(_resolver, connection, cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
@@ -338,93 +348,13 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
         _safeWindow = projector.SafeWindow;
     }
 
-    public async Task ApplyEventAsync(
+    public Task ApplyEventAsync(
         MySqlConnection connection,
         IDbTransaction transaction,
         Event ev,
-        CancellationToken ct)
-    {
-        var projectionKey = _projector.GetProjectionKey(ev);
-        if (projectionKey is null)
-        {
-            return;
-        }
-
-        var existingRow = await connection.QueryFirstOrDefaultAsync(new CommandDefinition(
-            $"SELECT * FROM {_resolver.UnsafeTable} WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @Key FOR UPDATE",
-            new { Key = projectionKey },
-            transaction: transaction,
-            cancellationToken: ct)).ConfigureAwait(false);
-
-        if (existingRow is IDictionary<string, object> existingDict)
-        {
-            var existingSuid = (string)existingDict[UnsafeWindowMvReservedColumns.LastSortableUniqueId];
-            if (string.CompareOrdinal(ev.SortableUniqueIdValue, existingSuid) <= 0)
-            {
-                await connection.ExecuteAsync(new CommandDefinition(
-                    $"UPDATE {_resolver.UnsafeTable} SET {UnsafeWindowMvReservedColumns.NeedsRebuild} = 1 WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @Key",
-                    new { Key = projectionKey },
-                    transaction: transaction,
-                    cancellationToken: ct)).ConfigureAwait(false);
-                return;
-            }
-        }
-
-        TRow? current = null;
-        IDictionary<string, object>? fallbackBusinessValues = null;
-        long existingEventVersion = 0;
-        if (existingRow is IDictionary<string, object> existing)
-        {
-            current = UnsafeWindowMvRowHydrator<TRow>.Hydrate(_projector.Schema, existing);
-            existingEventVersion = Convert.ToInt64(existing[UnsafeWindowMvReservedColumns.LastEventVersion]);
-        }
-        else
-        {
-            var safeRow = await connection.QueryFirstOrDefaultAsync(new CommandDefinition(
-                $"SELECT * FROM {_resolver.SafeTable} WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @Key FOR UPDATE",
-                new { Key = projectionKey },
-                transaction: transaction,
-                cancellationToken: ct)).ConfigureAwait(false);
-            if (safeRow is IDictionary<string, object> safeDict)
-            {
-                var safeSuid = (string)safeDict[UnsafeWindowMvReservedColumns.LastSortableUniqueId];
-                existingEventVersion = Convert.ToInt64(safeDict[UnsafeWindowMvReservedColumns.LastEventVersion]);
-                if (string.CompareOrdinal(ev.SortableUniqueIdValue, safeSuid) <= 0)
-                {
-                    await MirrorSafeIntoUnsafeForRebuildAsync(connection, transaction, projectionKey, safeDict, ct)
-                        .ConfigureAwait(false);
-                    return;
-                }
-
-                current = UnsafeWindowMvRowHydrator<TRow>.Hydrate(_projector.Schema, safeDict);
-                fallbackBusinessValues = safeDict;
-            }
-        }
-
-        var outcome = _projector.Apply(current, ev);
-        var newEventVersion = existingEventVersion + 1;
-        switch (outcome)
-        {
-            case UnsafeWindowMvApplyOutcome.NoChange:
-                return;
-            case UnsafeWindowMvApplyOutcome.Upsert up:
-                if (!string.Equals(up.ProjectionKey, projectionKey, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Projector '{_projector.ViewName}' returned a different projection key from Apply ('{up.ProjectionKey}') than GetProjectionKey ('{projectionKey}').");
-                }
-                await UpsertUnsafeAsync(connection, transaction, projectionKey, up.Row, isDeleted: false, ev, newEventVersion, ct).ConfigureAwait(false);
-                break;
-            case UnsafeWindowMvApplyOutcome.Delete del:
-                if (!string.Equals(del.ProjectionKey, projectionKey, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Projector '{_projector.ViewName}' returned a different projection key from Apply ('{del.ProjectionKey}') than GetProjectionKey ('{projectionKey}').");
-                }
-                await UpsertDeletionAsync(connection, transaction, projectionKey, current, fallbackBusinessValues, ev, newEventVersion, ct).ConfigureAwait(false);
-                break;
-        }
-    }
+        CancellationToken ct) =>
+        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector)
+            .StreamAsync(connection, transaction, ev, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         MySqlConnection connection,
@@ -620,42 +550,10 @@ public sealed class UnsafeWindowMvMySqlCatchUpWorker<TRow> : IUnsafeWindowMvCatc
         _batchSize = batchSize;
     }
 
-    public async Task<int> CatchUpOnceAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = new MySqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-
-        var lastSuid = await connection.QuerySingleOrDefaultAsync<string?>(new CommandDefinition(
-            $"""
-             SELECT COALESCE(MAX(x.suid), '')
-             FROM (
-                 SELECT {UnsafeWindowMvReservedColumns.LastSortableUniqueId} AS suid FROM {_resolver.SafeTable}
-                 UNION ALL
-                 SELECT {UnsafeWindowMvReservedColumns.LastSortableUniqueId} AS suid FROM {_resolver.UnsafeTable}
-             ) x
-             """,
-            cancellationToken: cancellationToken)).ConfigureAwait(false);
-
-        var since = string.IsNullOrEmpty(lastSuid) ? null : new SortableUniqueId(lastSuid);
-        var serializedEvents = await _eventStore.ReadAllSerializableEventsAsync(since).ConfigureAwait(false);
-        var events = serializedEvents.Take(_batchSize).ToList();
-        if (events.Count == 0)
-        {
-            return 0;
-        }
-
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var serialized in events)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var evResult = serialized.ToEvent(_eventTypes);
-
-            await _applier.ApplyEventAsync(connection, transaction, evResult, cancellationToken).ConfigureAwait(false);
-        }
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        _logger.LogDebug("Unsafe window MV '{View}' caught up {Count} event(s) on MySQL.", _projector.ViewName, events.Count);
-        return events.Count;
-    }
+    public Task<int> CatchUpOnceAsync(CancellationToken cancellationToken) =>
+        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector)
+            .CatchUpAsync(() => new MySqlConnection(_connectionString), _eventStore, _eventTypes,
+                _batchSize, _logger, cancellationToken, _applier.ApplyEventAsync);
 }
 
 public sealed class UnsafeWindowMvMySqlPromoter<TRow> : IUnsafeWindowMvPromoter where TRow : class, new()
@@ -686,146 +584,10 @@ public sealed class UnsafeWindowMvMySqlPromoter<TRow> : IUnsafeWindowMvPromoter 
         _batchSize = batchSize;
     }
 
-    public async Task<int> PromoteOnceAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = new MySqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-
-        // MySQL 8.0+ supports FOR UPDATE SKIP LOCKED.
-        var dueRows = (await connection.QueryAsync<(string key, bool needs_rebuild)>(new CommandDefinition(
-            $"""
-             SELECT {UnsafeWindowMvReservedColumns.ProjectionKey} AS `key`,
-                    {UnsafeWindowMvReservedColumns.NeedsRebuild} AS needs_rebuild
-             FROM {_resolver.UnsafeTable}
-             WHERE {UnsafeWindowMvReservedColumns.SafeDueAt} <= CURRENT_TIMESTAMP(6)
-             ORDER BY {UnsafeWindowMvReservedColumns.SafeDueAt}
-             LIMIT @Limit
-             FOR UPDATE SKIP LOCKED
-             """,
-            new { Limit = _batchSize },
-            transaction: transaction,
-            cancellationToken: cancellationToken))).ToList();
-
-        if (dueRows.Count == 0)
-        {
-            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
-
-        foreach (var (projectionKey, needsRebuild) in dueRows)
-        {
-            await PromoteKeyAsync(connection, transaction, projectionKey, needsRebuild, cancellationToken).ConfigureAwait(false);
-        }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        _logger.LogDebug("Unsafe window MV '{View}' promoted {Count} key(s) on MySQL.", _projector.ViewName, dueRows.Count);
-        return dueRows.Count;
-    }
-
-    private async Task PromoteKeyAsync(
-        MySqlConnection connection,
-        IDbTransaction transaction,
-        string projectionKey,
-        bool needsRebuild,
-        CancellationToken ct)
-    {
-        var safeRow = await connection.QueryFirstOrDefaultAsync(new CommandDefinition(
-            $"SELECT * FROM {_resolver.SafeTable} WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @Key",
-            new { Key = projectionKey },
-            transaction: transaction,
-            cancellationToken: ct)).ConfigureAwait(false);
-
-        TRow? current = null;
-        string? startSuid = null;
-        long startVersion = 0;
-        var isDeleted = false;
-
-        if (!needsRebuild && safeRow is IDictionary<string, object> safeDict)
-        {
-            current = UnsafeWindowMvRowHydrator<TRow>.Hydrate(_projector.Schema, safeDict);
-            startSuid = (string)safeDict[UnsafeWindowMvReservedColumns.LastSortableUniqueId];
-            startVersion = Convert.ToInt64(safeDict[UnsafeWindowMvReservedColumns.LastEventVersion]);
-            isDeleted = Convert.ToBoolean(safeDict[UnsafeWindowMvReservedColumns.IsDeleted]);
-        }
-
-        var events = await FetchReplayEventsAsync(projectionKey, startSuid, ct).ConfigureAwait(false);
-
-        var lastSuid = startSuid;
-        var lastEventVersion = startVersion;
-
-        foreach (var ev in events)
-        {
-            var outcome = _projector.Apply(current, ev);
-            switch (outcome)
-            {
-                case UnsafeWindowMvApplyOutcome.NoChange:
-                    break;
-                case UnsafeWindowMvApplyOutcome.Upsert up:
-                    current = (TRow)up.Row;
-                    isDeleted = false;
-                    break;
-                case UnsafeWindowMvApplyOutcome.Delete:
-                    isDeleted = true;
-                    break;
-            }
-
-            lastSuid = ev.SortableUniqueIdValue;
-            lastEventVersion++;
-        }
-
-        if (lastSuid is null)
-        {
-            await connection.ExecuteAsync(new CommandDefinition(
-                $"DELETE FROM {_resolver.UnsafeTable} WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @Key",
-                new { Key = projectionKey },
-                transaction: transaction,
-                cancellationToken: ct)).ConfigureAwait(false);
-            return;
-        }
-
-        await UpsertSafeAsync(connection, transaction, projectionKey, current, isDeleted, lastSuid, lastEventVersion, ct).ConfigureAwait(false);
-
-        await connection.ExecuteAsync(new CommandDefinition(
-            $"DELETE FROM {_resolver.UnsafeTable} WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @Key",
-            new { Key = projectionKey },
-            transaction: transaction,
-            cancellationToken: ct)).ConfigureAwait(false);
-    }
-
-    private async Task<IReadOnlyList<Event>> FetchReplayEventsAsync(string projectionKey, string? sinceSuid, CancellationToken ct)
-    {
-        var since = string.IsNullOrEmpty(sinceSuid) ? null : new SortableUniqueId(sinceSuid);
-        var combined = new Dictionary<string, Event>(StringComparer.Ordinal);
-
-        var tags = _projector.TagsForProjectionKey(projectionKey);
-        if (tags.Count == 0)
-        {
-            return [];
-        }
-
-        foreach (var tag in tags)
-        {
-            ct.ThrowIfCancellationRequested();
-            var serializedEvents = await _eventStore.ReadSerializableEventsByTagAsync(tag, since).ConfigureAwait(false);
-            foreach (var serialized in serializedEvents)
-            {
-                var key = serialized.Id.ToString();
-                if (combined.ContainsKey(key))
-                {
-                    continue;
-                }
-
-                var evResult = serialized.ToEvent(_eventTypes);
-                combined[key] = evResult;
-            }
-        }
-
-        return combined.Values
-            .Where(e => sinceSuid is null || string.CompareOrdinal(e.SortableUniqueIdValue, sinceSuid) > 0)
-            .OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal)
-            .ToArray();
-    }
+    public Task<int> PromoteOnceAsync(CancellationToken cancellationToken) =>
+        new WindowProcessor<TRow, MySqlConnection>(_resolver.Tables, _projector)
+            .PromoteAsync(() => new MySqlConnection(_connectionString), _eventStore, _eventTypes,
+                _batchSize, _logger, cancellationToken, UpsertSafeAsync);
 
     private async Task UpsertSafeAsync(
         MySqlConnection connection,
