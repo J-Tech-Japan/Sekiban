@@ -50,6 +50,42 @@ public sealed class MvExternalValueTests : IDisposable
         SortableUniqueId.Generate(DateTime.UnixEpoch.AddYears(54).AddSeconds(n), Guid.Empty),
         nameof(Change), Guid.NewGuid(), new EventMetadata("test", "test", "test"), []).ToSerializableEvent(_types);
 
+    [Fact]
+    public async Task SharedPrefetchScopesReferencesAndRejectsMissingRegistry()
+    {
+        var pair = ChangeAt(1, "pair").ToEvent(_types);
+        var none = ChangeAt(2, "none").ToEvent(_types);
+        var prepared = await MvExternalValues.PrepareAsync([pair, none], "test",
+            reference => reference.ProviderName == "vault", _source, default);
+        var reference = new ExternalValueRef("vault", "pair");
+        var values = prepared[pair.SortableUniqueIdValue];
+        Assert.True(values.Get(reference).IsPresent);
+        Assert.Throws<InvalidOperationException>(() => values.Get(new("other", "shared")));
+        Assert.Throws<InvalidOperationException>(() => prepared[none.SortableUniqueIdValue].Get(reference));
+        await Assert.ThrowsAsync<MvProviderNotRegisteredException>(() =>
+            MvExternalValues.PrepareAsync([pair], "test", _ => true, null, default));
+    }
+
+    [Fact]
+    public void RetryDoublesCapsAndResetsWithAnIdleFloor()
+    {
+        var retry = new MvExternalRetry();
+        var now = DateTimeOffset.UnixEpoch;
+        foreach (var seconds in new[] { 1, 2, 4, 8, 16, 32, 60, 60 })
+        {
+            retry.Schedule(now);
+            Assert.Equal(now.AddSeconds(seconds), retry.RetryAt);
+        }
+        retry.Reset();
+        Assert.Null(retry.RetryAt);
+        retry.Schedule(now);
+        Assert.Equal(now.AddSeconds(1), retry.RetryAt);
+        retry.Schedule(now, TimeSpan.FromSeconds(10));
+        Assert.Equal(now.AddSeconds(10), retry.RetryAt);
+        Assert.Equal("External value provider 'vault' is unavailable.",
+            MvExternalRetry.UnavailableMessage(new Exception(Secret, Outage())));
+    }
+
     private async Task Seed(params SerializableEvent[] events) =>
         await _store.CreateForService(Service).WriteSerializableEventsAsync(events);
 
