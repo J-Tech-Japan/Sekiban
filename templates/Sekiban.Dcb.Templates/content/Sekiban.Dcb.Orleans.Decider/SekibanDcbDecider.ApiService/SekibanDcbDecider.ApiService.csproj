@@ -16,16 +16,17 @@
 
     <ItemGroup>
         <!-- Authentication / Identity -->
-        <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.15" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+        <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
+        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
 
         <PackageReference Include="Microsoft.Extensions.Azure" Version="1.14.1" />
-        <PackageReference Include="Aspire.Azure.Data.Tables" Version="13.6.5" />
-        <PackageReference Include="Aspire.Azure.Storage.Blobs" Version="13.6.5" />
-        <PackageReference Include="Aspire.Azure.Storage.Queues" Version="13.6.5" />
-        <PackageReference Include="Aspire.Microsoft.Azure.Cosmos" Version="13.6.5" />
-        <PackageReference Include="Aspire.Npgsql.EntityFrameworkCore.PostgreSQL" Version="13.6.5" />
-        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+        <PackageReference Include="Aspire.Azure.Data.Tables" Version="17.0.2" />
+        <PackageReference Include="Aspire.Azure.Storage.Blobs" Version="17.0.2" />
+        <PackageReference Include="Aspire.Azure.Storage.Queues" Version="17.0.2" />
+        <PackageReference Include="Aspire.Microsoft.Azure.Cosmos" Version="17.0.2" />
+        <PackageReference Include="Aspire.Npgsql.EntityFrameworkCore.PostgreSQL" Version="17.0.2" />
+        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
         <PackageReference Include="Microsoft.Orleans.Clustering.AzureStorage" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Clustering.Cosmos" Version="$(MicrosoftOrleansVersion)" />
@@ -41,7 +42,7 @@
         <!-- via Microsoft.Orleans.Streaming.EventHubs. The Aspire package adds health checks that -->
         <!-- require extra configuration (EventHubName or EntityPath in ConnectionString). -->
         <PackageReference Include="Scalar.AspNetCore" Version="2.20.0" />
-        <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+        <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
     </ItemGroup>
 
     <ItemGroup>

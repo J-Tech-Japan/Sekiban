@@ -11,6 +11,6 @@
     <PackageReference Include="Sekiban.Dcb.WithResult" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.MaterializedView" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="ResultBoxes" Version="0.4.1" />
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
   </ItemGroup>
 </Project>
