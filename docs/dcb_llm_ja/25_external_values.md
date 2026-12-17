@@ -4,7 +4,7 @@
 > - [コアコンセプト](01_core_concepts.md)
 > - [マルチプロジェクション](04_multiple_aggregate_projector.md)
 > - [マテリアライズドビュー基礎](20_materialized_view.md)
-> - [Unsafe Window マテリアライズドビュー（英語）](../dcb_llm/21_unsafe_window_materialized_view.md)
+> - [Unsafe Window マテリアライズドビュー](21_unsafe_window_materialized_view.md)
 > - [外部値](25_external_values.md) (現在位置)
 
 ## 外部値で解決できること
@@ -265,7 +265,7 @@ ExternalValueDeletionEquivalence.AssertEquivalent<NoteState>(
 - [通常のビュー](20_materialized_view.md) では `IMvExternalValueProjector` を実装すると、適用用の接続を開く前に
   値を取得します。ネイティブの適用処理では `IMvExternalValueContext.Values` を読み、削除イベントに応じて
   データを削除するか個人情報を取り除く SQL を発行します。
-- [Unsafe Window 版（英語）](../dcb_llm/21_unsafe_window_materialized_view.md) では
+- [Unsafe Window 版](21_unsafe_window_materialized_view.md) では
   `IUnsafeWindowMvExternalValueProjector<TRow>` を実装します。値がまだ読めても、削除イベントに対して
   `UnsafeWindowMvApplyOutcome.Erase` か、個人情報を除いた `Upsert` を返します。
   業務列が残るため、外部値を使う場合は **`Delete` を使えません**。`Erase` は実データの行を削除し、
@@ -280,7 +280,7 @@ ExternalValueDeletionEquivalence.AssertEquivalent<NoteState>(
 - 独自のアクターホストでは、保持中の値を解放するためにバッファー内のイベントの昇格と履歴の圧縮が必要です。
 - 外部値を使うマルチプロジェクターでは、`IDualStateAccessor`、`ISafeAndUnsafeStateAccessor<>`、
   `IMutatesProjectionInput` を実装したペイロードは使えません。アクターが `NotSupportedException` で拒否します。
-- [Unsafe Window 版の昇格処理（英語）](../dcb_llm/21_unsafe_window_materialized_view.md) は書き込みトランザクション内で
+- [Unsafe Window 版の昇格処理](21_unsafe_window_materialized_view.md) は書き込みトランザクション内で
   キーをロックしたまま値を読みます。SQLite ではデータベースの書き込みロックを保持します。
 - 外部値を削除しても、イベントに埋め込んだデータ、バックアップ、データベースのログや古い行バージョンは残ります。
   それぞれの保持期間と削除手順を別途定めてください。

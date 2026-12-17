@@ -20,6 +20,7 @@
 > - [Cold Events and Catch-up](19_cold_events.md)
 > - [Materialized View Basics](20_materialized_view.md) (You are here)
 > - [Unsafe Window Materialized View](21_unsafe_window_materialized_view.md)
+> - [External Values](25_external_values.md)
 
 Materialized views are database-backed read models for DCB. Instead of keeping the read model only in Orleans memory,
 Sekiban can apply the ordered event stream into SQL tables and let the application query those tables directly.
@@ -707,6 +708,50 @@ The query context contains:
 - `Grain`
 
 The grain can also be used to check status or wait until a given sortable id has been received.
+
+## External values in classic views
+
+Implement `IMvExternalValueProjector`. By default, `UsesExternalValue(ExternalValueRef reference)` accepts every declared reference. Override it to select only those the view needs. The native host prefetches the entire ordered apply batch before opening the apply connection. It resolves all required providers before the first provider read. An unregistered provider is a configuration error.
+
+Read synchronously with `Values.Get(reference)` on `IMvExternalValueContext`. Undeclared or filtered references throw `InvalidOperationException`. Direct calls through the optional `Providers` registry hold the transaction and registry lock during I/O.
+
+If prefetch or a direct call raises `ExternalValueUnavailableException`, the hosted worker and Orleans `MaterializedViewGrain` retry per view without counting a failure. The delay starts at 1 second and doubles up to 60 seconds. The grain then takes the larger of that delay and `MvOptions.PollInterval` (default 1 second), so a configured minimum can exceed 60 seconds.
+
+Return `DELETE` or `UPDATE` SQL for deletion events. Under `Enforced`, explicitly allow those statements in the SQL policy. See [External values](25_external_values.md) for deletion order and replay.
+
+## Retiring an old version
+
+Retirement is permanent for one service and one classic view version. Unsafe-window views and status heartbeats are outside this API.
+
+1. Switch to another version and remove the old projector registration on **every host**.
+2. Upgrade every host sharing the database. Each must use a built-in executor and a store that locks during apply. Legacy decorators without apply locking can still execute in-flight DML. All apply and query statements must preserve transactions. Avoid MySQL DDL that implicitly commits.
+3. Set `MvOptions.EnableVersionRetirement` to `true` (default `false`). `VerifyAndExecute` requires `Enforced` even though retirement executes no projector SQL.
+
+Call `IMvVersionRetirement.RetireAsync(viewName, viewVersion, expectedActiveVersion, serviceId, cancellationToken)`. The last two arguments are optional. In Orleans, use `MvGenerationCoordinatorGrainKey.Build(serviceId, viewName)` for `IMvVersionRetirementGrain.RetireAsync(viewVersion, expectedActiveVersion)`. The required `expectedActiveVersion` guards against a concurrent switch. It is checked even for an existing tombstone.
+
+| `MvRetirementOutcome` (`MvRetirementResult.Outcome`) | Meaning and next step |
+|---|---|
+| `Retired` | Retired or already retired. Physical tables remain. |
+| `RejectedNotEnabled` | Retirement is disabled. Check the prerequisites before enabling it. |
+| `NotSupported` | Check host, executor and store support. |
+| `RejectedActiveVersion` | Switch away from the target first. |
+| `RejectedActiveMismatch` | Read the active version again. |
+| `RejectedNoActiveVersion` | The view has no active version. |
+| `NotFound` | Check the target identity. No registry entries exist. |
+| `Aborted` | Aborted before commit. Retry. |
+| `CommitUnknown` | Commit was unacknowledged. Inspect registry status or retry with the current active version. A stale expectation can fail even after success. |
+
+A `Retired` entry blocks recreation, apply, switching back and new query contexts (`MvVersionRetiredException`). Final query validation decides issuance. Previously issued contexts remain usable. Stream receipts, positions and target checkpoints can still update non-status columns.
+
+## Dropping a retired version's tables manually
+
+By design there is no drop API. The operator is responsible for this manual procedure.
+
+1. Confirm `Retired` for this version in every service using the tables.
+2. Stop all readers, including holders of previously issued contexts.
+3. Check other services, registries, schemas, views, foreign keys and permissions for dependencies. Resolve them before proceeding.
+4. Drop only the physical tables belonging to the retired version.
+5. **Keep the registry tombstone rows.** Removing them would allow recreation.
 
 ## Materialized View vs. MultiProjection
 
