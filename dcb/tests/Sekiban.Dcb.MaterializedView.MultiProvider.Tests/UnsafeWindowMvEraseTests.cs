@@ -79,7 +79,9 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         public ITag Shared { get; } = new WeatherForecastTag(Guid.NewGuid());
         public string ViewName => "EraseRegressionWithAnIntentionallyLongNameThatRequiresHashTruncation";
         public int ViewVersion => 1;
-        public TimeSpan SafeWindow => TimeSpan.Zero;
+        // The host computes due times and the container checks them. Allow for
+        // clock skew. Tests for future rows set the exact due time explicitly.
+        public TimeSpan SafeWindow => TimeSpan.FromMinutes(-1);
         public UnsafeWindowMvSchema Schema => _weather.Schema;
         public bool EmptyReplay { get; set; }
         public bool WrongKey { get; set; }
@@ -310,6 +312,9 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         await Inject(ahead);
         await Append(earlier);
         await CatchUp();
+        // Make the ahead row first even with SQLite's whole-second timestamps.
+        await _db.ExecuteAsync($"UPDATE {Pending} SET _safe_due_at='2000-01-01 00:00:00' WHERE _projection_key=@k",
+            new { k = _a.ToString() });
         await using var small = Create(1);
         Assert.Equal(1, await small.PromoteOnceAsync(default));
         Assert.Equal(1, await Count(Pending));
