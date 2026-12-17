@@ -1,9 +1,9 @@
 using System.Reflection;
 using Sekiban.Dcb.MaterializedView.ApiSurfaceVerifier;
 
-if (args.Length != 2)
+if (args.Length is not (2 or 3))
 {
-    throw new ArgumentException("Usage: <baseline-assembly-path> <candidate-assembly-path>.");
+    throw new ArgumentException("Usage: <baseline-assembly-path> <candidate-assembly-path> [provider-directory].");
 }
 
 var baselinePath = Path.GetFullPath(args[0]);
@@ -19,6 +19,15 @@ var baseline = baselineContext.LoadFromAssemblyPath(baselinePath);
 var candidate = candidateContext.LoadFromAssemblyPath(candidatePath);
 
 GuardApiBaseline.Verify(candidate);
+if (args.Length == 3)
+{
+    foreach (var provider in new[] { "Postgres", "MySql", "SqlServer", "Sqlite" })
+    {
+        var path = Path.GetFullPath(Path.Combine(args[2], $"Sekiban.Dcb.MaterializedView.{provider}.dll"));
+        using var context = CreateMetadataContext(path, candidatePath);
+        GuardApiBaseline.VerifyProvider(context.LoadFromAssemblyPath(path), provider);
+    }
+}
 
 var baselineSurface = ApiSurface.Read(baseline);
 var candidateSurface = ApiSurface.Read(candidate);

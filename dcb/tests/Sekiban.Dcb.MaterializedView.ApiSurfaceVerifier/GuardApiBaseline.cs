@@ -5,6 +5,23 @@ namespace Sekiban.Dcb.MaterializedView.ApiSurfaceVerifier;
 /// <summary>Minimum additive SEK-G103 surface, alongside the published assembly compatibility baseline.</summary>
 internal static class GuardApiBaseline
 {
+    public static void VerifyProvider(Assembly assembly, string provider)
+    {
+        var prefix = $"Sekiban.Dcb.MaterializedView.{provider}.UnsafeWindowMv" +
+            (provider == "Postgres" ? "" : provider);
+        foreach (var role in new[] { "CatchUpWorker", "Promoter" })
+        {
+            var type = assembly.GetType(prefix + role + "`1", true)!;
+            var constructors = type.GetConstructors().Select(c => c.GetParameters()).ToArray();
+            var original = constructors.Single(c => c.Length == 7 && c[^1].IsOptional &&
+                c[^1].ParameterType.FullName == "System.Int32");
+            if (!constructors.Any(c => c.Length == 8 && !c[^2].IsOptional && !c[^1].IsOptional &&
+                c[^1].ParameterType.FullName == "Sekiban.Dcb.ExternalValues.IExternalValueProviderRegistry" &&
+                c.Take(7).Select(p => p.ParameterType).SequenceEqual(original.Select(p => p.ParameterType))))
+                throw new InvalidOperationException($"Missing registry constructor on {type.Name}.");
+        }
+    }
+
     public static void Verify(Assembly candidate)
     {
         const string ns = "Sekiban.Dcb.MaterializedView.";
@@ -39,6 +56,20 @@ internal static class GuardApiBaseline
             throw new InvalidOperationException("The additive version retirement baseline changed.");
 
         const string external = "Sekiban.Dcb.ExternalValues.";
+        var window = candidate.GetType(ns + "IUnsafeWindowMvExternalValueProjector`1", true)!;
+        if (!window.IsPublic || !window.IsInterface ||
+            !window.GetInterfaces().Any(t => t.FullName == external + "IExternalValueProjector") ||
+            !window.GetInterfaces().Any(t => t.IsGenericType && t.GetGenericTypeDefinition().FullName == ns + "IUnsafeWindowMvProjector`1") ||
+            window.GetMethod("UsesExternalValue") is not { IsAbstract: false, ReturnType.FullName: "System.Boolean" } uses ||
+            uses.GetParameters().Single().ParameterType.FullName != external + "ExternalValueRef" ||
+            window.GetMethod("Apply") is not { } fold || fold.ReturnType != apply ||
+            fold.GetParameters() is not [var row, var ev, var values] || row.ParameterType != window.GetGenericArguments()[0] ||
+            ev.ParameterType.FullName != "Sekiban.Dcb.Events.Event" ||
+            values.ParameterType.FullName != external + "IExternalValueAccessor" ||
+            !window.GetMethods(BindingFlags.NonPublic | BindingFlags.Instance).Any(m =>
+                !m.IsAbstract && m.Name.EndsWith(".Apply", StringComparison.Ordinal) && m.GetParameters().Length == 2))
+            throw new InvalidOperationException("The unsafe-window external value projector contract changed.");
+
         var context = candidate.GetType(ns + "IMvExternalValueContext", true)!;
         var projector = candidate.GetType(ns + "IMvExternalValueProjector", true)!;
         var filter = projector.GetMethod("UsesExternalValue");
