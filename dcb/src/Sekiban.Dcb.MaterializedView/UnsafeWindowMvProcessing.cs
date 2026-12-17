@@ -151,7 +151,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
         await using (var connection = open())
         {
             await connection.OpenAsync(ct).ConfigureAwait(false);
-            resume = await new WindowSession(tables, connection, null, ct).ScalarAsync(tables.Resume).ConfigureAwait(false) as string;
+            resume = await tables.ReadOrSeedAsync(new WindowSession(tables, connection, null, ct)).ConfigureAwait(false);
         }
         var since = string.IsNullOrEmpty(resume) ? null : new SortableUniqueId(resume);
         var events = (await store.ReadAllSerializableEventsAsync(since).ConfigureAwait(false)).Take(limit).ToList();

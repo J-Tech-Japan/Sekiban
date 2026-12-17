@@ -129,6 +129,25 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
     private Task<long> Version(string table) => _db.QuerySingleAsync<long>($"SELECT _last_event_version FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<bool> Rebuild() => _db.QuerySingleAsync<bool>($"SELECT _needs_rebuild FROM {Pending} WHERE _projection_key=@k", new { k = _a.ToString() });
 
+    [SkippableFact]
+    public async Task MissingCheckpointResumesAtLegacyMaximumAndAdvances()
+    {
+        var first = Fact(_a, "safe");
+        await Append(first);
+        await CatchUp();
+        await Promote();
+        var pending = Fact(_b, "pending");
+        await Append(pending);
+        await CatchUp();
+        await _db.ExecuteAsync($"DELETE FROM {Checkpoint}");
+        Assert.Equal(0, await CatchUp());
+        Assert.Equal(pending.SortableUniqueIdValue, await Resume());
+        var next = Fact(_a, "next");
+        await Append(next);
+        Assert.Equal(1, await CatchUp());
+        Assert.Equal(next.SortableUniqueIdValue, await Resume());
+    }
+
     [SkippableTheory]
     [InlineData(true)]
     [InlineData(false)]

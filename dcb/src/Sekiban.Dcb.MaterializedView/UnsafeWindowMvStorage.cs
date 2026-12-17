@@ -103,7 +103,13 @@ internal sealed record WindowTables(
         // Resolve all required columns even on empty tables before starting workers.
         await db.ExecuteAsync($"SELECT _projection_key, _last_sortable_unique_id, _last_event_version, _erased_at FROM {Tombstone} WHERE 1=0").ConfigureAwait(false);
         await db.ExecuteAsync($"SELECT _id, _last_sortable_unique_id, _updated_at FROM {Checkpoint} WHERE 1=0").ConfigureAwait(false);
-        if (await db.ScalarAsync(Resume).ConfigureAwait(false) != null) return;
+        await ReadOrSeedAsync(db).ConfigureAwait(false);
+    }
+
+    internal async Task<string?> ReadOrSeedAsync(WindowSession db)
+    {
+        var value = await db.ScalarAsync(Resume).ConfigureAwait(false);
+        if (value is not null) return value as string;
 
         var absent = Server
             ? $"WHERE NOT EXISTS (SELECT 1 FROM {Checkpoint} WITH (UPDLOCK, HOLDLOCK) WHERE _id = 1)"
@@ -118,6 +124,7 @@ internal sealed record WindowTables(
             {absent}
             {conflict}
             """).ConfigureAwait(false);
+        return await db.ScalarAsync(Resume).ConfigureAwait(false) as string;
     }
 
     // Candidate reads are hints only. Even uncommitted SQL Server results must
