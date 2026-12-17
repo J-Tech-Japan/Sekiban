@@ -18,7 +18,7 @@
     <PackageReference Include="Sekiban.Dcb.WithResult" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.Core.Testing" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.WithResult.Testing" Version="$(SekibanDcbVersion)" />
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\SekibanDcbOrleans.ApiService\SekibanDcbOrleans.ApiService.csproj" />

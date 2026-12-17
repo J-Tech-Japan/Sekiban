@@ -1,4 +1,3 @@
-using Projects;
 var builder = DistributedApplication.CreateBuilder(args);
 var apiServicePort = ConfiguredPortResolver.Resolve(5141, "E2E_API_SERVICE_PORT", "API_SERVICE_PORT");
 var webPort = ConfiguredPortResolver.Resolve(5180, "E2E_WEB_PORT");
@@ -48,7 +47,7 @@ var orleans = builder
 
 // Add the API Service
 var apiService = builder
-    .AddProject<SekibanDcbDecider_ApiService>("apiservice", launchProfileName: "http")
+    .AddDotnetProject("apiservice", "../SekibanDcbDecider.ApiService/SekibanDcbDecider.ApiService.csproj", options => options.LaunchProfileName = "http")
     .WithHttpHealthCheck("/health", endpointName: "http")
     .WithReference(orleans)
     .WithReference(postgres)
@@ -69,7 +68,7 @@ var apiService = builder
 
 // Add the Web frontend
 builder
-    .AddProject<SekibanDcbDecider_Web>("webfrontend", launchProfileName: "http")
+    .AddDotnetProject("webfrontend", "../SekibanDcbDecider.Web/SekibanDcbDecider.Web.csproj", options => options.LaunchProfileName = "http")
     .WithExternalHttpEndpoints()
     .WithReference(apiService)
     .WaitFor(apiService)

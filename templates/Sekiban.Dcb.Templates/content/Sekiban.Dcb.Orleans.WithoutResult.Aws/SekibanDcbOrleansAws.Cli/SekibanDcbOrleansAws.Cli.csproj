@@ -10,7 +10,7 @@
 
     <ItemGroup>
         <PackageReference Include="System.CommandLine" Version="2.0.15" />
-        <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+        <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
     </ItemGroup>
 
     <ItemGroup>

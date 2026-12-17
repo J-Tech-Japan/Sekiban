@@ -19,7 +19,7 @@
     <PackageReference Include="Sekiban.Dcb.WithoutResult" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.Core.Testing" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.WithoutResult.Testing" Version="$(SekibanDcbVersion)" />
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

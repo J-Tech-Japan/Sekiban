@@ -69,7 +69,7 @@ export const usersRouter = router({
       });
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
           throw new Error("Admin access required");

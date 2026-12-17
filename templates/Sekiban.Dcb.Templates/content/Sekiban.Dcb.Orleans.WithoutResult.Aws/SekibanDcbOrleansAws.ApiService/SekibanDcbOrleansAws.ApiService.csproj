@@ -25,7 +25,7 @@
         <PackageReference Include="Npgsql" Version="10.0.4" />
         <!-- Note: Microsoft.Orleans.Streaming.SQS conflicts with AWS SDK v4 used by DynamoDB -->
         <!-- SQS streaming will be added when Orleans SQS package supports AWS SDK v4 -->
-        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
         <PackageReference Include="Scalar.AspNetCore" Version="2.20.0" />
         <PackageReference Include="Sekiban.Dcb.Orleans.WithoutResult" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Sekiban.Dcb.DynamoDB" Version="$(SekibanDcbVersion)" />
@@ -35,7 +35,7 @@
         <PackageReference Include="Sekiban.Dcb.MaterializedView.Postgres" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Sekiban.Dcb.MaterializedView.Orleans" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Dapper" Version="2.1.100" />
-        <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+        <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
     </ItemGroup>
 
     <ItemGroup>

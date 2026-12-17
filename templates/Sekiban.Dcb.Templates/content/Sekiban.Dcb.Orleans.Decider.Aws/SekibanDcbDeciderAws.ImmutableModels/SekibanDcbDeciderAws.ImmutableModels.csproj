@@ -8,7 +8,7 @@
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.103" />
+    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Sekiban.Dcb.Core.Model" Version="$(SekibanDcbVersion)" />

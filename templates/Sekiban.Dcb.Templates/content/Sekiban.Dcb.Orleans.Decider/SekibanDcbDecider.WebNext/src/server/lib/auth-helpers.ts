@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { z } from "zod";
+import { apiStatusError } from "./api-error-helpers";
 
 export const ACCESS_TOKEN_COOKIE = "bff_access_token";
 export const REFRESH_TOKEN_COOKIE = "bff_refresh_token";
@@ -57,7 +58,7 @@ export async function createAuthHeaders(): Promise<HeadersInit> {
 export async function requireAuth(): Promise<string> {
   const accessToken = await getAccessToken();
   if (!accessToken) {
-    throw new Error("Authentication required");
+    throw apiStatusError(401, "Authentication required");
   }
   return accessToken;
 }

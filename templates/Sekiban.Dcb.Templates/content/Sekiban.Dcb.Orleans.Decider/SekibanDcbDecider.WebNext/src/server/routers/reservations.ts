@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, extractErrorMessage } from "../lib/api-error-helpers";
+import { apiFailure, extractErrorMessage, apiStatusError } from "../lib/api-error-helpers";
 
 // Reservation status types matching the backend discriminated union
 const reservationStatusSchema = z.enum([
@@ -77,7 +77,7 @@ export const reservationsRouter = router({
       const res = await fetch(url, { headers });
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         throw new Error("Failed to fetch reservations");
       }
@@ -104,7 +104,7 @@ export const reservationsRouter = router({
       });
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         throw await apiFailure(res, "Failed to create quick reservation");
       }
@@ -131,7 +131,7 @@ export const reservationsRouter = router({
       });
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         throw await apiFailure(res, "Failed to create reservation draft");
       }
@@ -166,7 +166,7 @@ export const reservationsRouter = router({
       );
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         throw await apiFailure(res, "Failed to commit hold");
       }
@@ -195,7 +195,7 @@ export const reservationsRouter = router({
       );
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
           throw new Error("Admin access required");
@@ -229,7 +229,7 @@ export const reservationsRouter = router({
       );
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Authentication required");
+          throw apiStatusError(401, "Authentication required");
         }
         throw await apiFailure(res, "Failed to cancel reservation");
       }

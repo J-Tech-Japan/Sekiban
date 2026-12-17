@@ -1,4 +1,3 @@
-using Projects;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
@@ -24,7 +23,7 @@ var materializedViewPostgres = builder
 
 // Add the API Service with DynamoDB configuration
 var apiService = builder
-    .AddProject<SekibanDcbOrleansAws_ApiService>("apiservice")
+    .AddDotnetProject("apiservice", "../SekibanDcbOrleansAws.ApiService/SekibanDcbOrleansAws.ApiService.csproj")
     .WaitFor(localstack)
     .WaitFor(materializedViewPostgres)
     .WithReference(materializedViewPostgres)
@@ -39,7 +38,7 @@ var apiService = builder
 
 // Add the Web frontend
 builder
-    .AddProject<SekibanDcbOrleansAws_Web>("webfrontend")
+    .AddDotnetProject("webfrontend", "../SekibanDcbOrleansAws.Web/SekibanDcbOrleansAws.Web.csproj")
     .WithExternalHttpEndpoints()
     .WithReference(apiService, "apiservice")
     .WaitFor(apiService);
