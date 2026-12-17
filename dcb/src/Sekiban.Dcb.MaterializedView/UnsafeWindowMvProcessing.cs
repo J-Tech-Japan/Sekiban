@@ -181,7 +181,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
             {
                 var state = await db.LockAsync(key, true).ConfigureAwait(false);
                 if (state is null) continue;
-                var ceiling = await db.ScalarAsync(tables.Resume).ConfigureAwait(false) as string;
+                var ceiling = await db.ScalarAsync(tables.PromotionCeiling).ConfigureAwait(false) as string;
                 if (string.IsNullOrEmpty(ceiling) || string.CompareOrdinal(Position(state.Pending), ceiling) > 0)
                     continue;
                 var fold = await ReplayAsync(key, state, ceiling, store, types, ct).ConfigureAwait(false);

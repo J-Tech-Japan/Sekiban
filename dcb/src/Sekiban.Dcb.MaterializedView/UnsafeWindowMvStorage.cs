@@ -51,6 +51,7 @@ internal sealed record WindowTables(
     };
 
     internal string Resume => $"SELECT _last_sortable_unique_id FROM {Checkpoint} WHERE _id = 1";
+    internal string PromotionCeiling => MySql ? Resume + " FOR SHARE" : Resume;
     internal string Advance => $"""
         UPDATE {Checkpoint} SET _last_sortable_unique_id = @pos, _updated_at = {Now}
         WHERE _id = 1 AND COALESCE(_last_sortable_unique_id, '') < @pos

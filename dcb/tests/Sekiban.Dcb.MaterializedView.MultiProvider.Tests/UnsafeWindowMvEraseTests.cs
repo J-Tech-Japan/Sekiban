@@ -24,6 +24,9 @@ public sealed class MySqlEraseTests(MySqlMvFixture fixture) : WindowEraseTests(f
 {
     [SkippableFact]
     public Task CompatibleGapReadersRetryAfterDeadlock() => RaceGapInserts();
+
+    [SkippableFact]
+    public Task PromotionReadsCurrentCeilingAfterKeyLock() => CheckCurrentCeiling();
 }
 
 [Collection(nameof(SqlServerMvCollection))]
@@ -128,6 +131,23 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
     private Task<int> Count(string table) => _db.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<long> Version(string table) => _db.QuerySingleAsync<long>($"SELECT _last_event_version FROM {table} WHERE _projection_key=@k", new { k = _a.ToString() });
     private Task<bool> Rebuild() => _db.QuerySingleAsync<bool>($"SELECT _needs_rebuild FROM {Pending} WHERE _projection_key=@k", new { k = _a.ToString() });
+
+    protected async Task CheckCurrentCeiling()
+    {
+        var first = Fact(_a, "first");
+        await Append(first);
+        await CatchUp();
+        await using var tx = await _db.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        var tables = new WindowTables(Safe[..^5], WindowDialect.MySql, _ => WindowFailure.Fatal);
+        var session = new WindowSession(tables, _db, tx, default);
+        Assert.Single(await session.CandidatesAsync(1));
+        var next = Fact(_a, "new");
+        await Append(next);
+        await CatchUp();
+        Assert.NotNull(await session.LockAsync(_a.ToString(), true));
+        Assert.Equal(first.SortableUniqueIdValue, await session.ScalarAsync(tables.Resume));
+        Assert.Equal(next.SortableUniqueIdValue, await session.ScalarAsync(tables.PromotionCeiling));
+    }
 
     [SkippableFact]
     public async Task MissingCheckpointResumesAtLegacyMaximumAndAdvances()
