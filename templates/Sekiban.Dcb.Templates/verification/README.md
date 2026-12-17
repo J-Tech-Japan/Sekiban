@@ -41,8 +41,19 @@ The scripts are bash. They run on macOS and Linux, and use `curl -q` so that a p
 - Node.js 20 or later and npm, for the Decider templates' Next.js frontend (`WebNext`). The AppHost runs `npm install`
   and `next dev` itself.
 - `python3`, `uuidgen`, `curl` and `docker` on the `PATH`.
-- The Aspire CLI bundle (DCP and dashboard). Restoring an AppHost puts it into the NuGet cache
-  (`aspire.cli.<rid>`), and `common/launch.sh` finds it there. Set `ASPIRE_BUNDLE_DIR` to use another one.
+- Aspire CLI 17.0.2. The CLI extracts DCP, the dashboard and the terminal host during setup.
+  AppHost restore alone does not install them. To use an isolated CLI, run these commands from the repository root
+  before generating the apps and keep the same shell for verification:
+
+  ```bash
+  dotnet tool install Aspire.Cli --version 17.0.2 --tool-path "$HOME/dcb-verification/tools"
+  export PATH="$HOME/dcb-verification/tools:$PATH"
+  aspire setup
+  ```
+
+  `common/launch.sh` looks under the CLI installation's `versions/17.0.2_*` directory.
+  For another layout, set `ASPIRE_BUNDLE_DIR` to the extracted version directory containing
+  `dcp/`, `dashboard/` and `terminalhost/`.
 - Free ports: 15258 (dashboard), 19266, 20220, 5010 / 5141 (ApiService), 5234 / 5180 (Blazor Web), 3000 (WebNext),
   4566 (LocalStack), 11111 and 30000 (Orleans).
 - Optional: Playwright or another browser automation tool, for the UI checks.
