@@ -1,6 +1,6 @@
 # マテリアライズドビュー基礎
 
-> **ナビゲーション**
+> **Navigation**
 > - [コアコンセプト](01_core_concepts.md)
 > - [はじめに](02_getting_started.md)
 > - [コマンド・イベント・タグ・プロジェクター](03_aggregate_command_events.md)
@@ -19,6 +19,8 @@
 > - [デプロイガイド](16_deployment.md)
 > - [コールドイベントとキャッチアップ](19_cold_events.md)
 > - [マテリアライズドビュー基礎](20_materialized_view.md) (現在位置)
+> - [Unsafe Window マテリアライズドビュー](21_unsafe_window_materialized_view.md)
+> - [外部値](25_external_values.md)
 
 マテリアライズドビューは、DCB のイベントストリームから更新されるデータベース上のリードモデルです。Orleans の
 メモリ状態だけに依存するのではなく、順序付けられたイベントを SQL テーブルへ反映し、そのテーブルを直接
@@ -695,6 +697,50 @@ query context から取得できるもの:
 - `Grain`
 
 `Grain` は status 確認や、ある `SortableUniqueId` が受信済みかどうかの待機にも使えます。
+
+## 通常のビューで外部値を使う
+
+`IMvExternalValueProjector` を実装します。`UsesExternalValue(ExternalValueRef reference)` は既定で宣言された参照をすべて受け入れます。必要な参照だけを選ぶには、このメソッドをオーバーライドします。ネイティブホストは適用用の接続を開く前に、整列済みのバッチ全体の外部値を先読みします。最初の読み取りに先立って必要なプロバイダーをすべて解決します。未登録のプロバイダーは構成エラーです。
+
+`IMvExternalValueContext` の `Values.Get(reference)` で同期的に読み取ります。未宣言の参照やフィルターで除外した参照には `InvalidOperationException` が発生します。省略可能な `Providers` レジストリ経由で直接呼び出すと、入出力の間もトランザクションとレジストリのロックを保持します。
+
+先読みや直接呼び出しで `ExternalValueUnavailableException` が発生すると、ホストのワーカーと Orleans の `MaterializedViewGrain` は失敗回数に加算せず、ビューごとに再試行します。待ち時間は 1 秒から倍増し、上限は 60 秒です。Grain はその値と `MvOptions.PollInterval`（既定は 1 秒）の長い方を使うため、設定によっては 60 秒を超えます。
+
+削除イベントには `DELETE` または `UPDATE` の SQL を返します。`Enforced` では該当する文を SQL ポリシーで許可してください。削除の順序とリプレイについては[外部値](25_external_values.md)を参照してください。
+
+## 旧バージョンを廃止する
+
+廃止はサービスごとに通常のビューの特定バージョンに対して行い、取り消せません。Unsafe Window 版とステータスのハートビートはこの API の対象外です。
+
+1. 別のバージョンに切り替え、**すべてのホスト**から旧プロジェクターの登録を外します。
+2. データベースを共有する全ホストを更新し、組み込みの実行器と適用時にロックを取るストアを使います。ロックに対応しない旧デコレーターでは処理中の DML が実行されることがあります。適用とクエリのすべての文でトランザクションを維持し、暗黙にコミットする MySQL の DDL は避けてください。
+3. `MvOptions.EnableVersionRetirement` を `true` にします（既定は `false`）。廃止時にプロジェクターの SQL は実行されませんが、`VerifyAndExecute` では `Enforced` が必要です。
+
+`IMvVersionRetirement.RetireAsync(viewName, viewVersion, expectedActiveVersion, serviceId, cancellationToken)` を呼びます。末尾の 2 引数は省略できます。Orleans では `MvGenerationCoordinatorGrainKey.Build(serviceId, viewName)` をキーに `IMvVersionRetirementGrain.RetireAsync(viewVersion, expectedActiveVersion)` を呼びます。必須の `expectedActiveVersion` で並行する切り替えを検出します。廃止済みの行でも毎回照合します。
+
+| `MvRetirementOutcome`（`MvRetirementResult.Outcome`） | 意味と対応 |
+|---|---|
+| `Retired` | 廃止完了または廃止済み。物理テーブルは残ります。 |
+| `RejectedNotEnabled` | 廃止機能が無効です。有効化の前に前提条件を確認します。 |
+| `NotSupported` | ホスト、実行器、ストアの対応状況を確認します。 |
+| `RejectedActiveVersion` | 対象が使用中です。先に切り替えます。 |
+| `RejectedActiveMismatch` | 想定と異なるため、現在のバージョンを再取得します。 |
+| `RejectedNoActiveVersion` | アクティブなバージョンがありません。 |
+| `NotFound` | 登録行がありません。対象の指定を確認します。 |
+| `Aborted` | コミット前に中止されました。再試行します。 |
+| `CommitUnknown` | コミットの応答を確認できません。レジストリの状態を調べるか、現在のアクティブバージョンで再試行します。成功していても古い想定値では拒否されます。 |
+
+`Retired` の行があると再作成、適用、切り戻し、クエリコンテキストの新規発行が拒否されます（`MvVersionRetiredException`）。発行の可否はクエリの最終検証で決まり、発行済みのコンテキストは引き続き使えます。ストリームの受信記録、位置、ターゲットのチェックポイントにより、ステータス以外の列は更新されることがあります。
+
+## 廃止したバージョンのテーブルを手動で削除する
+
+運用方針によりテーブル削除 API はありません。運用担当者の責任で次の手順を手動で実施してください。
+
+1. テーブルを使う全サービスで対象バージョンが `Retired` であることを確認します。
+2. 発行済みのコンテキストを使う処理も含め、読み取りを停止します。
+3. 他のサービス、レジストリ、スキーマ、ビュー、外部キー、権限からの参照を確認し、依存関係を解消します。
+4. 廃止したバージョン専用の物理テーブルだけを削除します。
+5. **レジストリの廃止済み行は残します。** 削除すると再作成が可能になります。
 
 ## マルチプロジェクションとの違い
 

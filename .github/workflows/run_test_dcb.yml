@@ -265,7 +265,14 @@ jobs:
       - name: Verify 10.14.1 materialized-view binary consumer without rebuild
         run: |
           dotnet build dcb/tests/Sekiban.Dcb.MaterializedView.BinaryConsumer/Sekiban.Dcb.MaterializedView.BinaryConsumer.csproj -c Release --no-restore -f net10.0
-          dotnet dcb/tests/Sekiban.Dcb.MaterializedView.ApiSurfaceVerifier/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.ApiSurfaceVerifier.dll dcb/tests/Sekiban.Dcb.MaterializedView.BinaryConsumer/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.dll dcb/src/Sekiban.Dcb.MaterializedView/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.dll
+          provider_dir=dcb/tests/Sekiban.Dcb.MaterializedView.MultiProvider.Tests/bin/Release/net10.0
+          test -d "$provider_dir" || { echo "Missing directory $provider_dir" >&2; exit 1; }
+          for provider in Postgres MySql SqlServer Sqlite; do
+            dll="$provider_dir/Sekiban.Dcb.MaterializedView.$provider.dll"
+            test -f "$dll" || { echo "Missing assembly $dll" >&2; exit 1; }
+          done
+          dotnet dcb/tests/Sekiban.Dcb.MaterializedView.ApiSurfaceVerifier/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.ApiSurfaceVerifier.dll dcb/tests/Sekiban.Dcb.MaterializedView.BinaryConsumer/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.dll dcb/src/Sekiban.Dcb.MaterializedView/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.dll "$provider_dir" || exit 1
+          echo "ApiSurfaceVerifier provider constructor assertions ran successfully for Postgres, MySql, SqlServer and Sqlite."
           cp dcb/src/Sekiban.Dcb.MaterializedView/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.dll dcb/tests/Sekiban.Dcb.MaterializedView.BinaryConsumer/bin/Release/net10.0/
           dotnet dcb/tests/Sekiban.Dcb.MaterializedView.BinaryConsumer/bin/Release/net10.0/Sekiban.Dcb.MaterializedView.BinaryConsumer.dll
 
