@@ -69,6 +69,40 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WithoutLiveWaiter_TimerStillNeedsFiveEmptyBatches(bool timeOut)
+    {
+        var grain = await FreshAsync();
+        var ticks = 0;
+        var verified = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var hook = CatchUpProductionTestHooks.Register(
+            Sekiban.Dcb.ServiceId.DefaultServiceIdProvider.DefaultServiceId, CountProjector.MultiProjectorName,
+            async (point, _) =>
+            {
+                if (point == CatchUpProductionHookPoint.BackgroundEnteredGate)
+                {
+                    Interlocked.Increment(ref ticks);
+                    await release.Task;
+                }
+                if (point == CatchUpProductionHookPoint.InvocationBeforeRead)
+                    verified.TrySetResult(Volatile.Read(ref ticks));
+            });
+        try
+        {
+            if (timeOut)
+            {
+                var result = await grain.GetStateAsync().AsResultBoxAsync();
+                Assert.Contains(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, result.GetException().Message);
+            }
+            Assert.True((await grain.GetStatusAsync()).FirstQueryCatchUpPending);
+        }
+        finally { release.TrySetResult(); }
+        Assert.Equal(6, await verified.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+    }
+
+    [Theory]
     [InlineData("state")]
     [InlineData("snapshot")]
     [InlineData("scalar")]
@@ -220,6 +254,36 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
             Assert.True(settlementCompleted);
             Assert.Equal(0, startsBeforeSettlement);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ColdQueries_VerifyAfterFirstEmptyTick(bool concurrent)
+    {
+        Env.WaitMs = 5000;
+        var grain = await FreshAsync();
+        var ticks = 0;
+        var ticksAtVerification = 0;
+        using var hook = CatchUpProductionTestHooks.Register(
+            Sekiban.Dcb.ServiceId.DefaultServiceIdProvider.DefaultServiceId, CountProjector.MultiProjectorName,
+            (point, _) =>
+            {
+                if (point == CatchUpProductionHookPoint.BackgroundEnteredGate) Interlocked.Increment(ref ticks);
+                if (point == CatchUpProductionHookPoint.InvocationBeforeRead)
+                    Interlocked.CompareExchange(ref ticksAtVerification, Volatile.Read(ref ticks), 0);
+                return Task.CompletedTask;
+            });
+        var first = grain.GetStateAsync().AsResultBoxAsync();
+        if (concurrent)
+        {
+            var second = _client.GetGrain<IMultiProjectionGrain>(SecondProjector.MultiProjectorName);
+            var other = await second.GetStateAsync().AsResultBoxAsync().WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(3, ((SecondProjector)other.GetValue().Payload).Count);
+        }
+        var result = await first.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal(3, ((CountProjector)result.GetValue().Payload).Count);
+        Assert.Equal(2, Volatile.Read(ref ticksAtVerification));
     }
 
     [Fact]
@@ -472,6 +536,19 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
                 : ResultBox.FromValue(payload with { Count = payload.Count + 1 });
     }
 
+    [global::Orleans.GenerateSerializer]
+    public record SecondProjector : IMultiProjector<SecondProjector>
+    {
+        [global::Orleans.Id(0)]
+        public int Count { get; init; }
+        public static string MultiProjectorName => "g182-second";
+        public static string MultiProjectorVersion => "1.0.0";
+        public static SecondProjector GenerateInitialPayload() => new();
+        public static ResultBox<SecondProjector> Project(
+            SecondProjector payload, Event ev, List<ITag> tags, DcbDomainTypes domainTypes, SortableUniqueId safeWindowThreshold) =>
+            ResultBox.FromValue(payload with { Count = payload.Count + 1 });
+    }
+
     internal static class Env
     {
         public static int WaitMs { get; set; } = 100;
@@ -493,6 +570,7 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
             eventTypes.RegisterEventType<Counted>("Counted");
             var mp = new SimpleMultiProjectorTypes();
             mp.RegisterProjector<CountProjector>();
+            mp.RegisterProjector<SecondProjector>();
             var q = new SimpleQueryTypes();
             q.RegisterQuery<CountQuery>();
             q.RegisterListQuery<CountListQuery>();
