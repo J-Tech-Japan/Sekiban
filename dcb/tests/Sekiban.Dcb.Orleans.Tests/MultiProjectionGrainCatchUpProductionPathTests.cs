@@ -2270,11 +2270,18 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public string PeekCurrentSafeWindowThreshold() => SortableUniqueId.Generate(DateTime.UtcNow, Guid.Empty);
         public string GetProjectorVersion() => "v1";
 
-        public Task<bool> RewriteSnapshotVersionAsync(
+        public int RewriteCalls { get; private set; }
+
+        public async Task<bool> RewriteSnapshotVersionAsync(
             Stream source,
             Stream target,
             string newVersion,
-            CancellationToken cancellationToken) => throw new NotSupportedException();
+            CancellationToken cancellationToken)
+        {
+            RewriteCalls++;
+            await source.CopyToAsync(target, cancellationToken);
+            return true;
+        }
     }
 
     private class ProductionCatchUpEventStore : IEventStore

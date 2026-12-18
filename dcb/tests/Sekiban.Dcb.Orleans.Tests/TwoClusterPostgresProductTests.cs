@@ -343,6 +343,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
 
         var bUpsert = new GatingCheckpointStore.Gate { Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
         var aCommit = new GatingCheckpointStore.Gate { Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var replaySave = new GatingCheckpointStore.Gate { Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
         var bCommit = new GatingCheckpointStore.Gate { Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
         try
         {
@@ -431,10 +432,12 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             //     (row advances Active(gen1) once), the loser is ConditionRejected and refetches/rebuilds.
             var rowBeforeRace = await ReadRowAsync();
             Assert.True(rowBeforeRace.IsTombstoned);   // still open right up to the release
+            // The losing host must now replay. Park its subsequent ordinary upsert so the revision
+            // assertion measures only the two competing CommitRebuilt calls.
+            gateA.UpsertGate = gateB.UpsertGate = replaySave;
             aCommit.Release!.SetResult();
             bCommit.Release!.SetResult();
-            _ = await aDrive;
-            _ = await bState;   // now B's queries may resolve
+            await Task.WhenAny(Task.WhenAll(aDrive, bState), replaySave.Arrived.Task).WaitAsync(TimeSpan.FromMinutes(2));
             var final = await ReadRowAsync();
             Assert.True(final.IsActive);                                     // exactly one winner advanced the row
             Assert.Equal(1, final.Generation);
@@ -444,6 +447,10 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             Assert.Equal(2, final.Record!.EventsProcessed);
             Assert.True(final.Record.IsOffloaded);
             Assert.NotNull(Blob.TryGet(final.Record.OffloadKey!));          // the winning blob is readable
+
+            replaySave.Release!.SetResult();
+            _ = await aDrive;
+            _ = await bState;   // now B's queries may resolve
 
             // (7) After the release, B converges to the exact globally-earliest winner + safe state; the stale "team-2" is gone.
             var safeB = await PollSafeWinnerAsync(grainB, "earlier");
@@ -475,6 +482,7 @@ public class TwoClusterPostgresProductTests : IAsyncLifetime
             bUpsert.Release!.TrySetResult();
             aCommit.Release!.TrySetResult();
             bCommit.Release!.TrySetResult();
+            replaySave.Release!.TrySetResult();
         }
     }
 

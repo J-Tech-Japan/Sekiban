@@ -49,13 +49,14 @@ internal sealed class CheckpointMutationCoordinator
     public bool PendingRebuiltCommit { get; private set; }
 
     /// <summary>Reads the control-plane slot (capable stores only). Callers gate on this BEFORE binding any payload.</summary>
-    public Task<CheckpointSlot> ReadSlotAsync(string projectorName, string projectorVersion, CancellationToken ct = default) =>
-        _cas!.ReadCheckpointSlotAsync(projectorName, projectorVersion, ct);
+    // The async boundary also turns synchronous provider throws into capturable task failures.
+    public async Task<CheckpointSlot> ReadSlotAsync(string projectorName, string projectorVersion, CancellationToken ct = default) =>
+        await _cas!.ReadCheckpointSlotAsync(projectorName, projectorVersion, ct);
 
-    /// <summary>Adopts an ACTIVE slot on restore so the first persist CASes on its exact token (stale writers rejected).</summary>
+    /// <summary>Adopts an ACTIVE slot on restore so the first persist CASes on its exact token (stale writers rejected). An absent slot clears any previous token.</summary>
     public void AdoptActive(CheckpointSlot slot)
     {
-        AdoptedSlot = slot;
+        AdoptedSlot = slot.Exists ? slot : null;
         PendingRebuiltCommit = false;
     }
 
@@ -73,7 +74,8 @@ internal sealed class CheckpointMutationCoordinator
     ///     keep the legacy unconditional upsert. Returns a not-saved outcome on a rejected/failed CAS so the caller takes the
     ///     not-saved branch. MUST run inside the caller's external-store serialisation gate.
     /// </summary>
-    public async Task<CheckpointPersistOutcome> PersistAsync(MultiProjectionStateWriteRequest request, Stream stream, int offloadThreshold)
+    public async Task<CheckpointPersistOutcome> PersistAsync(
+        MultiProjectionStateWriteRequest request, Stream stream, int offloadThreshold, bool sameVersion)
     {
         if (_cas is null)
         {
@@ -84,11 +86,7 @@ internal sealed class CheckpointMutationCoordinator
         // The adopted slot is per (projectorName, projectorVersion). A request that targets a DIFFERENT version (a version
         // rewrite) is not governed by the adopted token: read that version's current slot fresh and CAS on it (Absent =>
         // a first-ever create). The adopted-token anti-recontamination applies only to same-version persists.
-        var adoptedMatchesRequest = AdoptedSlot?.Record is { } r
-            && string.Equals(r.ProjectorName, request.ProjectorName, StringComparison.Ordinal)
-            && string.Equals(r.ProjectorVersion, request.ProjectorVersion, StringComparison.Ordinal);
-
-        if (!adoptedMatchesRequest)
+        if (!sameVersion)
         {
             var freshSlot = await ReadSlotOrNullAsync(
                 _cas.ReadCheckpointSlotAsync(request.ProjectorName, request.ProjectorVersion, CancellationToken.None));
@@ -98,46 +96,39 @@ internal sealed class CheckpointMutationCoordinator
             var freshOutcome = await _cas.ConditionalUpsertAsync(request, stream, freshExpectation, offloadThreshold, CancellationToken.None);
             if (freshOutcome.Status == CheckpointCasStatus.Committed)
             {
-                AdoptedSlot = freshOutcome.ResultingSlot;
                 return CheckpointPersistOutcome.Committed;
             }
             return CheckpointPersistOutcome.NotSaved(freshOutcome.Cause ?? new InvalidOperationException(
                 $"Checkpoint CAS for version {request.ProjectorVersion} was {freshOutcome.Status}."));
         }
 
+        // Only own-version operations adopt slots. Never refresh a missing token before writing:
+        // a peer could have completed an entire rebuild since activation.
+        bool MatchesKey(MultiProjectionStateRecord record) =>
+            record.ProjectorName == request.ProjectorName && record.ProjectorVersion == request.ProjectorVersion;
+
+        // A metadata-free slot is scoped by the own-version read that supplied it.
+        if (AdoptedSlot?.Record is { } prior && !MatchesKey(prior)) AdoptActive(CheckpointSlot.Absent);
+        var held = AdoptedSlot is { Exists: true } slot ? slot : null;
+        var expectation = held is null ? CheckpointExpectation.Absent : CheckpointExpectation.FromSlot(held);
         // Rebuilt commit: this activation rebuilt over a tombstone — commit on the exact tombstone token (one atomic CAS
         // that also clears the tombstone).
-        if (PendingRebuiltCommit && AdoptedSlot is { IsTombstoned: true } tombstone)
-        {
-            var commit = await _cas.CommitRebuiltAsync(request, stream, CheckpointExpectation.FromSlot(tombstone), offloadThreshold, CancellationToken.None);
-            switch (commit.Status)
-            {
-                case CheckpointCasStatus.Committed:
-                    AdoptedSlot = commit.ResultingSlot;
-                    PendingRebuiltCommit = false;
-                    return CheckpointPersistOutcome.Committed;
-                case CheckpointCasStatus.ConditionRejected:
-                    // A peer rebuilt first (row is now Active at the bumped generation) OR re-tombstoned. Adopt the
-                    // current slot; if it is Active a peer's rebuilt commit is authoritative and ours is unnecessary.
-                    AdoptAfterRejection(commit.CurrentSlot);
-                    return CheckpointPersistOutcome.NotSaved(new InvalidOperationException(
-                        "Rebuilt-commit CAS was rejected (a peer moved the checkpoint); refetched and will re-evaluate."));
-                default:
-                    return CheckpointPersistOutcome.NotSaved(commit.Cause ?? new InvalidOperationException("Rebuilt-commit CAS failed."));
-            }
-        }
-
         // Normal persist: CAS on the adopted Active token, or a first-ever expected-absence create.
-        var expectation = AdoptedSlot is { IsActive: true } active
-            ? CheckpointExpectation.FromSlot(active)
-            : CheckpointExpectation.Absent;
-        var outcome = await _cas.ConditionalUpsertAsync(request, stream, expectation, offloadThreshold, CancellationToken.None);
+        var outcome = held is { IsTombstoned: true }
+            ? await _cas.CommitRebuiltAsync(request, stream, expectation, offloadThreshold, CancellationToken.None)
+            : await _cas.ConditionalUpsertAsync(request, stream, expectation, offloadThreshold, CancellationToken.None);
         switch (outcome.Status)
         {
             case CheckpointCasStatus.Committed:
-                AdoptedSlot = outcome.ResultingSlot;
+                // A post-commit refetch may already see a peer's next generation.
+                AdoptedSlot = outcome.ResultingSlot is { IsActive: true, Record: { } record } result
+                    && result.Generation == (held?.Generation ?? 0)
+                    && MatchesKey(record) ? result : null;
+                PendingRebuiltCommit = false;
                 return CheckpointPersistOutcome.Committed;
             case CheckpointCasStatus.ConditionRejected:
+                // A peer rebuilt first (row is now Active at the bumped generation) OR re-tombstoned. Adopt the
+                // current slot; if it is Active a peer's rebuilt commit is authoritative and ours is unnecessary.
                 AdoptAfterRejection(outcome.CurrentSlot);
                 return CheckpointPersistOutcome.NotSaved(new InvalidOperationException(
                     "Checkpoint CAS was rejected (a peer moved the shared row); refetched — no stale write applied."));
@@ -176,8 +167,7 @@ internal sealed class CheckpointMutationCoordinator
                 var outcome = await _cas.InvalidateWithTombstoneAsync(
                     projectorName, projectorVersion, CheckpointExpectation.FromSlot(slot), cancellationToken);
                 var resulting = outcome.ResultingSlot ?? outcome.CurrentSlot;
-                AdoptedSlot = resulting ?? slot;
-                PendingRebuiltCommit = true;
+                AdoptInvalidation(resulting);
                 if (outcome.Status is CheckpointCasStatus.ProviderFailure or CheckpointCasStatus.Corruption)
                 {
                     throw new InvalidOperationException(
@@ -186,8 +176,7 @@ internal sealed class CheckpointMutationCoordinator
             }
             else
             {
-                AdoptedSlot = slot.Exists ? slot : null;
-                PendingRebuiltCommit = slot.IsTombstoned;
+                AdoptInvalidation(slot);
             }
             return;
         }
@@ -292,15 +281,22 @@ internal sealed class CheckpointMutationCoordinator
     // beginning (never serving the stale local state), then commits the rebuilt checkpoint on the exact tombstone token.
     private void AdoptAfterRejection(CheckpointSlot? current)
     {
+        var held = AdoptedSlot;
+        // Only ordinary Active writer contention can continue serving the existing host.
+        if (held is { IsActive: true } && current is { IsActive: true } && current.Generation <= held.Generation)
+        {
+            AdoptActive(current);
+            return;
+        }
+        AdoptInvalidation(current);
+    }
+
+    // Invalidation changes the token without replacing the live host. Even a rejected
+    // invalidation or an indeterminate refetch must fence that host until replay.
+    private void AdoptInvalidation(CheckpointSlot? current)
+    {
         AdoptedSlot = current is { Exists: true } ? current : null;
-        if (current is { IsTombstoned: true })
-        {
-            PendingRebuiltCommit = true;
-            _armQueryBarrier();
-        }
-        else
-        {
-            PendingRebuiltCommit = false;
-        }
+        PendingRebuiltCommit = current is { IsTombstoned: true };
+        _armQueryBarrier();
     }
 }

@@ -199,8 +199,7 @@ public partial class MultiProjectionGrain
                 return;
             }
         }
-        var record = _multiProjectionStateStore is null ? null :
-            await _multiProjectionStateStore.GetLatestForVersionAsync(name, version, CancellationToken.None);
+        var record = await ReadRestoreRecordAsync(name, version, slot, CancellationToken.None);
         if (record != null)
         {
             if (_durableSnapshotPosition != record.LastSortableUniqueId) _restoreFailures = 0;
@@ -222,7 +221,8 @@ public partial class MultiProjectionGrain
             }
         }
 
-        if (slot is { IsActive: true }) _checkpointMutation!.AdoptActive(slot);
+        // A reload can observe absence after a previous restore held a token.
+        if (slot is not null) _checkpointMutation!.AdoptActive(slot);
         ResetHostProgress();
         _host = candidate;
         _firstQueryGate.AllowSnapshotReads();
