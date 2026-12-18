@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Sekiban.Dcb.Actors;
+using Sekiban.Dcb.Runtime;
 using Sekiban.Dcb.MultiProjections;
 using Sekiban.Dcb.Orleans.Grains;
 using Sekiban.Dcb.Snapshots;
@@ -22,12 +25,14 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             return OmitSlotRecord ? slot with { Record = null } : slot;
         }
 
+        public Func<Task>? BeforeUpsert { get; set; }
         public bool FailCreate { get; set; }
 
         public override async Task<CheckpointCasOutcome> ConditionalUpsertAsync(MultiProjectionStateWriteRequest r,
             Stream s, CheckpointExpectation e, int o, CancellationToken ct = default)
         {
             Attempts.Add(e);
+            if (BeforeUpsert != null) await BeforeUpsert();
             if (FailCreate) return CheckpointCasOutcome.ProviderFailed(new IOException());
             var result = await base.ConditionalUpsertAsync(r, s, e, o, ct);
             return Refetch == null ? result : await Refetch(result);
@@ -108,6 +113,71 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.Equal(calls, Store.Attempts.Count);
             Assert.Equal(peer, await Read());
         }
+    }
+
+    [Fact]
+    public async Task WaitingQueryRejectsStaleHostAfterSameVersionPeerRebuild()
+    {
+        using var services = CreateNativeRebuildServices();
+        var factory = services.GetRequiredService<IProjectionActorHostFactory>();
+        var name = ForceFullResumeClusterTests.CountProjector.MultiProjectorName;
+        var version = ForceFullResumeClusterTests.CountProjector.MultiProjectorVersion;
+        var options = new GeneralMultiProjectionActorOptions
+        {
+            SafeWindowMs = 0, PersistIntervalSeconds = 0, SkipPersistWhenSafeCheckpointUnchanged = false
+        };
+        var events = CreateNativeRebuildEvents();
+        var host = factory.Create(name, options);
+        await host.AddSerializableEventsAsync([events[0]]);
+        var store = new InMemoryMultiProjectionStateStore();
+        var fence = new FenceStore(store);
+        var grain = CreateGrain(new CursorAwareProductionCatchUpEventStore(events), host,
+            processedEvents: [events[0]], actorOptions: options, hostFactory: factory, checkpointStore: fence);
+        SetPrivateField(grain, "_projectorName", name);
+        SetPrivateField(grain, "_grainKey", name);
+        SetPrivateField(grain, "_mergedActorOptions", options);
+        SetPrivateField(grain, "_hostIsPristine", false);
+        SetPrivateField(grain, "_subscriptionResolver", new InProcessSubscriptionResolver());
+        SetPrivateField(grain, "_testCatchUpTimer", (Func<IDisposable>)(() => new ManuallyTickedCatchUpTimer(grain)));
+        Assert.True(await grain.PersistStateAsync());
+        var active = await store.ReadCheckpointSlotAsync(name, version);
+
+        SetActiveCatchUp(grain, new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint));
+        var waiting = grain.GetStateAsync(waitForCatchUp: true);
+        Assert.False(waiting.IsCompleted);
+        var gate = GetPrivateField<FirstQueryCatchUpGate>(grain, "_firstQueryGate");
+        Assert.False(gate.IsPending);
+
+        // Rebuild after the timer's store-ahead check, just before its conditional write.
+        fence.BeforeUpsert = async () =>
+        {
+            fence.BeforeUpsert = null;
+            var tombstone = await store.InvalidateWithTombstoneAsync(name, version, CheckpointExpectation.FromSlot(active));
+            var peer = factory.Create(name, options);
+            await peer.AddSerializableEventsAsync(events);
+            peer.ForcePromoteAllBufferedEvents();
+            using var snapshot = new MemoryStream();
+            Assert.True(await peer.WriteSnapshotForPersistenceToStreamAsync(snapshot, false, 1000000, default));
+            snapshot.Position = 0;
+            var request = new MultiProjectionStateWriteRequest(name, version,
+                typeof(SerializableMultiProjectionStateEnvelope).FullName!, events[1].SortableUniqueIdValue,
+                2, false, null, null, 2, 2, "safe", DateTime.UtcNow, DateTime.UtcNow, "test", null);
+            var rebuilt = await store.CommitRebuiltAsync(request, snapshot,
+                CheckpointExpectation.FromSlot(tombstone.ResultingSlot!), 1000000);
+            Assert.Equal(CheckpointCasStatus.Committed, rebuilt.Status);
+        };
+
+        // The timer's persist loses its CAS while the query is waiting for catch-up.
+        await grain.PersistStateAsync();
+        Assert.Same(host, GetPrivateField<object>(grain, "_staleCheckpointHost"));
+        Assert.True(gate.IsPending);
+        SetActiveCatchUp(grain, null);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => waiting);
+        Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, error.Message);
+
+        var state = await grain.GetStateAsync(false);
+        Assert.Equal(2, Assert.IsType<ForceFullResumeClusterTests.CountProjector>(state.Payload).Count);
+        Assert.False(gate.IsPending);
     }
 
     [Fact]

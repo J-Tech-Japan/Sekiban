@@ -1616,7 +1616,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         if (ReloadBlocked)
             return _externalRebuild || _needDurableRebuild || HasPendingDurableRebuildObligation()
-                ? CreateTombstoneRebuildPendingException() : StaleReloadBlock();
+                ? CreateTombstoneRebuildPendingException() : StaleCheckpointBlock();
         // Preserve the durable runtime rebuild, including a stale host's own retrograde invalidation.
         if (_host is IRebuildSignalingHost { RebuildRequired: true })
         {
@@ -2596,14 +2596,19 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
     }
 
-    private InvalidOperationException? StaleReloadBlock() =>
-        ReloadBlocked && IsStaleCheckpointHost(_host)
-            ? new InvalidOperationException($"{MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix} checkpoint reload in progress.")
-            : null;
+    private Exception? StaleCheckpointBlock()
+    {
+        if (!IsStaleCheckpointHost(_host)) return null;
+        // Preserve the live fault a query would have observed without reading the stale payload.
+        if (!ReloadBlocked && _host?.CurrentFault is { } fault)
+            return new SekibanProjectionFaultException(fault);
+        return new InvalidOperationException(
+            $"{MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix} checkpoint reload in progress.");
+    }
 
     private IProjectionActorHost CaptureQueryHost()
     {
-        if (StaleReloadBlock() is { } error) throw error;
+        if (StaleCheckpointBlock() is { } error) throw error;
         // Subscription or catch-up may have yielded to a durable rebuild after the initial barrier.
         if (_needDurableRebuild || (_externalRebuild && _firstQueryGate.IsPending))
             throw CreateTombstoneRebuildPendingException();
