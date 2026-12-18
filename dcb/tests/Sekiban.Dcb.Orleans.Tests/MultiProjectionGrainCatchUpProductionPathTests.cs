@@ -698,14 +698,15 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         else if (owner == "settlement") SetPrivateField(grain, "_boundedGateSettlement", releaseOwner.Task);
         else if (owner == "initiation") InvokePrivate(grain, "ObserveCatchUpRestart", [releaseOwner.Task]);
 
-        // Activation resolves the catch-up store; this harness skips activation, so resolve it here.
-        InvokePrivate(grain, "GetCatchUpEventStore", []);
+        // This harness skips activation, so the catch-up store is still unresolved here: the bounded head capture
+        // must still start (off the grain turn) without resolving or caching the store.
         var pending = await grain.GetSnapshotJsonAsync().AsResultBoxAsync();
         Assert.False(pending.IsSuccess);
         Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, pending.GetException().Message);
         Assert.Same(progress, GetPrivateFieldValue(grain, "_catchUpProgress"));
         Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
         Assert.Equal(1, store.HeadReadCalls); // One bounded head capture, no invocation replay.
+        Assert.Null(GetPrivateFieldValue(grain, "_resolvedCatchUpEventStore"));
         Assert.Equal(0, store.ReadCalls);
 
         SetPrivateField(grain, "_catchUpTimer", null);

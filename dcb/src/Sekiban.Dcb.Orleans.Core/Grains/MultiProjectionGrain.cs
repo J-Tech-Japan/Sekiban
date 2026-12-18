@@ -642,6 +642,28 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     ///     3) Injected IEventStore fallback.
     ///     The result is cached for the grain's lifetime after first resolution.
     /// </summary>
+    // Head reader for a bounded first query. It never resolves or caches the catch-up store on the grain turn:
+    // when the store is not resolved yet, the thread-pool capture builds a read-only store for this one head read
+    // from values captured here (the same choice GetCatchUpEventStore would make), so a slow or failing store
+    // factory can neither block the caller nor touch grain state. Failures mean no trigger.
+    private Func<Task<string>> CreateBoundedHeadReader()
+    {
+        if (_resolvedCatchUpEventStore is { } resolved) return () => resolved.GetLatestSortableUniqueIdAsync();
+        var serviceId = GetIdentity().ServiceId;
+        var injected = _eventStore;
+        var factory = _eventStoreFactory;
+        var provider = _serviceIdProvider;
+        return () =>
+        {
+            IEventStore store = injected is HybridEventStore
+                ? factory is not null && !string.Equals(provider.GetCurrentServiceId(), serviceId, StringComparison.Ordinal)
+                    ? factory.CreateForService(serviceId)
+                    : injected
+                : factory?.CreateForService(serviceId) ?? injected;
+            return store.GetLatestSortableUniqueIdAsync();
+        };
+    }
+
     private IEventStore GetCatchUpEventStore()
     {
         if (_resolvedCatchUpEventStore != null)
@@ -4233,10 +4255,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var waiters = _boundedWaiters;
         try
         {
-            // The head capture is optional: use the catch-up store only if it is already resolved, so a
-            // cold store factory can never block or fail this bounded caller. Unresolved means no trigger.
-            var headStore = _resolvedCatchUpEventStore;
-            waiters.Register(deadline, headStore is null ? null : () => headStore.GetLatestSortableUniqueIdAsync());
+            waiters.Register(deadline, CreateBoundedHeadReader());
             if (!HasLiveProjectionFault)
             {
                 KickGateProgressIfNeeded(forceFull: _boundedFullReplayArmGeneration == generation);
@@ -5140,15 +5159,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 if (external) return; // Retry on the next tick without counting an empty tail.
             }
             ResetCatchUpFailureTracking();
-
-            // A waiter that registered before the catch-up store was resolved has no head capture yet.
-            // This tick has resolved the store through its own read, so start the capture here; a later
-            // empty tick can then use it. Nothing happens without a live waiter.
-            if (BoundedWaitPending && generation == _firstQueryGate.ArmGeneration &&
-                _resolvedCatchUpEventStore is { } tickHeadStore)
-            {
-                _boundedWaiters?.EnsureCapture(generation, () => tickHeadStore.GetLatestSortableUniqueIdAsync());
-            }
 
             if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
             {

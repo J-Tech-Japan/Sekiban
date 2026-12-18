@@ -14,21 +14,13 @@ public partial class MultiProjectionGrain
         private Task<string?>? _head;
         internal int Generation => generation;
 
-        // A later waiter starts the capture if the store was not resolved for earlier ones.
-        internal void Register(Stopwatch waiter, Func<Task<string>>? readHead)
+        internal void Register(Stopwatch waiter, Func<Task<string>> readHead)
         {
             _active.Add(waiter);
-            if (readHead is not null) _head ??= CaptureAsync(readHead);
+            _head ??= CaptureAsync(readHead);
         }
 
         internal void Remove(Stopwatch waiter) => _active.Remove(waiter);
-
-        // Starts the capture from a timer turn when a live waiter exists but none was started.
-        internal void EnsureCapture(int currentGeneration, Func<Task<string>> readHead)
-        {
-            if (generation != currentGeneration || _head is not null) return;
-            if (_active.Any(waiter => waiter.ElapsedMilliseconds < budgetMs)) _head = CaptureAsync(readHead);
-        }
 
         // Never await this hint in a poll. A replacement generation owns a separate
         // task, so a late result cannot overwrite its head. The provider call runs on the
