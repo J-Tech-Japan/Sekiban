@@ -18,7 +18,8 @@ public partial class MultiProjectionGrain
     private bool ExternalRecoveryBlockedByFault =>
         HasLiveProjectionFault || _stateStore.Committed.FaultEventId is not null;
     private bool ReloadBlocked => _reloadInProgress || _host is IRebuildSignalingHost { ExternalValueReloadRequired: true };
-    private bool CanReadWhileReloading => ReloadBlocked && !_externalRebuild && !_needDurableRebuild &&
+    private bool CanReadWhileReloading => ReloadBlocked && !IsStaleCheckpointHost(_host) &&
+        !_externalRebuild && !_needDurableRebuild &&
         !HasPendingDurableRebuildObligation();
     private CatchUpProgress? _readingRun;
     private bool _reloadInProgress;

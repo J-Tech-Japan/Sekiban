@@ -282,6 +282,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("contained-overflow")]
     [InlineData("refresh-enumeration-failure")]
     [InlineData("refresh-read-failure")]
+    [InlineData("stale-active-reload")]
     [InlineData("healthy-duplicate")]
     [InlineData("restored-deactivate")]
     [InlineData("restored-persist")]
@@ -365,6 +366,46 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        if (scenario == "stale-active-reload")
+        {
+            await grain.AddEventsAsync([events[0]]);
+            Assert.True(await grain.PersistStateAsync());
+            var active = await snapshots.ReadCheckpointSlotAsync(name, "1");
+            var record = active.Record!;
+            await using var stream = await snapshots.OpenStateDataReadStreamAsync(record);
+            // A peer completes a rebuild at the same cursor while this host advances.
+            await grain.AddEventsAsync([events[1]]);
+            var tombstone = (await snapshots.InvalidateWithTombstoneAsync(name, "1",
+                CheckpointExpectation.FromSlot(active))).ResultingSlot!;
+            var request = new MultiProjectionStateWriteRequest(
+                name, "1", record.PayloadType, record.LastSortableUniqueId, record.EventsProcessed,
+                record.IsOffloaded, record.OffloadKey, record.OffloadProvider, record.OriginalSizeBytes,
+                record.CompressedSizeBytes, record.SafeWindowThreshold, record.CreatedAt, record.UpdatedAt,
+                record.BuildSource, record.BuildHost);
+            var peer = (await snapshots.CommitRebuiltAsync(request, stream, CheckpointExpectation.FromSlot(tombstone), int.MaxValue)).ResultingSlot!;
+            Assert.True(peer.IsActive && peer.Generation > active.Generation);
+            await grain.PersistStateAsync();
+            var coordinator = GetPrivateField<object>(grain, "_checkpointMutation");
+            Assert.Equal(peer, coordinator.GetType().GetProperty("AdoptedSlot")!.GetValue(coordinator));
+            Assert.Equal(false, coordinator.GetType().GetProperty("PendingRebuiltCommit")!.GetValue(coordinator));
+            var stale = GetPrivateField<IProjectionActorHost>(grain, "_host");
+            Assert.Same(stale, GetPrivateField<IProjectionActorHost>(grain, "_staleCheckpointHost"));
+
+            memory.SetUnavailable(true);
+            await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[2]]));
+            Assert.True(GetPrivateField<bool>(grain, "_reloadInProgress"));
+            Assert.False(persistent.State.RebuildRequired);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(Query);
+            Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, error.Message);
+
+            memory.SetUnavailable(false);
+            memory.Set("one", ExternalValue.Present("X"));
+            await Reload();
+            Assert.NotSame(stale, GetPrivateField<IProjectionActorHost>(grain, "_host"));
+            for (var i = 0; i < 6 && (await grain.GetCatchUpStatusAsync()).IsActive; i++) await Tick();
+            Assert.Equal("VXX", await Query());
+            return;
+        }
         if (scenario is "reload-mismatch" or "reload-missing" or "reload-no-record")
         {
             await grain.AddEventsAsync([events[1]]);

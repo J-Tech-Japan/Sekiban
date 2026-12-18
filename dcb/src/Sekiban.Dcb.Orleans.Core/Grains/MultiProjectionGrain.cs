@@ -1616,7 +1616,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         if (ReloadBlocked)
             return _externalRebuild || _needDurableRebuild || HasPendingDurableRebuildObligation()
-                ? CreateTombstoneRebuildPendingException() : null;
+                ? CreateTombstoneRebuildPendingException() : StaleReloadBlock();
         // Preserve the durable runtime rebuild, including a stale host's own retrograde invalidation.
         if (_host is IRebuildSignalingHost { RebuildRequired: true })
         {
@@ -2596,8 +2596,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
     }
 
+    private InvalidOperationException? StaleReloadBlock() =>
+        ReloadBlocked && IsStaleCheckpointHost(_host)
+            ? new InvalidOperationException($"{MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix} checkpoint reload in progress.")
+            : null;
+
     private IProjectionActorHost CaptureQueryHost()
     {
+        if (StaleReloadBlock() is { } error) throw error;
         // Subscription or catch-up may have yielded to a durable rebuild after the initial barrier.
         if (_needDurableRebuild || (_externalRebuild && _firstQueryGate.IsPending))
             throw CreateTombstoneRebuildPendingException();
