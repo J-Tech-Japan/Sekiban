@@ -445,6 +445,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             ? null
             : new CheckpointMutationCoordinator(multiProjectionStateStore, () =>
             {
+                _staleCheckpointHost = _host;
                 _orderedRebuildFromFreshHost = false;
                 _firstQueryGate.Arm();
             });
@@ -1615,7 +1616,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         if (ReloadBlocked)
             return _externalRebuild || _needDurableRebuild || HasPendingDurableRebuildObligation()
-                ? CreateTombstoneRebuildPendingException() : null;
+                ? CreateTombstoneRebuildPendingException() : StaleCheckpointBlock();
         // Preserve the durable runtime rebuild, including a stale host's own retrograde invalidation.
         if (_host is IRebuildSignalingHost { RebuildRequired: true })
         {
@@ -2595,8 +2596,19 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
     }
 
+    private Exception? StaleCheckpointBlock()
+    {
+        if (!IsStaleCheckpointHost(_host)) return null;
+        // Preserve the live fault a query would have observed without reading the stale payload.
+        if (!ReloadBlocked && _host?.CurrentFault is { } fault)
+            return new SekibanProjectionFaultException(fault);
+        return new InvalidOperationException(
+            $"{MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix} checkpoint reload in progress.");
+    }
+
     private IProjectionActorHost CaptureQueryHost()
     {
+        if (StaleCheckpointBlock() is { } error) throw error;
         // Subscription or catch-up may have yielded to a durable rebuild after the initial barrier.
         if (_needDurableRebuild || (_externalRebuild && _firstQueryGate.IsPending))
             throw CreateTombstoneRebuildPendingException();
@@ -2955,9 +2967,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // stale writer is rejected rather than re-contaminating the shared row.
             var checkpointTombstoned = false;
             CheckpointSlot? activeSlotToAdopt = null;
+            CheckpointSlot? slot = null;
+            Exception? slotFailure = null;
             if (_checkpointMutation is { IsCapable: true })
             {
-                var (slot, slotFailure) = await TaskFailureCapture.CaptureAsync(
+                (slot, slotFailure) = await TaskFailureCapture.CaptureAsync(
                     _checkpointMutation.ReadSlotAsync(projectorName, projectorVersion, cancellationToken));
                 ThrowIfRestoreCancelled(cancellationToken, slotFailure);
                 if (slotFailure is null && slot is not null)
@@ -3019,11 +3033,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         "Restoring from external store (version match): {ProjectorName} v{ProjectorVersion}",
                         projectorName,
                         projectorVersion);
-                    var (latestRecord, stateStoreFailure) = await TaskFailureCapture.CaptureAsync(
-                        _multiProjectionStateStore.GetLatestForVersionAsync(
-                            projectorName,
-                            projectorVersion,
-                            cancellationToken));
+                    // Never fall back to a lifecycle-blind payload lookup after a failed slot read.
+                    var (latestRecord, stateStoreFailure) = slotFailure is null
+                        ? await TaskFailureCapture.CaptureAsync(ReadRestoreRecordAsync(projectorName, projectorVersion, slot, cancellationToken))
+                        : (null, slotFailure);
+                    if (stateStoreFailure is not null) activeSlotToAdopt = null;
 
                     ThrowIfRestoreCancelled(cancellationToken, stateStoreFailure);
                     if (stateStoreFailure is not null)
@@ -3601,6 +3615,28 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         string.Equals(committed.FaultEventId, request.FaultEventId, StringComparison.Ordinal) &&
         string.Equals(committed.FaultPosition, request.FaultPosition, StringComparison.Ordinal);
 
+    private sealed class CheckpointPayloadMismatchException()
+        : InvalidOperationException("Checkpoint payload does not match the active slot.");
+
+    private async Task<MultiProjectionStateRecord?> ReadRestoreRecordAsync(
+        string name, string version, CheckpointSlot? slot, CancellationToken cancellationToken)
+    {
+        // Absence follows the normal missing-record path, including the integrity watermark reset.
+        if (slot is { Exists: false } || _multiProjectionStateStore is null) return null;
+        var record = await _multiProjectionStateStore.GetLatestForVersionAsync(name, version, cancellationToken);
+        // The payload lookup may be weaker than the slot read. This checks metadata, not stream bytes.
+        // A null slot.Record keeps today's path (no metadata to match), so only a recorded Active slot treats a
+        // missing payload as a mismatch.
+        if (record is null && slot is { IsActive: true, Record: not null }) throw new CheckpointPayloadMismatchException();
+        if (record is not null && slot?.Record is { } expected && (
+            record.LastSortableUniqueId != expected.LastSortableUniqueId ||
+            record.EventsProcessed != expected.EventsProcessed ||
+            record.UpdatedAt != expected.UpdatedAt ||
+            record.OffloadKey != expected.OffloadKey))
+            throw new CheckpointPayloadMismatchException();
+        return record;
+    }
+
     // Invalidates the derived EXTERNAL snapshot (Postgres/Cosmos IMultiProjectionStateStore) for the current projector +
     // version, so a fresh activation cannot restore a pre-poison snapshot and the rebuild starts from the beginning.
     // Derived-state only — this never deletes authoritative events. A no-op when no external store is configured.
@@ -3670,21 +3706,18 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             var previousSlot = _checkpointMutation.AdoptedSlot;
             var heldGeneration = previousSlot?.Generation ?? 0;
             if (ReloadBlocked) return PersistAttempt.Completed(false);
-            var outcome = await _checkpointMutation.PersistAsync(request, stream, offloadThreshold);
+            var outcome = await _checkpointMutation.PersistAsync(request, stream, offloadThreshold, sameVersion);
             if (UsesExternalValues && outcome.Failure is null && sameVersion && snapshotHost != null)
                 _durableSnapshotPosition = request.LastSortableUniqueId;
             var result = outcome.Failure is { } persistFailure
                 ? PersistAttempt.Failed(persistFailure)
                 : PersistAttempt.Completed(true);
             var adoptedGeneration = _checkpointMutation.AdoptedSlot?.Generation ?? 0;
-            if (!result.IsSuccess && adoptedGeneration > heldGeneration && sameVersion &&
-                ReferenceEquals(writeHost, _host) && !_hostIsPristine && !IsStaleCheckpointHost(writeHost))
+            if (!result.IsSuccess && sameVersion && ReferenceEquals(writeHost, _host) && IsStaleCheckpointHost(writeHost))
             {
-                _staleCheckpointHost = writeHost;
-                _firstQueryGate.Arm();
                 _logger.LogWarning(
                     MultiProjectionLogEvents.StaleCheckpointHost,
-                    "[{ProjectorName}] Checkpoint rejection advanced generation {HeldGeneration} to {AdoptedGeneration}; host must replay before saving",
+                    "[{ProjectorName}] Checkpoint rejected (held generation {HeldGeneration}, observed {AdoptedGeneration}); host must replay before saving",
                     request.ProjectorName, heldGeneration, adoptedGeneration);
                 result = PersistAttempt.Failed(new ExternalPersistenceBlockedByStaleHostException());
             }
@@ -3719,6 +3752,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
 
         _host = CreateProjectionHost(GetProjectorName(), _mergedActorOptions ?? DefaultActorOptions);
+        // Keep the stale host blocked if creation throws. After assignment, host identity blocks it.
+        _staleCheckpointHost = null;
         _hostIsPristine = true;
         // Recreation is synchronous; friend observers for this notification must complete synchronously.
         CatchUpProductionTestHooks.PublishSynchronous(
@@ -3733,8 +3768,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         _retryExternalReplay = false;
         _restoredEventsProcessed = 0;
         _rebuildWarningLogged = false;
-        // The replaced host stays blocked as superseded; drop the reference so its state can be collected.
-        _staleCheckpointHost = null;
         _eventsProcessed = 0;
         ClearProcessedEventCache();
         _unsafeEventIds.Clear();
@@ -4790,7 +4823,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     public async Task<bool> OverwritePersistedStateVersionAsync(string newVersion)
     {
         using var applyLease = await EnterApplyAsync();
-        if (ReloadBlocked) return false;
+        if (ReloadBlocked || newVersion == _host?.GetProjectorVersion()) return false;
         try
         {
             var projectorName = GetProjectorName();

@@ -262,6 +262,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     }
 
     [Theory]
+    [InlineData("reload-mismatch")]
+    [InlineData("reload-missing")]
+    [InlineData("reload-no-record")]
     [InlineData("read-overflow")]
     [InlineData("read-failures")]
     [InlineData("processed-pending")]
@@ -279,6 +282,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [InlineData("contained-overflow")]
     [InlineData("refresh-enumeration-failure")]
     [InlineData("refresh-read-failure")]
+    [InlineData("stale-active-reload")]
     [InlineData("healthy-duplicate")]
     [InlineData("restored-deactivate")]
     [InlineData("restored-persist")]
@@ -331,6 +335,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var parkHead = scenario is "head-reload" or "head-rebuild";
         var lazyStore = parkHead || scenario == "refresh-enumeration-failure" ? new DualReadStore(committed) : null;
         var snapshots = new ParkedCheckpointReadStore();
+        var fence = new FenceStore(snapshots);
         var persistent = new RecordingPersistentState<MultiProjectionGrainState>();
         var retries = 0;
         MultiProjectionGrain Create()
@@ -339,6 +344,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 checkpointStore: scenario switch
                 {
                     "activation-duplicate-non-cas" => nonCas,
+                    "reload-mismatch" or "reload-missing" or "reload-no-record" => fence,
                     "corrupt" => new CorruptSnapshotStore(),
                     _ => snapshots
                 }, hostFactory: factory, persistentState: persistent);
@@ -360,6 +366,91 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
+        if (scenario == "stale-active-reload")
+        {
+            await grain.AddEventsAsync([events[0]]);
+            Assert.True(await grain.PersistStateAsync());
+            var active = await snapshots.ReadCheckpointSlotAsync(name, "1");
+            var record = active.Record!;
+            await using var stream = await snapshots.OpenStateDataReadStreamAsync(record);
+            // A peer completes a rebuild at the same cursor while this host advances.
+            await grain.AddEventsAsync([events[1]]);
+            var tombstone = (await snapshots.InvalidateWithTombstoneAsync(name, "1",
+                CheckpointExpectation.FromSlot(active))).ResultingSlot!;
+            var request = new MultiProjectionStateWriteRequest(
+                name, "1", record.PayloadType, record.LastSortableUniqueId, record.EventsProcessed,
+                record.IsOffloaded, record.OffloadKey, record.OffloadProvider, record.OriginalSizeBytes,
+                record.CompressedSizeBytes, record.SafeWindowThreshold, record.CreatedAt, record.UpdatedAt,
+                record.BuildSource, record.BuildHost);
+            var peer = (await snapshots.CommitRebuiltAsync(request, stream, CheckpointExpectation.FromSlot(tombstone), int.MaxValue)).ResultingSlot!;
+            Assert.True(peer.IsActive && peer.Generation > active.Generation);
+            await grain.PersistStateAsync();
+            var coordinator = GetPrivateField<object>(grain, "_checkpointMutation");
+            Assert.Equal(peer, coordinator.GetType().GetProperty("AdoptedSlot")!.GetValue(coordinator));
+            Assert.Equal(false, coordinator.GetType().GetProperty("PendingRebuiltCommit")!.GetValue(coordinator));
+            var stale = GetPrivateField<IProjectionActorHost>(grain, "_host");
+            Assert.Same(stale, GetPrivateField<IProjectionActorHost>(grain, "_staleCheckpointHost"));
+
+            memory.SetUnavailable(true);
+            await Assert.ThrowsAsync<ExternalValueUnavailableException>(() => grain.AddEventsAsync([events[2]]));
+            Assert.True(GetPrivateField<bool>(grain, "_reloadInProgress"));
+            Assert.False(persistent.State.RebuildRequired);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(Query);
+            Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, error.Message);
+
+            memory.SetUnavailable(false);
+            memory.Set("one", ExternalValue.Present("X"));
+            await Reload();
+            Assert.NotSame(stale, GetPrivateField<IProjectionActorHost>(grain, "_host"));
+            for (var i = 0; i < 6 && (await grain.GetCatchUpStatusAsync()).IsActive; i++) await Tick();
+            Assert.Equal("VXX", await Query());
+            return;
+        }
+        if (scenario is "reload-mismatch" or "reload-missing" or "reload-no-record")
+        {
+            await grain.AddEventsAsync([events[1]]);
+            Assert.True(await grain.PersistStateAsync());
+            var active = await snapshots.ReadCheckpointSlotAsync(name, "1");
+            Assert.True(active.IsActive);
+            fence.Attempts.Clear();
+            CheckpointCasStatus? firstStatus = null;
+            fence.Refetch = outcome =>
+            {
+                firstStatus ??= outcome.Status;
+                return Task.FromResult(outcome);
+            };
+            fence.OmitSlotRecord = scenario == "reload-no-record";
+            var payloadReads = 0;
+            snapshots.TransformRead = record =>
+            {
+                payloadReads++;
+                return scenario != "reload-mismatch"
+                    ? null : record! with { EventsProcessed = record!.EventsProcessed + 1 };
+            };
+            var previous = GetPrivateField<IProjectionActorHost>(grain, "_host");
+            SetPrivateField(grain, "_reloadInProgress", true);
+            await Reload();
+            Assert.NotSame(previous, GetPrivateField<IProjectionActorHost>(grain, "_host"));
+            Assert.Equal(1, payloadReads);
+            Assert.False(GetPrivateField<bool>(grain, "_reloadInProgress"));
+            var coordinator = GetPrivateField<object>(grain, "_checkpointMutation");
+            var adopted = coordinator.GetType().GetProperty("AdoptedSlot")!.GetValue(coordinator);
+            if (scenario == "reload-no-record")
+            {
+                Assert.False(GetPrivateField<bool>(grain, "_externalRebuild"));
+                Assert.Equal(active with { Record = null }, adopted);
+                return;
+            }
+            Assert.True(GetPrivateField<bool>(grain, "_externalRebuild"));
+            Assert.Null(adopted);
+            for (var i = 0; i < 6 && (await grain.GetCatchUpStatusAsync()).IsActive; i++) await Tick();
+            Assert.Equal("VV", await Query());
+            if (fence.Attempts.Count == 0) await grain.PersistStateAsync();
+            Assert.Equal(CheckpointExpectation.Absent, fence.Attempts.First());
+            Assert.Equal(CheckpointCasStatus.ConditionRejected, firstStatus);
+            Assert.Equal(0, retries);
+            return;
+        }
         if (activationDuplicate)
         {
             await grain.AddEventsAsync(events[..2]);

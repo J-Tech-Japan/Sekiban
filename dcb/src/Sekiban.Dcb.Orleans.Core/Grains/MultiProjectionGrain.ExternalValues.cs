@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.ExternalValues;
+using Sekiban.Dcb.MultiProjections;
 using Sekiban.Dcb.Runtime.Native;
 using Sekiban.Dcb.Storage.Checkpoints;
 
@@ -17,7 +18,8 @@ public partial class MultiProjectionGrain
     private bool ExternalRecoveryBlockedByFault =>
         HasLiveProjectionFault || _stateStore.Committed.FaultEventId is not null;
     private bool ReloadBlocked => _reloadInProgress || _host is IRebuildSignalingHost { ExternalValueReloadRequired: true };
-    private bool CanReadWhileReloading => ReloadBlocked && !_externalRebuild && !_needDurableRebuild &&
+    private bool CanReadWhileReloading => ReloadBlocked && !IsStaleCheckpointHost(_host) &&
+        !_externalRebuild && !_needDurableRebuild &&
         !HasPendingDurableRebuildObligation();
     private CatchUpProgress? _readingRun;
     private bool _reloadInProgress;
@@ -199,8 +201,20 @@ public partial class MultiProjectionGrain
                 return;
             }
         }
-        var record = _multiProjectionStateStore is null ? null :
-            await _multiProjectionStateStore.GetLatestForVersionAsync(name, version, CancellationToken.None);
+        MultiProjectionStateRecord? record;
+        try
+        {
+            record = await ReadRestoreRecordAsync(name, version, slot, CancellationToken.None);
+        }
+        catch (CheckpointPayloadMismatchException ex)
+        {
+            // The slot may belong to a concurrent writer. Replay without retiring it or retaining an old token.
+            _logger.LogWarning(ex, "Replaying after inconsistent checkpoint read for {ProjectorName}", name);
+            _checkpointMutation!.AdoptActive(CheckpointSlot.Absent);
+            RecreateHostForFullRebuild();
+            ArmBoundedFullReplayEpisode();
+            return;
+        }
         if (record != null)
         {
             if (_durableSnapshotPosition != record.LastSortableUniqueId) _restoreFailures = 0;
@@ -222,9 +236,11 @@ public partial class MultiProjectionGrain
             }
         }
 
-        if (slot is { IsActive: true }) _checkpointMutation!.AdoptActive(slot);
+        // A reload can observe absence after a previous restore held a token.
+        if (slot is not null) _checkpointMutation!.AdoptActive(slot);
         ResetHostProgress();
         _host = candidate;
+        _staleCheckpointHost = null;
         _firstQueryGate.AllowSnapshotReads();
         _hostIsPristine = record is null;
         _eventsProcessed = record?.EventsProcessed ?? 0;
