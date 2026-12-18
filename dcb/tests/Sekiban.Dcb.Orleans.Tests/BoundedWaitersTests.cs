@@ -73,4 +73,39 @@ public class BoundedWaitersTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!episode.ReachedHead(generation, cursor)) await Task.Delay(10, timeout.Token);
     }
+
+    [Fact]
+    public async Task UnresolvedStore_RegistersWithoutCapture_AndTimerStartsCaptureForLiveWaiter()
+    {
+        var episode = new MultiProjectionGrain.BoundedWaiters(1, 5000);
+        var waiter = Stopwatch.StartNew();
+        episode.Register(waiter, null);
+        Assert.False(episode.ReachedHead(1, "z"));
+        var reads = 0;
+        episode.EnsureCapture(2, () => { reads++; return Task.FromResult("a"); });
+        Assert.Equal(0, reads);
+        episode.EnsureCapture(1, () => { reads++; return Task.FromResult("a"); });
+        episode.EnsureCapture(1, () => { reads++; return Task.FromResult("a"); });
+        await WaitUntilAsync(() => episode.ReachedHead(1, "a"));
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public void EnsureCapture_WithoutLiveWaiter_DoesNothing()
+    {
+        var episode = new MultiProjectionGrain.BoundedWaiters(1, 5000);
+        var reads = 0;
+        episode.EnsureCapture(1, () => { reads++; return Task.FromResult("a"); });
+        Assert.Equal(0, reads);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var watch = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5));
+            await Task.Delay(10);
+        }
+    }
 }

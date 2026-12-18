@@ -698,6 +698,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         else if (owner == "settlement") SetPrivateField(grain, "_boundedGateSettlement", releaseOwner.Task);
         else if (owner == "initiation") InvokePrivate(grain, "ObserveCatchUpRestart", [releaseOwner.Task]);
 
+        // Activation resolves the catch-up store; this harness skips activation, so resolve it here.
+        InvokePrivate(grain, "GetCatchUpEventStore", []);
         var pending = await grain.GetSnapshotJsonAsync().AsResultBoxAsync();
         Assert.False(pending.IsSuccess);
         Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, pending.GetException().Message);
