@@ -999,6 +999,39 @@ WRITER and READER is upgraded. On **SQLite**, the legacy `INSERT OR REPLACE` ups
 the row and therefore RESETS the control columns — a pre-G20 writer erases a tombstone. Roll all
 clusters/writers to 10.8.0 before relying on the cross-cluster guarantee.
 
+### Known limits
+
+Activation skips payload lookup on a failed or absent slot read. It replays events if the payload
+metadata disagrees with the Active slot. Without a verified token for its own version, the grain
+can only create an absent row. A rewrite to the live version is refused.
+
+- **Cosmos consistency (j).** Slot reads use the account default. ETag CAS protects writes, but
+  activation can see a pre-tombstone Active slot and serve invalidated state until an actual CAS
+  is rejected. A stale rejection refetch showing Active at the held generation looks like ordinary
+  writer contention. Detection requires a sufficiently current refetch. Use Session or stronger.
+- **Two reads (i′).** For any existing slot, even when `slot.Record` is null, a tombstone between
+  the slot and payload reads can escape detection until the next actual CAS rejects the write and
+  the grain adopts the observed slot. Queries can serve invalidated state meanwhile. Unchanged
+  checkpoints and saves refused by the safe-event-count guard skip CAS and never check the slot.
+  A quiet projector can remain stale until a real write or reactivation.
+- **Weak payload reads.** Matching metadata cannot bind the stream bytes. With DynamoDB's default
+  `UseConsistentReads = false` or weak Cosmos consistency, older invalidated bytes can carry the
+  current token and the next CAS can overwrite a peer's rebuild. Clusters sharing a store should
+  set `UseConsistentReads = true` on DynamoDB and use Session or stronger on Cosmos.
+- **Concurrent rebuilds (k).** Adopting an existing tombstone does not increment the generation.
+  Clusters starting retrograde rebuilds together can retain different in-memory states until a
+  later rebuild reconciles them.
+- **Version scope (m).** Each tombstone belongs to one projector name and version. A new version
+  starts without a slot and replays all events.
+- **Reset race.** An operator reset can invalidate a peer's freshly rebuilt external snapshot.
+  This costs one more full rebuild and cannot reintroduce invalid data.
+- **In-doubt commits.** After transport failure, a resolver such as Cosmos `CheckpointInDoubtResolver`
+  can credit a peer's Active rebuild at the same position and event count to this host. The host
+  keeps its own state. Both cover the same events, so only differences in snapshot bytes are exposed.
+- **Operator rewrites.** `GetLatestForVersionAsync` ignores lifecycle and can copy invalidated data
+  from a tombstoned source. A fresh target token also permits overwriting a peer's completed rebuild.
+  Run rewrites only when no other cluster is rebuilding the target. Rebuild the target if either occurs.
+
 ## Executor size-gate measurement boundary
 
 An executor storage policy is valid only when the provider supplies the actual storage-item encoder or a certified
