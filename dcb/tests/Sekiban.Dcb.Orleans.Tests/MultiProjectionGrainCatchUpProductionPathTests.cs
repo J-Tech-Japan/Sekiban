@@ -171,6 +171,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class ParkedCheckpointReadStore : Sekiban.Dcb.Testing.InMemoryMultiProjectionStateStore,
         IMultiProjectionStateStore
     {
+        public Func<MultiProjectionStateRecord?, MultiProjectionStateRecord?>? TransformRead { get; set; }
         public bool ParkNextRead { get; set; }
         public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -184,8 +185,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 ReadEntered.TrySetResult();
                 await ReleaseRead.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
             }
-            return await base.GetLatestForVersionAsync(projectorName, projectorVersion, cancellationToken)
+            var record = await base.GetLatestForVersionAsync(projectorName, projectorVersion, cancellationToken)
                 .WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
+            return TransformRead is null ? record : TransformRead(record);
         }
     }
 
@@ -2044,13 +2046,22 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     private sealed class ProductionCatchUpProjectionHostFactory(IProjectionActorHost host) : IProjectionActorHostFactory
     {
+        public bool FailNextCreate { get; set; }
+
         public IProjectionActorHost Create(
             string projectorName,
             GeneralMultiProjectionActorOptions? options = null,
-            Microsoft.Extensions.Logging.ILogger? logger = null) =>
-            host is ProductionCatchUpProjectionHost { RebuildRequired: true }
+            Microsoft.Extensions.Logging.ILogger? logger = null)
+        {
+            if (FailNextCreate)
+            {
+                FailNextCreate = false;
+                throw new InvalidOperationException("Injected host creation failure");
+            }
+            return host is ProductionCatchUpProjectionHost { RebuildRequired: true }
                 ? new ProductionCatchUpProjectionHost { AllowApply = true, FailInitialStateRead = false }
                 : host;
+        }
     }
 
     private sealed record DeterministicMaterializedProjection(
@@ -2273,11 +2284,18 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public string PeekCurrentSafeWindowThreshold() => SortableUniqueId.Generate(DateTime.UtcNow, Guid.Empty);
         public string GetProjectorVersion() => "v1";
 
-        public Task<bool> RewriteSnapshotVersionAsync(
+        public int RewriteCalls { get; private set; }
+
+        public async Task<bool> RewriteSnapshotVersionAsync(
             Stream source,
             Stream target,
             string newVersion,
-            CancellationToken cancellationToken) => throw new NotSupportedException();
+            CancellationToken cancellationToken)
+        {
+            RewriteCalls++;
+            await source.CopyToAsync(target, cancellationToken);
+            return true;
+        }
     }
 
     private class ProductionCatchUpEventStore : IEventStore

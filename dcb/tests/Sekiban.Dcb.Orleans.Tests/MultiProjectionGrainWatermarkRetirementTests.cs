@@ -66,6 +66,105 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
     }
 
     [Theory]
+    [InlineData("throw", false)]
+    [InlineData("throw", true)]
+    [InlineData("fault", false)]
+    [InlineData("fault", true)]
+    [InlineData("absent", false)]
+    [InlineData("absent", true)]
+    [InlineData("absent", false, "created")]
+    [InlineData("absent", false, "tombstone")]
+    [InlineData("fault", false, "created")]
+    [InlineData("fault", false, "tombstone")]
+    [InlineData("position", false)]
+    [InlineData("count", false)]
+    [InlineData("updated", false)]
+    [InlineData("updated", true)]
+    [InlineData("offload", false)]
+    [InlineData("missing", false)]
+    [InlineData("missing", true)]
+    [InlineData("between", false)]
+    public async Task RestoreFence_ReplaysWithoutUnverifiedPayloadAndRejectsPeerOverwrite(
+        string race, bool external, string stage = "rebuilt")
+    {
+        const string name = "restore-fence";
+        _harness.UseCapableStore = true;
+        _harness.ExternalValues = external;
+        _harness.SkipUnchanged = false;
+        var events = BuildEvents(10);
+        await _harness.SeedKnownPresentCheckpointAsync(name, 1, events);
+        var store = _harness.CapableStore;
+        if (race is "absent" or "fault")
+            Assert.True(await _harness.StateStore.Inner.DeleteAsync(name, "v1"));
+        store.Race = race;
+        store.PeerStage = stage;
+        store.Replayed = () => _harness.Hosts.Any(h => h.AppliedEventIds.Count > 0);
+        var grain = _cluster.Client.GetGrain<IMultiProjectionGrain>(name);
+        var health = await grain.GetHealthStatusAsync();
+        Assert.Equal(race switch
+        {
+            "absent" => StateRestoreSource.FullCatchUp,
+            "between" => StateRestoreSource.ExternalStore,
+            _ => StateRestoreSource.Failed
+        }, health.StateRestoreSource);
+        if (race != "between") await WaitUntilAsync(store.Replayed, TimeSpan.FromSeconds(15));
+        await WaitUntilAsync(() => _harness.LoggerProvider.Messages.Any(m => m.Contains("Catch-up completed")),
+            TimeSpan.FromSeconds(30), () => string.Join(" | ", _harness.LoggerProvider.Messages.TakeLast(8)));
+        var host = Assert.Single(_harness.Hosts);
+        Assert.Equal(race == "between" ? 1 : 0, host.RestoreCalls);
+        if (race != "between") Assert.Equal(events.Select(e => e.Id), host.AppliedEventIds);
+        Assert.Equal(race is "throw" or "fault" or "absent" ? 0 : 1, store.RestoreReads);
+        host.ForceSafeVersion(11);
+        _ = await grain.PersistStateAsync().AsResultBoxAsync();
+        var attempt = Assert.Single(store.Attempts);
+        Assert.Equal(race != "between", attempt.Expected.ExpectAbsent);
+        Assert.Equal(CheckpointCasStatus.ConditionRejected, attempt.Result.Status);
+        Assert.Equal(store.Peer, attempt.Result.CurrentSlot);
+        _ = await grain.PersistStateAsync().AsResultBoxAsync();
+        Assert.Single(store.Attempts);
+        Assert.Equal(store.Peer, await _harness.StateStore.Inner.ReadCheckpointSlotAsync(name, "v1"));
+    }
+
+    [Fact]
+    public async Task RestoreFence_ActiveSlotWithoutRecordOrPayloadResetsWatermarkAndAdoptsToken()
+    {
+        const string name = "restore-no-record";
+        _harness.UseCapableStore = true;
+        _harness.SkipUnchanged = false;
+        await _harness.SeedKnownPresentCheckpointAsync(name, 1, BuildEvents(10));
+        var active = await _harness.StateStore.Inner.ReadCheckpointSlotAsync(name, "v1");
+        Assert.True(active.IsActive);
+        var store = _harness.CapableStore;
+        store.Race = "no-record";
+        store.Replayed = () => _harness.Hosts.Any(h => h.AppliedEventIds.Count > 0);
+
+        var grain = _cluster.Client.GetGrain<IMultiProjectionGrain>(name);
+        Assert.Equal(StateRestoreSource.FullCatchUp, (await grain.GetHealthStatusAsync()).StateRestoreSource);
+        Assert.Equal(1, store.RestoreReads);
+        Assert.True(IsRetiredState(_harness.ProviderStorage.Get(name)!));
+        await WaitUntilAsync(() => !store.Attempts.IsEmpty, TimeSpan.FromSeconds(15));
+        var first = store.Attempts.First();
+        Assert.Equal(CheckpointExpectation.FromSlot(active), first.Expected);
+        Assert.Equal(CheckpointCasStatus.Committed, first.Result.Status);
+    }
+
+    [Fact]
+    public async Task RestoreFence_NewVersionClearsOldWatermarkAndCanPersist()
+    {
+        const string name = "restore-new-version";
+        _harness.UseCapableStore = true;
+        _harness.Version = "v2";
+        await _harness.SeedKnownPresentCheckpointAsync(name, 10_000, BuildEvents(10));
+        var grain = _cluster.Client.GetGrain<IMultiProjectionGrain>(name);
+        Assert.NotEqual(StateRestoreSource.Failed, (await grain.GetHealthStatusAsync()).StateRestoreSource);
+        await WaitUntilAsync(() => _harness.Hosts.Any(h => h.AppliedEventIds.Count == 10), TimeSpan.FromSeconds(15));
+        Assert.True(_harness.ProviderStorage.Get(name)!.LastGoodSafeVersion < 10_000);
+        Assert.Single(_harness.Hosts).ForceSafeVersion(11);
+        await grain.PersistStateAsync();
+        Assert.Equal(11, (await _harness.StateStore.Inner.ReadCheckpointSlotAsync(name, "v2")).Record!.EventsProcessed);
+    }
+
+    [Theory]
     [InlineData("query-result", false, false)]
     [InlineData("query-throw", false, false)]
     [InlineData("open-result", false, false)]
@@ -74,6 +173,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
     [InlineData("host-throw", false, false)]
     [InlineData("dispose", false, false)]
     [InlineData("slot-result", false, false)]
+    [InlineData("slot-throw", false, false)]
     [InlineData("host-result", false, true)]
     [InlineData("host-throw", false, true)]
     [InlineData("dispose", true, false)]
@@ -1091,6 +1191,8 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
         public ConcurrentBag<ObservingNativeProjectionHost> NativeHosts { get; } = new();
         public RecordingLoggerProvider LoggerProvider { get; } = new();
         public RestoreBehavior RestoreBehavior { get; set; }
+        public bool ExternalValues { get; set; }
+        public string Version { get; set; } = "v1";
         public bool UseNativeHost { get; set; }
         public StateStreamBehavior StreamBehavior
         {
@@ -1149,6 +1251,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
                 DateTime.UtcNow,
                 "G38_TEST_SEED",
                 "test");
+            CapableStore.Seed = request;
             await StateStore.SeedAsync(request, [1]);
             ProviderStorage.Seed(
                 projectorName,
@@ -1355,8 +1458,12 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
         int RealAllSafeEventsCountAfterCompaction,
         bool DurableIntermediateCheckpointWasCommittedBeforeCompaction);
 
-    private sealed class WatermarkProjectionHost(WatermarkHarness harness, string projectorName) : IProjectionActorHost
+    private sealed class WatermarkProjectionHost(WatermarkHarness harness, string projectorName) : IProjectionActorHost, IRebuildSignalingHost
     {
+        public bool UsesExternalValues => harness.ExternalValues;
+        public bool RebuildRequired => false;
+        public string? RebuildOffendingEventId => null;
+        public string? RebuildOffendingPosition => null;
         private readonly object _gate = new();
         private readonly List<Guid> _appliedEventIds = [];
         private string? _safePosition;
@@ -1399,7 +1506,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
             var safeVersion = _forcedSafeVersion >= 0 ? _forcedSafeVersion : _appliedEventIds.Count;
             return Task.FromResult(new ProjectionStateMetadata(
                 ProjectorName,
-                "v1",
+                harness.Version,
                 true,
                 0,
                 null,
@@ -1412,7 +1519,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
             Task.FromResult<MultiProjectionState>(new MultiProjectionState(
                 new TestProjectionPayload(),
                 ProjectorName,
-                "v1",
+                harness.Version,
                 _safePosition ?? string.Empty,
                 Guid.Empty,
                 _forcedSafeVersion >= 0 ? _forcedSafeVersion : _appliedEventIds.Count));
@@ -1459,7 +1566,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
             while (await source.ReadAsync(buffer, cancellationToken) > 0) { }
             if (harness.UseCapableStore)
             {
-                var restored = (await harness.StateStore.Inner.GetLatestForVersionAsync(ProjectorName, "v1").AsOptionalResultBoxAsync()).GetValue().GetValue();
+                var restored = (await harness.StateStore.Inner.GetLatestForVersionAsync(ProjectorName, harness.Version).AsOptionalResultBoxAsync()).GetValue().GetValue();
                 _forcedSafeVersion = (int)restored.EventsProcessed;
                 _safePosition = restored.LastSortableUniqueId;
             }
@@ -1499,7 +1606,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
         public string PeekCurrentSafeWindowThreshold() =>
             SortableUniqueId.GetTickString(20_000) + SortableUniqueId.GetIdString(Guid.Empty);
 
-        public string GetProjectorVersion() => "v1";
+        public string GetProjectorVersion() => harness.Version;
 
         public Task<bool> RewriteSnapshotVersionAsync(
             Stream source,
@@ -1818,7 +1925,24 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
         public TimeSpan ProviderTombstoneReadDelay { get; set; }
         public TaskCompletionSource ProviderTombstoneReadFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool ProviderTombstoneReadWasCancelled { get; private set; }
-        public override async Task<CheckpointSlot> ReadCheckpointSlotAsync(string p, string v, CancellationToken ct = default)
+        public string? Race { get; set; }
+        public string PeerStage { get; set; } = "rebuilt";
+        private MultiProjectionStateRecord? _older;
+        public Func<bool>? Replayed { get; set; }
+        public int RestoreReads { get; private set; }
+        public MultiProjectionStateWriteRequest Seed { get; set; } = null!;
+        public CheckpointSlot? Peer { get; private set; }
+        public ConcurrentQueue<(CheckpointExpectation Expected, CheckpointCasOutcome Result)> Attempts { get; } = new();
+
+        public override Task<CheckpointSlot> ReadCheckpointSlotAsync(string p, string v, CancellationToken ct = default)
+        {
+            if (store.CancellationSite == "slot-throw") throw CancellationFailure();
+            if (Race == "throw") throw new IOException("sync");
+            if (Race == "fault") return Task.FromException<CheckpointSlot>(new IOException("async"));
+            return ReadCoreAsync(p, v, ct);
+        }
+
+        private async Task<CheckpointSlot> ReadCoreAsync(string p, string v, CancellationToken ct)
         {
             if (store.CancellationSite == "slot-result") throw CancellationFailure();
             if (Interlocked.Increment(ref _slotReads) == 2 && InvalidationReadDelay > TimeSpan.Zero)
@@ -1830,7 +1954,40 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
                 InvalidationReadFinished.TrySetResult();
                 return result;
             }
-            return await base.ReadCheckpointSlotAsync(p, v, ct);
+            var slot = await base.ReadCheckpointSlotAsync(p, v, ct);
+            if (Race == null) return slot;
+            if (Race == "no-record") return slot with { Record = null };
+            _older = slot.Record;
+            await MovePeerAsync(slot);
+            return Race is "absent" or "between" ? slot : Peer!;
+        }
+
+        private async Task MovePeerAsync(CheckpointSlot slot)
+        {
+            if (!slot.Exists)
+            {
+                slot = (await store.Inner.ConditionalUpsertAsync(Seed, new MemoryStream([1]),
+                    CheckpointExpectation.Absent, 100)).ResultingSlot!;
+                Peer = slot;
+                if (PeerStage == "created") return;
+            }
+            var tomb = await store.Inner.InvalidateWithTombstoneAsync(Seed.ProjectorName, Seed.ProjectorVersion,
+                CheckpointExpectation.FromSlot(slot));
+            Peer = tomb.ResultingSlot!;
+            if (Race == "between" || PeerStage == "tombstone") return;
+            var rebuilt = Seed with { UpdatedAt = Seed.UpdatedAt.AddMinutes(1) };
+            Peer = (await store.Inner.CommitRebuiltAsync(rebuilt, new MemoryStream([2]),
+                CheckpointExpectation.FromSlot(Peer), 100)).ResultingSlot!;
+        }
+
+        public override async Task<CheckpointCasOutcome> ConditionalUpsertAsync(MultiProjectionStateWriteRequest r,
+            Stream stream, CheckpointExpectation e, int o, CancellationToken ct = default)
+        {
+            if (Race is "throw" or "fault" && Peer == null)
+                await MovePeerAsync(await store.Inner.ReadCheckpointSlotAsync(r.ProjectorName, r.ProjectorVersion, ct));
+            var result = await base.ConditionalUpsertAsync(r, stream, e, o, ct);
+            Attempts.Enqueue((e, result));
+            return result;
         }
         public override async Task<CheckpointCasOutcome> InvalidateWithTombstoneAsync(
             string p, string v, CheckpointExpectation e, CancellationToken ct = default)
@@ -1855,8 +2012,21 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
             }
             return await base.InvalidateWithTombstoneAsync(p, v, e, ct);
         }
-        public new Task<MultiProjectionStateRecord?> GetLatestForVersionAsync(string p, string v, CancellationToken ct = default) =>
-            store.GetLatestForVersionAsync(p, v, ct);
+        public new async Task<MultiProjectionStateRecord?> GetLatestForVersionAsync(string p, string v, CancellationToken ct = default)
+        {
+            var record = await store.GetLatestForVersionAsync(p, v, ct);
+            if (Replayed == null || Replayed()) return record;
+            RestoreReads++;
+            return Race switch
+            {
+                "position" => record! with { LastSortableUniqueId = "older" },
+                "count" => record! with { EventsProcessed = 0 },
+                "updated" => _older,
+                "offload" => record! with { OffloadKey = "older" },
+                "missing" or "no-record" => null,
+                _ => record
+            };
+        }
         public new Task<Stream> OpenStateDataReadStreamAsync(MultiProjectionStateRecord r, CancellationToken ct = default) =>
             store.OpenStateDataReadStreamAsync(r, ct);
         public override async Task<CheckpointCasOutcome> CommitRebuiltAsync(MultiProjectionStateWriteRequest r, Stream stream, CheckpointExpectation e, int o, CancellationToken ct = default)
