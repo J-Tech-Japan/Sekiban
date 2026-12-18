@@ -3735,6 +3735,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
 
         _host = CreateProjectionHost(GetProjectorName(), _mergedActorOptions ?? DefaultActorOptions);
+        // Keep the stale host blocked if creation throws. After assignment, host identity blocks it.
+        _staleCheckpointHost = null;
         _hostIsPristine = true;
         // Recreation is synchronous; friend observers for this notification must complete synchronously.
         CatchUpProductionTestHooks.PublishSynchronous(
@@ -3749,8 +3751,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         _retryExternalReplay = false;
         _restoredEventsProcessed = 0;
         _rebuildWarningLogged = false;
-        // The replaced host stays blocked as superseded; drop the reference so its state can be collected.
-        _staleCheckpointHost = null;
         _eventsProcessed = 0;
         ClearProcessedEventCache();
         _unsafeEventIds.Clear();

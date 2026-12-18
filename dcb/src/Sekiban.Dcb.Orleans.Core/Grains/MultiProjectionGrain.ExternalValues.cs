@@ -225,6 +225,7 @@ public partial class MultiProjectionGrain
         if (slot is not null) _checkpointMutation!.AdoptActive(slot);
         ResetHostProgress();
         _host = candidate;
+        _staleCheckpointHost = null;
         _firstQueryGate.AllowSnapshotReads();
         _hostIsPristine = record is null;
         _eventsProcessed = record?.EventsProcessed ?? 0;

@@ -2041,13 +2041,22 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
     private sealed class ProductionCatchUpProjectionHostFactory(IProjectionActorHost host) : IProjectionActorHostFactory
     {
+        public bool FailNextCreate { get; set; }
+
         public IProjectionActorHost Create(
             string projectorName,
             GeneralMultiProjectionActorOptions? options = null,
-            Microsoft.Extensions.Logging.ILogger? logger = null) =>
-            host is ProductionCatchUpProjectionHost { RebuildRequired: true }
+            Microsoft.Extensions.Logging.ILogger? logger = null)
+        {
+            if (FailNextCreate)
+            {
+                FailNextCreate = false;
+                throw new InvalidOperationException("Injected host creation failure");
+            }
+            return host is ProductionCatchUpProjectionHost { RebuildRequired: true }
                 ? new ProductionCatchUpProjectionHost { AllowApply = true, FailInitialStateRead = false }
                 : host;
+        }
     }
 
     private sealed record DeterministicMaterializedProjection(

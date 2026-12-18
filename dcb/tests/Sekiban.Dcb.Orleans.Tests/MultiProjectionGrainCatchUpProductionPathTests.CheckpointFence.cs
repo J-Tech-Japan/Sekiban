@@ -38,6 +38,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         private const string Name = "production-catch-up";
         private readonly InMemoryMultiProjectionStateStore _inner;
         public int RewriteCalls => _host.RewriteCalls;
+        public ProductionCatchUpProjectionHostFactory Factory { get; } = new(new ProductionCatchUpProjectionHost());
         public FenceStore Store { get; }
         public MultiProjectionGrain Grain { get; }
         private object Coordinator => GetPrivateField<object>(Grain, "_checkpointMutation");
@@ -51,7 +52,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Store = new(_inner);
             Grain = CreateGrain(new ProductionCatchUpEventStore([0]), _host, checkpointStore: Store,
                 state: new MultiProjectionGrainState { ProjectorName = Name, ProjectorVersion = "v1" },
-                hostFactory: new ProductionCatchUpProjectionHostFactory(new ProductionCatchUpProjectionHost()));
+                hostFactory: Factory);
             SetPrivateField(Grain, "_hostIsPristine", false);
         }
 
@@ -99,6 +100,33 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             Assert.Equal(calls, Store.Attempts.Count);
             Assert.Equal(peer, await Read());
         }
+    }
+
+    [Fact]
+    public async Task CheckpointFence_FactoryFailureKeepsOriginalHostBlockedUntilReplacement()
+    {
+        var writer = new FenceWriter();
+        var original = GetPrivateField<object>(writer.Grain, "_host");
+        Task<Exception?> ResolveAsync() =>
+            (Task<Exception?>)InvokePrivate(writer.Grain, "ResolveRebuildBeforeQueryAsync", [])!;
+
+        Assert.True(await writer.Save());
+        var peer = await writer.Peer();
+        Assert.True(peer.IsActive);
+        Assert.False(await writer.Save());
+        await writer.AssertFenced(peer);
+
+        writer.Factory.FailNextCreate = true;
+        var failure = await ResolveAsync();
+        Assert.False(writer.Factory.FailNextCreate);
+        Assert.Same(original, GetPrivateField<object>(writer.Grain, "_host"));
+        Assert.False(await writer.Save());
+        Assert.Equal(peer, await writer.Read());
+        Assert.NotNull(failure);
+
+        Assert.Null(await ResolveAsync());
+        Assert.NotSame(original, GetPrivateField<object>(writer.Grain, "_host"));
+        Assert.True(await writer.Save());
     }
 
     [Theory]
