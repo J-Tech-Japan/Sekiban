@@ -3614,7 +3614,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (slot is { Exists: false } || _multiProjectionStateStore is null) return null;
         var record = await _multiProjectionStateStore.GetLatestForVersionAsync(name, version, cancellationToken);
         // The payload lookup may be weaker than the slot read. This checks metadata, not stream bytes.
-        if (record is null && slot is { IsActive: true }) throw new CheckpointPayloadMismatchException();
+        // A null slot.Record keeps today's path (no metadata to match), so only a recorded Active slot treats a
+        // missing payload as a mismatch.
+        if (record is null && slot is { IsActive: true, Record: not null }) throw new CheckpointPayloadMismatchException();
         if (record is not null && slot?.Record is { } expected && (
             record.LastSortableUniqueId != expected.LastSortableUniqueId ||
             record.EventsProcessed != expected.EventsProcessed ||

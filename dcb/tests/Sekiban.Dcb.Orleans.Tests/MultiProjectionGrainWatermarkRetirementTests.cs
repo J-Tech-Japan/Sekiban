@@ -126,6 +126,29 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
     }
 
     [Fact]
+    public async Task RestoreFence_ActiveSlotWithoutRecordOrPayloadResetsWatermarkAndAdoptsToken()
+    {
+        const string name = "restore-no-record";
+        _harness.UseCapableStore = true;
+        _harness.SkipUnchanged = false;
+        await _harness.SeedKnownPresentCheckpointAsync(name, 1, BuildEvents(10));
+        var active = await _harness.StateStore.Inner.ReadCheckpointSlotAsync(name, "v1");
+        Assert.True(active.IsActive);
+        var store = _harness.CapableStore;
+        store.Race = "no-record";
+        store.Replayed = () => _harness.Hosts.Any(h => h.AppliedEventIds.Count > 0);
+
+        var grain = _cluster.Client.GetGrain<IMultiProjectionGrain>(name);
+        Assert.Equal(StateRestoreSource.FullCatchUp, (await grain.GetHealthStatusAsync()).StateRestoreSource);
+        Assert.Equal(1, store.RestoreReads);
+        Assert.True(IsRetiredState(_harness.ProviderStorage.Get(name)!));
+        await WaitUntilAsync(() => !store.Attempts.IsEmpty, TimeSpan.FromSeconds(15));
+        var first = store.Attempts.First();
+        Assert.Equal(CheckpointExpectation.FromSlot(active), first.Expected);
+        Assert.Equal(CheckpointCasStatus.Committed, first.Result.Status);
+    }
+
+    [Fact]
     public async Task RestoreFence_NewVersionClearsOldWatermarkAndCanPersist()
     {
         const string name = "restore-new-version";
@@ -1933,6 +1956,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
             }
             var slot = await base.ReadCheckpointSlotAsync(p, v, ct);
             if (Race == null) return slot;
+            if (Race == "no-record") return slot with { Record = null };
             _older = slot.Record;
             await MovePeerAsync(slot);
             return Race is "absent" or "between" ? slot : Peer!;
@@ -1999,7 +2023,7 @@ public sealed class MultiProjectionGrainWatermarkRetirementTests : IAsyncLifetim
                 "count" => record! with { EventsProcessed = 0 },
                 "updated" => _older,
                 "offload" => record! with { OffloadKey = "older" },
-                "missing" => null,
+                "missing" or "no-record" => null,
                 _ => record
             };
         }

@@ -14,6 +14,14 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public List<CheckpointExpectation> Attempts { get; } = [];
         public Func<CheckpointCasOutcome, Task<CheckpointCasOutcome>>? Refetch { get; set; }
         public Func<Task>? BeforeInvalidate { get; set; }
+        public bool OmitSlotRecord { get; set; }
+
+        public override async Task<CheckpointSlot> ReadCheckpointSlotAsync(string p, string v, CancellationToken ct = default)
+        {
+            var slot = await base.ReadCheckpointSlotAsync(p, v, ct);
+            return OmitSlotRecord ? slot with { Record = null } : slot;
+        }
+
         public bool FailCreate { get; set; }
 
         public override async Task<CheckpointCasOutcome> ConditionalUpsertAsync(MultiProjectionStateWriteRequest r,

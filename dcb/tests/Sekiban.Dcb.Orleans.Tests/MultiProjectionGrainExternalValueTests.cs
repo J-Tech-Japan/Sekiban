@@ -264,6 +264,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     [Theory]
     [InlineData("reload-mismatch")]
     [InlineData("reload-missing")]
+    [InlineData("reload-no-record")]
     [InlineData("read-overflow")]
     [InlineData("read-failures")]
     [InlineData("processed-pending")]
@@ -342,7 +343,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 checkpointStore: scenario switch
                 {
                     "activation-duplicate-non-cas" => nonCas,
-                    "reload-mismatch" or "reload-missing" => fence,
+                    "reload-mismatch" or "reload-missing" or "reload-no-record" => fence,
                     "corrupt" => new CorruptSnapshotStore(),
                     _ => snapshots
                 }, hostFactory: factory, persistentState: persistent);
@@ -364,7 +365,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         async Task<string> Query() => Assert.IsType<Values.Projection>((await grain.GetStateAsync()).Payload).Text;
         Task Tick() => InvokePrivateTaskAsync(grain, "ProcessCatchUpBatchAsync").WaitAsync(TimeSpan.FromSeconds(5));
         Task Reload() => InvokePrivateTaskAsync(grain, "ReloadExternalValuesAsync").WaitAsync(TimeSpan.FromSeconds(5));
-        if (scenario is "reload-mismatch" or "reload-missing")
+        if (scenario is "reload-mismatch" or "reload-missing" or "reload-no-record")
         {
             await grain.AddEventsAsync([events[1]]);
             Assert.True(await grain.PersistStateAsync());
@@ -377,16 +378,30 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 firstStatus ??= outcome.Status;
                 return Task.FromResult(outcome);
             };
-            snapshots.TransformRead = record => scenario == "reload-missing"
-                ? null : record! with { EventsProcessed = record!.EventsProcessed + 1 };
+            fence.OmitSlotRecord = scenario == "reload-no-record";
+            var payloadReads = 0;
+            snapshots.TransformRead = record =>
+            {
+                payloadReads++;
+                return scenario != "reload-mismatch"
+                    ? null : record! with { EventsProcessed = record!.EventsProcessed + 1 };
+            };
             var previous = GetPrivateField<IProjectionActorHost>(grain, "_host");
             SetPrivateField(grain, "_reloadInProgress", true);
             await Reload();
             Assert.NotSame(previous, GetPrivateField<IProjectionActorHost>(grain, "_host"));
-            Assert.True(GetPrivateField<bool>(grain, "_externalRebuild"));
+            Assert.Equal(1, payloadReads);
             Assert.False(GetPrivateField<bool>(grain, "_reloadInProgress"));
             var coordinator = GetPrivateField<object>(grain, "_checkpointMutation");
-            Assert.Null(coordinator.GetType().GetProperty("AdoptedSlot")!.GetValue(coordinator));
+            var adopted = coordinator.GetType().GetProperty("AdoptedSlot")!.GetValue(coordinator);
+            if (scenario == "reload-no-record")
+            {
+                Assert.False(GetPrivateField<bool>(grain, "_externalRebuild"));
+                Assert.Equal(active with { Record = null }, adopted);
+                return;
+            }
+            Assert.True(GetPrivateField<bool>(grain, "_externalRebuild"));
+            Assert.Null(adopted);
             for (var i = 0; i < 6 && (await grain.GetCatchUpStatusAsync()).IsActive; i++) await Tick();
             Assert.Equal("VV", await Query());
             if (fence.Attempts.Count == 0) await grain.PersistStateAsync();
