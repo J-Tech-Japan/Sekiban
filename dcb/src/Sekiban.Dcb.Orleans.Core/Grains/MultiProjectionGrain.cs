@@ -3324,18 +3324,6 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         if (!_restoreRetirementFailed)
         {
-            // Background catch-up is starting and would resolve this store on its first grain-turn tick anyway;
-            // resolving it now (bounded mode only) lets a bounded first query capture the head without resolving
-            // the store inside its own budget. Any failure is ignored here; catch-up resolves it later.
-            if (_firstQueryCatchUpMaxWaitMs > 0 && _resolvedCatchUpEventStore is null)
-            {
-                try { _ = GetCatchUpEventStore(); }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                {
-                    _logger.LogDebug(ex, "[{ProjectorName}] Deferred catch-up store resolution", GetProjectorName());
-                }
-            }
-
             if (BoundedWaitPending)
             {
                 ObserveCatchUpRestart(CatchUpFromEventStoreAsync(forceFullCatchUp));
@@ -5153,16 +5141,18 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
             ResetCatchUpFailureTracking();
 
+            // A waiter that registered before the catch-up store was resolved has no head capture yet.
+            // This tick has resolved the store through its own read, so start the capture here; a later
+            // empty tick can then use it. Nothing happens without a live waiter.
+            if (BoundedWaitPending && generation == _firstQueryGate.ArmGeneration &&
+                _resolvedCatchUpEventStore is { } tickHeadStore)
+            {
+                _boundedWaiters?.EnsureCapture(generation, () => tickHeadStore.GetLatestSortableUniqueIdAsync());
+            }
+
             if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
             {
                 _catchUpProgress.ConsecutiveEmptyBatches++;
-                // If the first waiter arrived before the catch-up store was resolved, this tick
-                // (which has resolved it) starts the optional head capture for the waiting episode.
-                if (BoundedWaitPending && generation == _firstQueryGate.ArmGeneration &&
-                    _resolvedCatchUpEventStore is { } tickHeadStore)
-                {
-                    _boundedWaiters?.EnsureCapture(generation, () => tickHeadStore.GetLatestSortableUniqueIdAsync());
-                }
                 // A clean empty read at the captured head only advances the timer to
                 // normal completion. Ensure still has to prove its own traversal.
                 if (_catchUpReadException is null && BoundedWaitPending &&
