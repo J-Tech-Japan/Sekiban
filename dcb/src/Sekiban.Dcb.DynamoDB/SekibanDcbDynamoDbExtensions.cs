@@ -92,16 +92,24 @@ public static class SekibanDcbDynamoDbExtensions
 
     private static IAmazonDynamoDB CreateClient(IConfiguration configuration, DynamoDbEventStoreOptions options)
     {
-        if (options.ServiceUrl != null)
+        if (CreateEndpointConfig(configuration, options) is { } config)
         {
-            var config = new AmazonDynamoDBConfig
-            {
-                ServiceURL = options.ServiceUrl.ToString()
-            };
             return new AmazonDynamoDBClient(config);
         }
 
         var awsOptions = configuration.GetAWSOptions();
         return awsOptions.CreateServiceClient<IAmazonDynamoDB>();
+    }
+
+    internal static AmazonDynamoDBConfig? CreateEndpointConfig(IConfiguration configuration, DynamoDbEventStoreOptions options)
+    {
+        if (options.ServiceUrl is null) return null;
+
+        var config = new AmazonDynamoDBConfig { ServiceURL = options.ServiceUrl.ToString() };
+        if (configuration.GetAWSOptions().Region?.SystemName is { } region)
+        {
+            config.AuthenticationRegion = region;
+        }
+        return config;
     }
 }

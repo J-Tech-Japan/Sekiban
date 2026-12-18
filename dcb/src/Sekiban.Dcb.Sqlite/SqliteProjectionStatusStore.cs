@@ -2,9 +2,33 @@ using Microsoft.Data.Sqlite;
 
 namespace Sekiban.Dcb.Sqlite;
 
+/// <remarks>
+/// Plain file databases provision projection status during construction. After an external table drop,
+/// a new store instance is required for automatic recreation. Other connection forms provision on every call.
+/// </remarks>
 public partial class SqliteMultiProjectionStateStore
 {
-    private static void EnsureProjectionStatusSchema(SqliteConnection connection)
+    private volatile bool _schemaProvisioned;
+    private readonly object _schemaLock = new();
+    internal int StatusProvisionCount { get; private set; }
+
+    private void EnsureProjectionStatusSchema(SqliteConnection connection)
+    {
+        if (_schemaProvisioned) return;
+        lock (_schemaLock)
+        {
+            if (_schemaProvisioned) return;
+            var options = new SqliteConnectionStringBuilder(_connectionString);
+            ProvisionStatusSchema(connection);
+            StatusProvisionCount++;
+            _schemaProvisioned = !string.IsNullOrEmpty(options.DataSource)
+                && !options.DataSource.Equals(":memory:", StringComparison.OrdinalIgnoreCase)
+                && options.Mode != SqliteOpenMode.Memory
+                && !options.DataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static void ProvisionStatusSchema(SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
         command.CommandText = """

@@ -1,5 +1,7 @@
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
+using IsolationLevel = System.Data.IsolationLevel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -30,6 +32,111 @@ public sealed class PostgresProjectionStatusStoreTests : IAsyncLifetime
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private int _attempts;
+
+    private PostgresMultiProjectionStateStore CreateStore(Action? beforeProvision = null) =>
+        new(_fixture.DbContextFactory, new FixedServiceIdProvider("svc"))
+        {
+            ProvisionStatusAsync = (context, token) =>
+            {
+                Interlocked.Increment(ref _attempts);
+                beforeProvision?.Invoke();
+                return PostgresProjectionStatusSchema.ProvisionAsync(context, token);
+            }
+        };
+
+    [Fact]
+    public async Task ConcurrentHeartbeats_ProvisionOnce()
+    {
+        var store = CreateStore();
+        var results = await Task.WhenAll(Enumerable.Range(0, 16).Select(i =>
+            store.UpsertAsync(Heartbeat("activation", 1) with { ClusterId = $"cluster-{i}" }, 0)));
+
+        Assert.All(results, result => Assert.True(result.Committed));
+        Assert.Equal(16, (await store.ListAsync()).Count);
+        Assert.Equal(1, _attempts);
+    }
+
+    [Fact]
+    public async Task FailedProvision_RetriesOnNextCall()
+    {
+        var store = CreateStore(() =>
+        {
+            if (_attempts == 1) throw new InvalidOperationException("Injected failure");
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.ListAsync());
+        Assert.Empty(await store.ListAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(2, _attempts);
+    }
+
+    [Fact]
+    public async Task DroppedTable_NewInstanceProvisionsAgain()
+    {
+        await CreateStore().ListAsync();
+        await using var context = await _fixture.DbContextFactory.CreateDbContextAsync();
+        await context.Database.ExecuteSqlRawAsync("DROP TABLE dcb_projection_statuses");
+        Assert.Empty(await CreateStore().ListAsync());
+        Assert.Equal(2, _attempts);
+    }
+
+    [Fact]
+    public async Task AmbientRollback_OnlyNonAmbientSuccessIsRemembered()
+    {
+        var store = CreateStore();
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await store.ListAsync();
+            await store.ListAsync();
+            Assert.Equal(2, _attempts);
+        }
+
+        Assert.Empty(await store.ListAsync());
+        await store.ListAsync();
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await store.ListAsync();
+        }
+        Assert.Equal(3, _attempts);
+    }
+
+    [Fact]
+    public async Task AmbientCaller_BypassesGateWhileOutsideCallerProvisions()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = CreateStore(() =>
+        {
+            if (Transaction.Current == null) started.TrySetResult();
+        });
+
+        Task outside;
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await store.ListAsync(cancellationToken: timeout.Token);
+            using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
+                outside = store.ListAsync(cancellationToken: timeout.Token);
+            }
+            await started.Task.WaitAsync(timeout.Token);
+            await store.ListAsync(cancellationToken: timeout.Token);
+            scope.Complete();
+        }
+
+        try
+        {
+            await outside.WaitAsync(timeout.Token);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UniqueViolation
+            or PostgresErrorCodes.DuplicateTable or PostgresErrorCodes.DuplicateObject)
+        {
+            await store.ListAsync(cancellationToken: timeout.Token);
+        }
+        var attempts = _attempts;
+        Assert.InRange(attempts, 3, 4);
+        await store.ListAsync(cancellationToken: timeout.Token);
+        Assert.Equal(attempts, _attempts);
+    }
 
     [Fact]
     public async Task CasMatrix_UsesReachableUpdateAndConditionalCreateAgainstRealPostgres()

@@ -3,8 +3,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Sekiban.Dcb.Postgres;
 
+/// <remarks>
+/// The IDbContextFactory must target a stable database, role and search path, as in the built-in registrations.
+/// Legacy provisioning runs on every ambient transaction call until a non-ambient call provisions successfully.
+/// After that, external table drops require a new store instance for automatic recreation.
+/// </remarks>
 public partial class PostgresMultiProjectionStateStore
 {
+    private volatile bool _schemaProvisioned;
+    private readonly SemaphoreSlim _schemaLock = new(1, 1);
+    internal Func<SekibanDcbDbContext, CancellationToken, Task> ProvisionStatusAsync { get; init; } =
+        PostgresProjectionStatusSchema.ProvisionAsync;
+
     public async Task<ProjectionStatusWriteResult> UpsertAsync(
         ProjectionStatusHeartbeat heartbeat,
         long expectedSequence,
@@ -158,9 +168,26 @@ public partial class PostgresMultiProjectionStateStore
         SekibanDcbDbContext context,
         CancellationToken cancellationToken)
     {
-        if (_projectionStatusOptions.ProvisioningMode == ProjectionStatusProvisioningMode.LegacyAutoProvision)
+        if (_projectionStatusOptions.ProvisioningMode != ProjectionStatusProvisioningMode.LegacyAutoProvision ||
+            _schemaProvisioned) return;
+
+        // Ambient DDL can roll back and retain locks until the scope ends. Never wait on the gate here.
+        if (System.Transactions.Transaction.Current != null)
         {
-            await PostgresProjectionStatusSchema.ProvisionAsync(context, cancellationToken).ConfigureAwait(false);
+            await ProvisionStatusAsync(context, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await _schemaLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_schemaProvisioned) return;
+            await ProvisionStatusAsync(context, cancellationToken).ConfigureAwait(false);
+            _schemaProvisioned = true;
+        }
+        finally
+        {
+            _schemaLock.Release();
         }
     }
 
