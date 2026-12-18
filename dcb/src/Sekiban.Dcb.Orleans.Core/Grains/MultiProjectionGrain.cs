@@ -4233,7 +4233,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         var waiters = _boundedWaiters;
         try
         {
-            waiters.Register(deadline, () => GetCatchUpEventStore().GetLatestSortableUniqueIdAsync());
+            var headStore = GetCatchUpEventStore();
+            waiters.Register(deadline, () => headStore.GetLatestSortableUniqueIdAsync());
             if (!HasLiveProjectionFault)
             {
                 KickGateProgressIfNeeded(forceFull: _boundedFullReplayArmGeneration == generation);

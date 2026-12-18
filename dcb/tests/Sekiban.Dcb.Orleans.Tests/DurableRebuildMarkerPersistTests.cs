@@ -600,6 +600,31 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         finally { parked.TrySetResult(ev.SortableUniqueIdValue); }
     }
 
+    [Fact]
+    public async Task SynchronouslyBlockingHead_DoesNotExtendBudget()
+    {
+        await StartAsync(false, waitMs: 1500);
+        var grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
+        var ev = ToSerializable(CreateEvent(new Counted("one"), DateTime.UtcNow.AddMinutes(-1)));
+        await Env.EventStore.WriteSerializableEventsAsync([ev]).AsResultBoxAsync();
+        using var release = new ManualResetEventSlim(false);
+        Env.Counting.ReadHead = () =>
+        {
+            release.Wait(TimeSpan.FromSeconds(20));
+            return Task.FromResult(ev.SortableUniqueIdValue);
+        };
+        try
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var result = await grain.GetStateAsync().AsResultBoxAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            watch.Stop();
+            if (!result.IsSuccess)
+                Assert.Contains(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, result.GetException().Message);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"query took {watch.Elapsed}");
+        }
+        finally { release.Set(); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

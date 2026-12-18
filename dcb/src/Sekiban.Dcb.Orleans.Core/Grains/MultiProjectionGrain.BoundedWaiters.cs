@@ -23,11 +23,12 @@ public partial class MultiProjectionGrain
         internal void Remove(Stopwatch waiter) => _active.Remove(waiter);
 
         // Never await this hint in a poll. A replacement generation owns a separate
-        // task, so a late result cannot overwrite its head.
+        // task, so a late result cannot overwrite its head. The provider call runs on the
+        // thread pool so a provider that blocks before returning its task cannot occupy
+        // the grain turn and push a bounded poll past its deadline. It touches no grain state.
         private static async Task<string?> CaptureAsync(Func<Task<string>> readHead)
         {
-            await Task.Yield();
-            try { return await readHead(); }
+            try { return await Task.Run(readHead); }
             catch (Exception) { return null; }
         }
 
