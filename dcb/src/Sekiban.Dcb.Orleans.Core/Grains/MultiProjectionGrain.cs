@@ -3322,19 +3322,20 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             ArmActivationFirstQueryGate();
         }
 
-        // Resolve the catch-up store on the activation turn so a bounded first query can capture the head
-        // without resolving it inside its own budget. Failure is ignored here; catch-up resolves it later.
-        if (_firstQueryCatchUpMaxWaitMs > 0 && _resolvedCatchUpEventStore is null)
-        {
-            try { _ = GetCatchUpEventStore(); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogDebug(ex, "[{ProjectorName}] Deferred catch-up store resolution", GetProjectorName());
-            }
-        }
-
         if (!_restoreRetirementFailed)
         {
+            // Background catch-up is starting and would resolve this store on its first grain-turn tick anyway;
+            // resolving it now (bounded mode only) lets a bounded first query capture the head without resolving
+            // the store inside its own budget. Any failure is ignored here; catch-up resolves it later.
+            if (_firstQueryCatchUpMaxWaitMs > 0 && _resolvedCatchUpEventStore is null)
+            {
+                try { _ = GetCatchUpEventStore(); }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogDebug(ex, "[{ProjectorName}] Deferred catch-up store resolution", GetProjectorName());
+                }
+            }
+
             if (BoundedWaitPending)
             {
                 ObserveCatchUpRestart(CatchUpFromEventStoreAsync(forceFullCatchUp));
