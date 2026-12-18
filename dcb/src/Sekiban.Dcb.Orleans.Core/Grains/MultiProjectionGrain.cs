@@ -4228,15 +4228,26 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         var generation = _firstQueryGate.ArmGeneration;
         var deadline = System.Diagnostics.Stopwatch.StartNew();
-        if (!HasLiveProjectionFault)
+        if (_boundedWaiters?.Generation != generation)
+            _boundedWaiters = new BoundedWaiters(generation, _firstQueryCatchUpMaxWaitMs);
+        var waiters = _boundedWaiters;
+        try
         {
-            KickGateProgressIfNeeded(forceFull: _boundedFullReplayArmGeneration == generation);
+            waiters.Register(deadline, () => GetCatchUpEventStore().GetLatestSortableUniqueIdAsync());
+            if (!HasLiveProjectionFault)
+            {
+                KickGateProgressIfNeeded(forceFull: _boundedFullReplayArmGeneration == generation);
+            }
+            while (generation == _firstQueryGate.ArmGeneration && BoundedWaitPending && !HasLiveProjectionFault &&
+                   deadline.ElapsedMilliseconds < _firstQueryCatchUpMaxWaitMs)
+            {
+                if (CanReadWhileReloading) return;
+                await Task.Delay((int)Math.Max(1, Math.Min(20, _firstQueryCatchUpMaxWaitMs - deadline.ElapsedMilliseconds)));
+            }
         }
-        while (BoundedWaitPending && !HasLiveProjectionFault &&
-               deadline.ElapsedMilliseconds < _firstQueryCatchUpMaxWaitMs)
+        finally
         {
-            if (CanReadWhileReloading) return;
-            await Task.Delay((int)Math.Max(1, Math.Min(20, _firstQueryCatchUpMaxWaitMs - deadline.ElapsedMilliseconds)));
+            waiters.Remove(deadline);
         }
 
         // A re-arm ends this episode; obey the replacement arm's own wait contract.
@@ -5076,7 +5087,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         var projectorName = GetProjectorName();
         var external = UsesExternalValues;
-        var lockAcquired = external || await CatchUpBatchSemaphore.WaitAsync(TimeSpan.Zero);
+        var wait = !external && BoundedWaitPending
+            ? _boundedWaiters?.SemaphoreWait(generation) ?? TimeSpan.Zero
+            : TimeSpan.Zero;
+        var lockAcquired = external || await CatchUpBatchSemaphore.WaitAsync(wait);
         if (!lockAcquired)
         {
             _catchUpBatchSkipCount++;
@@ -5086,7 +5100,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 projectorName,
                 _catchUpProgress.BatchesProcessed + 1,
                 _catchUpBatchSkipCount,
-                0,
+                (long)wait.TotalMilliseconds,
                 _catchUpProgress.CurrentPosition?.Value ?? "beginning",
                 _catchUpProgress.TargetPosition?.Value ?? "unknown",
                 PendingStreamCount);
@@ -5127,6 +5141,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (batch.FetchedCount == 0 && !_catchUpProgress.EmptyReadMissedEviction)
             {
                 _catchUpProgress.ConsecutiveEmptyBatches++;
+                // A clean empty read at the captured head only advances the timer to
+                // normal completion. Ensure still has to prove its own traversal.
+                if (_catchUpReadException is null && BoundedWaitPending &&
+                    generation == _firstQueryGate.ArmGeneration &&
+                    _boundedWaiters?.ReachedHead(generation, scheduledRun.CurrentPosition?.Value) == true)
+                {
+                    scheduledRun.ConsecutiveEmptyBatches = MaxConsecutiveEmptyBatches;
+                }
                 if (_catchUpProgress.ConsecutiveEmptyBatches >= MaxConsecutiveEmptyBatches)
                 {
                     // Catch-up complete

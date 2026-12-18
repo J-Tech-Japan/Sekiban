@@ -15,6 +15,8 @@ public class GeneralMultiProjectionActorOptions
 
     /// <summary>
     ///     Bounds the first-query gate wait after admission on a generic activation, in milliseconds.
+    ///     While a bounded query waits, a clean empty timer read at the captured store head can
+    ///     start authoritative verification early, without waiting for five empty timer ticks.
     ///     Zero or negative preserves blocking catch-up. Does not bound activation or request queuing.
     /// </summary>
     public int FirstQueryCatchUpMaxWaitMs { get; set; } = 0;
