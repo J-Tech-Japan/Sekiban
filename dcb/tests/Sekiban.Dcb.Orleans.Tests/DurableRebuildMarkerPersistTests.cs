@@ -573,6 +573,78 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         finally { release.TrySetResult(); }
     }
 
+    [Fact]
+    public async Task ParkedHead_DoesNotExtendBudgetOrTriggerEarlyCompletion()
+    {
+        await StartAsync(false, waitMs: 1500);
+        var grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
+        var ev = ToSerializable(CreateEvent(new Counted("one"), DateTime.UtcNow.AddMinutes(-1)));
+        await Env.EventStore.WriteSerializableEventsAsync([ev]).AsResultBoxAsync();
+        var parked = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        Env.Counting.ReadHead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return parked.Task;
+        };
+        try
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var result = await grain.GetStateAsync().AsResultBoxAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Contains(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, result.GetException().Message);
+                Assert.True((await grain.GetStatusAsync()).IsCatchUpActive);
+            }
+            Assert.Equal(1, Volatile.Read(ref reads));
+        }
+        finally { parked.TrySetResult(ev.SortableUniqueIdValue); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Marker_EarlyCompletion_RetryDependsOnWhetherEnsureReplacedProgress(bool replaced)
+    {
+        await StartAsync(false, waitMs: 4000);
+        var grain = await SeedAsync(DateTime.UtcNow);
+        await grain.RequestDeactivationAsync();
+        await Task.Delay(1000);
+        MarkerGrainStorage.SeedRetainedWatermark(true);
+        MarkerGrainStorage.RetireSafeWatermark();
+        var reads = 0;
+        var ticks = 0;
+        var attempts = 0;
+        var retryTicks = -1;
+        Env.Counting.ReadHead = () =>
+            Interlocked.Increment(ref reads) == 2 && !replaced
+                ? Task.FromException<string>(new InvalidOperationException("transient head failure"))
+                : Env.EventStore.GetLatestSortableUniqueIdAsync();
+        using var hook = CatchUpProductionTestHooks.Register(
+            Sekiban.Dcb.ServiceId.DefaultServiceIdProvider.DefaultServiceId, CountProjector.MultiProjectorName,
+            (point, _) =>
+            {
+                if (point == CatchUpProductionHookPoint.BackgroundEnteredGate) Interlocked.Increment(ref ticks);
+                if (point == CatchUpProductionHookPoint.InvocationBeforeRead)
+                {
+                    if (Interlocked.Increment(ref attempts) == 1 && replaced)
+                        throw new InvalidOperationException("transient traversal failure");
+                    Interlocked.CompareExchange(ref retryTicks, Volatile.Read(ref ticks), -1);
+                }
+                return Task.CompletedTask;
+            });
+        var failed = await grain.GetStateAsync().AsResultBoxAsync();
+        Assert.Contains("transient", failed.GetException().Message);
+        Assert.True((await grain.GetStatusAsync()).FirstQueryCatchUpPending);
+        Assert.Equal(2, Volatile.Read(ref ticks));
+        var retry = await grain.GetStateAsync().AsResultBoxAsync();
+        Assert.Equal(1, ((CountProjector)retry.GetValue().Payload).Count);
+        // A failed head read retains the five-empty counter. Replacement reset it,
+        // so only the latter needs another timer run before the retry invocation.
+        if (replaced) Assert.True(Volatile.Read(ref retryTicks) > 2);
+        else Assert.Equal(2, Volatile.Read(ref retryTicks));
+        Assert.False((await grain.GetStatusAsync()).FirstQueryCatchUpPending);
+    }
+
     private async Task<IMultiProjectionGrain> SeedAsync(DateTime t0)
     {
         var grain = Client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
@@ -809,7 +881,8 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         public Task<SerializableEvent?> ReadSerializableEventAsync(Guid id) => inner.ReadSerializableEventAsync(id);
         public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => inner.ReadSerializableEventsByTagAsync(tag, since);
         public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) => inner.WriteSerializableEventsAsync(events);
-        public Task<string> GetLatestSortableUniqueIdAsync() => inner.GetLatestSortableUniqueIdAsync();
+        public Func<Task<string>>? ReadHead { get; set; }
+        public Task<string> GetLatestSortableUniqueIdAsync() => ReadHead?.Invoke() ?? inner.GetLatestSortableUniqueIdAsync();
     }
 
     internal sealed class CountingStateStore : IMultiProjectionStateStore, IGenerationAwareCheckpointStore

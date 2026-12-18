@@ -703,7 +703,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.StartsWith(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, pending.GetException().Message);
         Assert.Same(progress, GetPrivateFieldValue(grain, "_catchUpProgress"));
         Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
-        Assert.Equal(0, store.HeadReadCalls);
+        Assert.Equal(1, store.HeadReadCalls); // One bounded head capture, no invocation replay.
         Assert.Equal(0, store.ReadCalls);
 
         SetPrivateField(grain, "_catchUpTimer", null);
@@ -727,7 +727,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False((await grain.GetSnapshotJsonAsync().AsResultBoxAsync()).IsSuccess);
         Assert.Same(resumedProgress, GetPrivateFieldValue(grain, "_catchUpProgress"));
         Assert.True((await grain.GetCatchUpStatusAsync()).IsActive);
-        Assert.Equal(1, store.HeadReadCalls);
+        Assert.Equal(2, store.HeadReadCalls); // Shared capture plus the resumed Ensure’s own head.
         Assert.Empty(host.AppliedEventIds);
 
         releaseRead.SetResult();
@@ -736,7 +736,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         Assert.False((await grain.GetCatchUpStatusAsync()).IsActive);
         Assert.Single(host.AppliedEventIds);
         Assert.True((await grain.GetSnapshotJsonAsync().AsResultBoxAsync()).IsSuccess);
-        Assert.Equal(1, store.HeadReadCalls);
+        Assert.Equal(2, store.HeadReadCalls);
         Assert.Contains("previous attempt", (await grain.GetStatusAsync()).LastBackgroundCatchUpError);
         InvokePrivate(grain, "ArmActivationFirstQueryGate", []);
         Assert.Null((await grain.GetStatusAsync()).LastBackgroundCatchUpError);
