@@ -171,6 +171,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
     private sealed class ParkedCheckpointReadStore : Sekiban.Dcb.Testing.InMemoryMultiProjectionStateStore,
         IMultiProjectionStateStore
     {
+        public Func<MultiProjectionStateRecord?, MultiProjectionStateRecord?>? TransformRead { get; set; }
         public bool ParkNextRead { get; set; }
         public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -184,8 +185,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 ReadEntered.TrySetResult();
                 await ReleaseRead.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
             }
-            return await base.GetLatestForVersionAsync(projectorName, projectorVersion, cancellationToken)
+            var record = await base.GetLatestForVersionAsync(projectorName, projectorVersion, cancellationToken)
                 .WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
+            return TransformRead is null ? record : TransformRead(record);
         }
     }
 

@@ -3604,6 +3604,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         string.Equals(committed.FaultEventId, request.FaultEventId, StringComparison.Ordinal) &&
         string.Equals(committed.FaultPosition, request.FaultPosition, StringComparison.Ordinal);
 
+    private sealed class CheckpointPayloadMismatchException()
+        : InvalidOperationException("Checkpoint payload does not match the active slot.");
+
     private async Task<MultiProjectionStateRecord?> ReadRestoreRecordAsync(
         string name, string version, CheckpointSlot? slot, CancellationToken cancellationToken)
     {
@@ -3611,12 +3614,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (slot is { Exists: false } || _multiProjectionStateStore is null) return null;
         var record = await _multiProjectionStateStore.GetLatestForVersionAsync(name, version, cancellationToken);
         // The payload lookup may be weaker than the slot read. This checks metadata, not stream bytes.
-        if (slot?.Record is { } expected && (record is null ||
+        if (record is null && slot is { IsActive: true }) throw new CheckpointPayloadMismatchException();
+        if (record is not null && slot?.Record is { } expected && (
             record.LastSortableUniqueId != expected.LastSortableUniqueId ||
             record.EventsProcessed != expected.EventsProcessed ||
             record.UpdatedAt != expected.UpdatedAt ||
             record.OffloadKey != expected.OffloadKey))
-            throw new InvalidOperationException("Checkpoint payload does not match the active slot.");
+            throw new CheckpointPayloadMismatchException();
         return record;
     }
 

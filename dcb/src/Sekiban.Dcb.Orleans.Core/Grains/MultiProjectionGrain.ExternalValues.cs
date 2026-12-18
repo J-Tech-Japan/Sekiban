@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.ExternalValues;
+using Sekiban.Dcb.MultiProjections;
 using Sekiban.Dcb.Runtime.Native;
 using Sekiban.Dcb.Storage.Checkpoints;
 
@@ -199,7 +200,20 @@ public partial class MultiProjectionGrain
                 return;
             }
         }
-        var record = await ReadRestoreRecordAsync(name, version, slot, CancellationToken.None);
+        MultiProjectionStateRecord? record;
+        try
+        {
+            record = await ReadRestoreRecordAsync(name, version, slot, CancellationToken.None);
+        }
+        catch (CheckpointPayloadMismatchException ex)
+        {
+            // The slot may belong to a concurrent writer. Replay without retiring it or retaining an old token.
+            _logger.LogWarning(ex, "Replaying after inconsistent checkpoint read for {ProjectorName}", name);
+            _checkpointMutation!.AdoptActive(CheckpointSlot.Absent);
+            RecreateHostForFullRebuild();
+            ArmBoundedFullReplayEpisode();
+            return;
+        }
         if (record != null)
         {
             if (_durableSnapshotPosition != record.LastSortableUniqueId) _restoreFailures = 0;
