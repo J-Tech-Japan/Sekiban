@@ -34,7 +34,8 @@ export async function extractErrorMessage(
   if (format === "registration") {
     if (typeof json?.message === "string") return json.message;
     if (typeof json?.Message === "string") return json.Message;
-    if (Array.isArray(json?.errors) && json.errors.every((item: unknown) => typeof item === "string")) {
+    // Same as the previous `errors.join(", ")`: any array is joined, item by item.
+    if (Array.isArray(json?.errors)) {
       return json.errors.join(", ") || fallback;
     }
   }
