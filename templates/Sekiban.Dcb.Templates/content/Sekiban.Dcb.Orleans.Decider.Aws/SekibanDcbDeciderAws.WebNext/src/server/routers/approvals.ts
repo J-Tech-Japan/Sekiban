@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, extractErrorMessage, apiStatusError } from "../lib/api-error-helpers";
+import { apiFailure, apiStatusError } from "../lib/api-error-helpers";
 
 const approvalDecisionSchema = z.enum(["Approved", "Rejected"]);
 
@@ -48,13 +48,10 @@ export const approvalsRouter = router({
       const headers = await createAuthHeaders();
       const res = await fetch(`${process.env.API_BASE_URL}/api/approvals?${params.toString()}`, { headers });
       if (!res.ok) {
-        if (res.status === 401) {
-          throw apiStatusError(401, "Authentication required");
-        }
         if (res.status === 403) {
-          throw new Error("Admin access required");
+          throw apiStatusError(403, "Admin access required");
         }
-        throw new Error("Failed to fetch approvals");
+        throw await apiFailure(res, "Failed to fetch approvals");
       }
 
       const data = await res.json();
@@ -88,7 +85,7 @@ export const approvalsRouter = router({
           throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
-          throw new Error("Admin access required");
+          throw apiStatusError(403, "Admin access required");
         }
         throw await apiFailure(res, "Failed to record approval decision");
       }

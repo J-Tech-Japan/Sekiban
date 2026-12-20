@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, extractErrorMessage, apiStatusError } from "../lib/api-error-helpers";
+import { apiFailure, apiStatusError } from "../lib/api-error-helpers";
 
 // Reservation status types matching the backend discriminated union
 const reservationStatusSchema = z.enum([
@@ -76,10 +76,7 @@ export const reservationsRouter = router({
       const headers = await createAuthHeaders();
       const res = await fetch(url, { headers });
       if (!res.ok) {
-        if (res.status === 401) {
-          throw apiStatusError(401, "Authentication required");
-        }
-        throw new Error("Failed to fetch reservations");
+        throw await apiFailure(res, "Failed to fetch reservations");
       }
       const data = await res.json();
       return z.array(reservationSchema).parse(data);
@@ -198,7 +195,7 @@ export const reservationsRouter = router({
           throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
-          throw new Error("Admin access required");
+          throw apiStatusError(403, "Admin access required");
         }
         throw await apiFailure(res, "Failed to confirm reservation");
       }

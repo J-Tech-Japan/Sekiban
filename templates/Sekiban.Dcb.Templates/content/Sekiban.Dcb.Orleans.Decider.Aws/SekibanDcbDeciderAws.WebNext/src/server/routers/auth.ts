@@ -1,3 +1,4 @@
+import { apiStatusError, extractErrorMessage } from "../lib/api-error-helpers";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
@@ -47,10 +48,8 @@ export const authRouter = router({
       });
 
       if (!registerRes.ok) {
-        const payload = await registerRes.json().catch(() => null);
-        const message =
-          payload?.message || payload?.Message || payload?.errors?.join(", ") || "Registration failed";
-        throw new Error(message);
+        const message = await extractErrorMessage(registerRes, "Registration failed", "registration");
+        throw apiStatusError(registerRes.status, message);
       }
 
       const loginRes = await fetch(`${process.env.API_BASE_URL}/auth/login`, {
@@ -64,7 +63,7 @@ export const authRouter = router({
       });
 
       if (!loginRes.ok) {
-        throw new Error("Registration succeeded but auto login failed");
+        throw apiStatusError(loginRes.status, "Registration succeeded but auto login failed");
       }
 
       const tokenData = tokenResponseSchema.parse(await loginRes.json());
@@ -113,12 +112,12 @@ export const authRouter = router({
 
       if (!res.ok) {
         if (res.status === 401) {
-          throw new Error("Invalid email or password");
+          throw apiStatusError(401, "Invalid email or password");
         }
         if (res.status === 423) {
-          throw new Error("Account is locked. Please try again later.");
+          throw apiStatusError(423, "Account is locked. Please try again later.");
         }
-        throw new Error("Login failed");
+        throw apiStatusError(res.status, "Login failed");
       }
 
       const tokenData = tokenResponseSchema.parse(await res.json());

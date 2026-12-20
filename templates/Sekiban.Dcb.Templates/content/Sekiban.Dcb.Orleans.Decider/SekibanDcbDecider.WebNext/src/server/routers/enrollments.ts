@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
-import { extractErrorMessage } from "../lib/api-error-helpers";
+import { apiFailure } from "../lib/api-error-helpers";
 
 const enrollmentSchema = z.object({
   studentId: z.string().uuid(),
@@ -44,8 +44,11 @@ export const enrollmentsRouter = router({
         fetch(`${process.env.API_BASE_URL}${classroomsPath}?${params.toString()}`),
       ]);
 
-      if (!studentsRes.ok || !classroomsRes.ok) {
-        throw new Error("Failed to fetch enrollment data");
+      if (!studentsRes.ok) {
+        throw await apiFailure(studentsRes, "Failed to fetch enrollment data");
+      }
+      if (!classroomsRes.ok) {
+        throw await apiFailure(classroomsRes, "Failed to fetch enrollment data");
       }
 
       const students = await studentsRes.json();
@@ -85,7 +88,7 @@ export const enrollmentsRouter = router({
         }),
       });
       if (!res.ok) {
-        throw new Error(await extractErrorMessage(res, "Failed to enroll student"));
+        throw await apiFailure(res, "Failed to enroll student");
       }
       return res.json();
     }),
@@ -103,7 +106,7 @@ export const enrollmentsRouter = router({
       }
     );
     if (!res.ok) {
-      throw new Error(await extractErrorMessage(res, "Failed to drop student"));
+      throw await apiFailure(res, "Failed to drop student");
     }
     return res.json();
   }),

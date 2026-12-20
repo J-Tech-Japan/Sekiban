@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
-import { extractErrorMessage } from "../lib/api-error-helpers";
+import { apiFailure } from "../lib/api-error-helpers";
 
 const weatherForecastSchema = z.object({
   forecastId: z.string().uuid(),
@@ -44,7 +44,7 @@ export const weatherRouter = router({
         `${process.env.API_BASE_URL}/api/weatherforecast?${params.toString()}`
       );
       if (!res.ok) {
-        throw new Error("Failed to fetch weather forecasts");
+        throw await apiFailure(res, "Failed to fetch weather forecasts");
       }
       const data = await res.json();
       return z.array(weatherForecastSchema).parse(data);
@@ -68,7 +68,7 @@ export const weatherRouter = router({
         }
       );
       if (!res.ok) {
-        throw new Error(await extractErrorMessage(res, "Failed to create weather forecast"));
+        throw await apiFailure(res, "Failed to create weather forecast");
       }
       return res.json();
     }),
@@ -88,7 +88,7 @@ export const weatherRouter = router({
         }
       );
       if (!res.ok) {
-        throw new Error(await extractErrorMessage(res, "Failed to update location"));
+        throw await apiFailure(res, "Failed to update location");
       }
       return res.json();
     }),
@@ -105,7 +105,7 @@ export const weatherRouter = router({
         }
       );
       if (!res.ok) {
-        throw new Error(await extractErrorMessage(res, "Failed to remove weather forecast"));
+        throw await apiFailure(res, "Failed to remove weather forecast");
       }
       return res.json();
     }),

@@ -16,30 +16,51 @@ const problemDetailsSchema = z.object({
  * Extracts a user-friendly error message from an API response.
  * Handles RFC 7807 ProblemDetails format (including validation `errors`) and falls back to plain text.
  */
-export async function extractErrorMessage(res: Response, fallback: string): Promise<string> {
+export async function extractErrorMessage(
+  res: Response,
+  fallback: string,
+  format: "problem" | "registration" = "problem"
+): Promise<string> {
+  const text = (await res.text().catch(() => "")).trim();
+  if (!text) return fallback;
+
+  let json;
   try {
-    const text = await res.text();
-    // Try to parse as ProblemDetails JSON
-    const json = JSON.parse(text);
-    const problemDetails = problemDetailsSchema.safeParse(json);
-    if (problemDetails.success) {
-      const { errors, detail, error, title } = problemDetails.data;
-      const fieldMessages = Object.entries(errors ?? {}).flatMap(([field, messages]) =>
-        (Array.isArray(messages) ? messages : [messages]).map((message) => `${field}: ${message}`)
-      );
-      if (fieldMessages.length > 0) {
-        return fieldMessages.join("\n");
-      }
-      const message = detail || error || title;
-      if (message) {
-        return message;
+    json = JSON.parse(text);
+  } catch {
+    return text;
+  }
+
+  if (format === "registration") {
+    if (typeof json?.message === "string") return json.message;
+    if (typeof json?.Message === "string") return json.Message;
+    // Same as the previous `errors.join(", ")`: any array is joined, item by item. Joining can throw
+    // for odd items (for example an object whose toString is not a function); parsing never throws.
+    if (Array.isArray(json?.errors)) {
+      try {
+        return json.errors.join(", ") || fallback;
+      } catch {
+        return fallback;
       }
     }
-    // Fall back to raw text if not ProblemDetails
-    return text || fallback;
-  } catch {
-    return fallback;
   }
+
+  const problemDetails = problemDetailsSchema.safeParse(json);
+  if (problemDetails.success) {
+    const { errors, detail, error, title } = problemDetails.data;
+    const fieldMessages = Object.entries(errors ?? {}).flatMap(([field, messages]) =>
+      (Array.isArray(messages) ? messages : [messages]).map((message) => `${field}: ${message}`)
+    );
+    if (fieldMessages.length > 0) {
+      return fieldMessages.join("\n");
+    }
+    const message = detail || error || title;
+    if (message) {
+      return message;
+    }
+  }
+  // Fall back to raw text if not ProblemDetails
+  return format === "registration" ? fallback : text;
 }
 
 type TrpcErrorCode = ConstructorParameters<typeof TRPCError>[0]["code"];
@@ -50,6 +71,7 @@ const trpcCodeByStatus: Record<number, TrpcErrorCode> = {
   403: "FORBIDDEN",
   404: "NOT_FOUND",
   409: "CONFLICT",
+  423: "FORBIDDEN",
   429: "TOO_MANY_REQUESTS",
   503: "SERVICE_UNAVAILABLE",
 };
