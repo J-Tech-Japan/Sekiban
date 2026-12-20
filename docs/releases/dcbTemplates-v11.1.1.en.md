@@ -19,7 +19,7 @@ See the [DCB 11.1.1 library release notes](dcb-v11.1.1-library.en.md) for consis
 
 In **Decider and Decider.Aws**, WebNext routers now translate HTTP errors from the API into the corresponding tRPC codes.
 
-- If the API returns 503 while loading rooms or reservations, the browser receives `SERVICE_UNAVAILABLE` with the API message.
+- If the API returns 503 to any WebNext call (for example while a projection is still catching up), the browser receives `SERVICE_UNAVAILABLE` with the API message instead of a generic 500.
   The existing client retry can then recover once the API is ready. The routers do not retry.
 - The messages for 403 admin checks, 409 conflicts and failed logins are unchanged.
   A locked account (423) maps to `FORBIDDEN`.
