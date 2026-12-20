@@ -34,9 +34,14 @@ export async function extractErrorMessage(
   if (format === "registration") {
     if (typeof json?.message === "string") return json.message;
     if (typeof json?.Message === "string") return json.Message;
-    // Same as the previous `errors.join(", ")`: any array is joined, item by item.
+    // Same as the previous `errors.join(", ")`: any array is joined, item by item. Joining can throw
+    // for odd items (for example an object whose toString is not a function); parsing never throws.
     if (Array.isArray(json?.errors)) {
-      return json.errors.join(", ") || fallback;
+      try {
+        return json.errors.join(", ") || fallback;
+      } catch {
+        return fallback;
+      }
     }
   }
 
