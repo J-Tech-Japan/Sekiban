@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiStatusError } from "../lib/api-error-helpers";
+import { apiFailure, apiStatusError } from "../lib/api-error-helpers";
 
 const testDataResultSchema = z.object({
   roomsCreated: z.number(),
@@ -38,10 +38,9 @@ export const testDataRouter = router({
         throw apiStatusError(401, "Authentication required");
       }
       if (res.status === 403) {
-        throw new Error("Admin access required");
+        throw apiStatusError(403, "Admin access required");
       }
-      const error = await res.text();
-      throw new Error(error || "Failed to generate test data");
+      throw await apiFailure(res, "Failed to generate test data");
     }
     return testDataResultSchema.parse(await res.json());
   }),
@@ -57,10 +56,9 @@ export const testDataRouter = router({
         throw apiStatusError(401, "Authentication required");
       }
       if (res.status === 403) {
-        throw new Error("Admin access required");
+        throw apiStatusError(403, "Admin access required");
       }
-      const error = await res.text();
-      throw new Error(error || "Failed to generate rooms");
+      throw await apiFailure(res, "Failed to generate rooms");
     }
     return res.json();
   }),
@@ -86,10 +84,9 @@ export const testDataRouter = router({
           throw apiStatusError(401, "Authentication required");
         }
         if (res.status === 403) {
-          throw new Error("Admin access required");
+          throw apiStatusError(403, "Admin access required");
         }
-        const error = await res.text();
-        throw new Error(error || "Failed to generate reservations");
+        throw await apiFailure(res, "Failed to generate reservations");
       }
       return res.json();
     }),

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
-import { extractErrorMessage } from "../lib/api-error-helpers";
+import { apiFailure } from "../lib/api-error-helpers";
 
 const studentSchema = z.object({
   studentId: z.string().uuid(),
@@ -38,7 +38,7 @@ export const studentsRouter = router({
         `${process.env.API_BASE_URL}${path}?${params.toString()}`
       );
       if (!res.ok) {
-        throw new Error("Failed to fetch students");
+        throw await apiFailure(res, "Failed to fetch students");
       }
       const data = await res.json();
       return z.array(studentSchema).parse(data);
@@ -58,7 +58,7 @@ export const studentsRouter = router({
         }),
       });
       if (!res.ok) {
-        throw new Error(await extractErrorMessage(res, "Failed to create student"));
+        throw await apiFailure(res, "Failed to create student");
       }
       return res.json();
     }),
