@@ -1,3 +1,7 @@
+using Microsoft.Extensions.Configuration;
+using Orleans.Streams;
+using Sekiban.Dcb.Orleans.ServiceId;
+using Sekiban.Dcb.ServiceId;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -33,12 +37,13 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         Env.Reset();
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder { PortAllocator = new MaterializedViewTestPorts() };
         builder.Options.InitialSilosCount = 1;
         var uniqueId = Guid.NewGuid().ToString("N")[..8];
         builder.Options.ClusterId = $"G90-bw-{uniqueId}";
         builder.Options.ServiceId = $"G90-bw-{uniqueId}";
         builder.AddSiloBuilderConfigurator<Configurator>();
+        builder.AddClientBuilderConfigurator<StreamClient>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
     }
@@ -47,6 +52,45 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
     {
         await _cluster.StopAllSilosAsync();
         _cluster.Dispose();
+    }
+
+    private sealed class StreamClient : IClientBuilderConfigurator
+    {
+        public void Configure(IConfiguration configuration, IClientBuilder clientBuilder) =>
+            clientBuilder.AddMemoryStreams("EventStreamProvider");
+    }
+
+    [Fact]
+    public async Task Fallback_recovers_unpublished_event_while_stream_keeps_delivering()
+    {
+        Env.FallbackSeconds = 1;
+        Env.SafeWindowMs = 15000;
+        Env.WaitMs = 0;
+        var grain = _client.GetGrain<IMultiProjectionGrain>(CountProjector.MultiProjectorName);
+        await grain.GetStateAsync();
+        await PollUntilAsync(async () => (await grain.GetStatusAsync()) is { IsCatchUpActive: false, IsSubscriptionActive: true });
+        var stream = _client.GetStreamProvider("EventStreamProvider").GetStream<SerializableEvent>(
+            StreamId.Create(ServiceIdGrainKey.BuildStreamNamespace("AllEvents", DefaultServiceIdProvider.DefaultServiceId), Guid.Empty));
+        var before = await grain.GetStatusAsync();
+        var missed = ToSerializable(CreateEvent(new Counted("missed"), DateTime.UtcNow));
+        var successor = ToSerializable(CreateEvent(new Counted("next"), DateTime.UtcNow.AddMilliseconds(1)));
+        await grain.SeedEventsAsync([missed, successor]);
+        await stream.OnNextAsync(successor);
+        var sent = 1;
+        await PollUntilAsync(async () =>
+        {
+            var status = await grain.GetStatusAsync();
+            if (status.FallbackAppliedEvents > before.FallbackAppliedEvents) return true;
+            await stream.OnNextAsync(ToSerializable(CreateEvent(new Counted("traffic"), DateTime.UtcNow)));
+            sent++;
+            return false;
+        });
+        await PollUntilAsync(async () => (await grain.GetStatusAsync()).EventsProcessed >= sent + 1);
+        var after = await grain.GetStatusAsync();
+        Assert.True(after.FallbackRefreshes > before.FallbackRefreshes);
+        Assert.NotNull(after.LastEventTime);
+        Assert.Equal(sent + 1, ((CountProjector)(await grain.GetStateAsync()).Payload).Count);
+        Assert.Equal(0, ((CountProjector)(await grain.GetStateAsync(false)).Payload).Count);
     }
 
     private IDisposable ParkBackground(TaskCompletionSource release, Action<CatchUpProductionObservation>? entered = null) =>
@@ -551,6 +595,8 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
 
     internal static class Env
     {
+        public static int SafeWindowMs { get; set; }
+        public static int FallbackSeconds { get; set; }
         public static int WaitMs { get; set; } = 100;
         public static DcbDomainTypes Domain { get; private set; } = BuildDomain();
         public static InMemoryEventStore EventStore { get; private set; } = new(Domain.EventTypes);
@@ -558,6 +604,8 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
 
         public static void Reset()
         {
+            SafeWindowMs = 3000;
+            FallbackSeconds = 60;
             WaitMs = 100;
             Domain = BuildDomain();
             EventStore = new InMemoryEventStore(Domain.EventTypes);
@@ -601,7 +649,13 @@ public class FirstQueryBoundedWaitClusterTests : IAsyncLifetime
                         new DefaultOrleansEventSubscriptionResolver("EventStreamProvider", "AllEvents", Guid.Empty));
                     services.AddSingleton<IBlobStorageSnapshotAccessor, MockBlobStorageSnapshotAccessor>();
                     services.AddTransient<IMultiProjectionEventStatistics, NoOpMultiProjectionEventStatistics>();
-                    services.AddTransient(_ => new GeneralMultiProjectionActorOptions { SafeWindowMs = 3000, FirstQueryCatchUpMaxWaitMs = Env.WaitMs, CatchUpMaxConsecutiveFailures = 1 });
+                    services.AddTransient(_ => new GeneralMultiProjectionActorOptions
+                    {
+                        SafeWindowMs = Env.SafeWindowMs,
+                        FallbackCheckIntervalSeconds = Env.FallbackSeconds,
+                        FirstQueryCatchUpMaxWaitMs = Env.WaitMs,
+                        CatchUpMaxConsecutiveFailures = 1
+                    });
                     services.AddSekibanDcbNativeRuntime();
                 })
                 .AddMemoryGrainStorageAsDefault()
