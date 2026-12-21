@@ -67,6 +67,9 @@ public record MultiProjectionGrainStatus(
     long EventsSkippedBeforeSafeHead = 0)
 {
     // Retain the previous record signatures for compiled clients and positional patterns.
+    // System.Text.Json needs one designated constructor once two public ones exist; the members
+    // added after it (Id 18 onwards) are init properties, so JSON still restores them.
+    [System.Text.Json.Serialization.JsonConstructor]
     public MultiProjectionGrainStatus(
         string ProjectorName,
         bool IsSubscriptionActive,
