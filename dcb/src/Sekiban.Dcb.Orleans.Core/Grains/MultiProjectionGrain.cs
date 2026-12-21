@@ -212,6 +212,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         public SortableUniqueId? TargetPosition { get; set; }
         public bool IsActive { get; set; }
         public bool HadNewEvents { get; set; }
+        public bool IsFallback { get; init; }
+        public bool InheritedNewEvents { get; init; }
         public int ConsecutiveEmptyBatches { get; set; }
         public bool EmptyReadMissedEviction { get; set; }
         public DateTime LastAttempt { get; set; }
@@ -250,7 +252,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private bool _skipPersistWhenSafeCheckpointUnchanged = true;
     private int _hotCatchUpPersistMaxFetchedEvents = DefaultActorOptions.HotCatchUpPersistMaxFetchedEvents;
     private TimeSpan _hotCatchUpPersistMaxInterval = TimeSpan.FromSeconds(DefaultActorOptions.HotCatchUpPersistMaxIntervalSeconds);
-    private readonly TimeSpan _fallbackCheckInterval = TimeSpan.FromSeconds(30);
+    private int _fallbackCheckIntervalSeconds;
+    private bool _fallbackInFlight;
+    // Activation-local counters survive host replacement and catch-up progress resets.
+    private long _fallbackChecks, _fallbackRefreshes, _fallbackAppliedEvents, _eventsSkippedBeforeSafeHead;
+    private DateTime? _lastFallbackCheckTime;
     private int _maxPendingStreamEvents = 50000;
     private int _catchUpBatchSize = DefaultCatchUpBatchSize;
     private int _processedEventIdCacheSize = 200000;
@@ -300,13 +306,15 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         bool SkipPersistWhenSafeCheckpointUnchanged,
         int HotCatchUpPersistMaxFetchedEvents = GeneralMultiProjectionActorOptions.DefaultHotCatchUpPersistMaxFetchedEvents,
         int HotCatchUpPersistMaxIntervalSeconds = GeneralMultiProjectionActorOptions.DefaultHotCatchUpPersistMaxIntervalSeconds,
-        int FirstQueryCatchUpMaxWaitMs = 0);
+        int FirstQueryCatchUpMaxWaitMs = 0,
+        int? FallbackCheckIntervalSeconds = null);
 
     internal static GeneralMultiProjectionActorOptions MergeActorOptions(
         GeneralMultiProjectionActorOptions baseOptions,
         PersistPolicySettings persistPolicy) =>
         new()
         {
+            FallbackCheckIntervalSeconds = persistPolicy.FallbackCheckIntervalSeconds ?? baseOptions.FallbackCheckIntervalSeconds,
             FirstQueryCatchUpMaxWaitMs = baseOptions.FirstQueryCatchUpMaxWaitMs,
             SafeWindowMs = baseOptions.SafeWindowMs,
             MaxSnapshotSerializedSizeBytes = baseOptions.MaxSnapshotSerializedSizeBytes,
@@ -492,6 +500,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         var options = _injectedActorOptions ?? DefaultActorOptions;
 
+        var fallbackSeconds = options.FallbackCheckIntervalSeconds;
         var persistBatchSize = options.PersistBatchSize;
         var persistIntervalSeconds = options.PersistIntervalSeconds;
         var skipPersistWhenUnchanged = options.SkipPersistWhenSafeCheckpointUnchanged;
@@ -502,6 +511,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (options.ProjectorPersistenceOverrides != null &&
             options.ProjectorPersistenceOverrides.TryGetValue(projectorName, out var projectorOverride))
         {
+            fallbackSeconds = projectorOverride.FallbackCheckIntervalSeconds ?? fallbackSeconds;
             firstQueryMaxWaitMs = projectorOverride.FirstQueryCatchUpMaxWaitMs ?? firstQueryMaxWaitMs;
             hotMaxFetchedEvents = projectorOverride.HotCatchUpPersistMaxFetchedEvents ?? hotMaxFetchedEvents;
             hotMaxIntervalSeconds = projectorOverride.HotCatchUpPersistMaxIntervalSeconds ?? hotMaxIntervalSeconds;
@@ -533,13 +543,15 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             SkipPersistWhenSafeCheckpointUnchanged: skipPersistWhenUnchanged,
             HotCatchUpPersistMaxFetchedEvents: hotMaxFetchedEvents,
             HotCatchUpPersistMaxIntervalSeconds: hotMaxIntervalSeconds,
-            FirstQueryCatchUpMaxWaitMs: firstQueryMaxWaitMs);
+            FirstQueryCatchUpMaxWaitMs: firstQueryMaxWaitMs,
+            FallbackCheckIntervalSeconds: fallbackSeconds < 0 ? DefaultActorOptions.FallbackCheckIntervalSeconds : fallbackSeconds);
     }
 
     private void ApplyPersistPolicySettings(string projectorName)
     {
         var settings = ResolvePersistPolicySettings(projectorName);
         _firstQueryCatchUpMaxWaitMs = settings.FirstQueryCatchUpMaxWaitMs;
+        _fallbackCheckIntervalSeconds = settings.FallbackCheckIntervalSeconds ?? DefaultActorOptions.FallbackCheckIntervalSeconds;
         _persistBatchSize = settings.PersistBatchSize;
         _persistInterval = settings.PersistInterval;
         _skipPersistWhenSafeCheckpointUnchanged = settings.SkipPersistWhenSafeCheckpointUnchanged;
@@ -1756,7 +1768,12 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _catchUpProgress.BatchesProcessed,
             _firstQueryGate.IsPending,
             _catchUpProgress.TargetPosition?.Value,
-            LastBackgroundCatchUpError);
+            LastBackgroundCatchUpError,
+            _fallbackChecks,
+            _fallbackRefreshes,
+            _lastFallbackCheckTime,
+            _fallbackAppliedEvents,
+            _eventsSkippedBeforeSafeHead);
     }
 
     private bool HasPendingDurableRebuildObligation() =>
@@ -2709,25 +2726,20 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     // catch-up (re)started by EnsureInitializedAsync has flipped IsActive on — otherwise the barrier would return
     // without reading and could not re-establish a fault or reach the head. Normal RefreshAsync keeps the guard so a
     // manual refresh does not fight an already-running catch-up.
-    private async Task<CatchUpInvocationResult> RefreshWithAuthoritativeCursorAsync(bool forceEvenIfCatchUpActive)
+    private Task<CatchUpInvocationResult> RefreshWithAuthoritativeCursorAsync(bool forceEvenIfCatchUpActive) =>
+        RunRefreshAsync(forceEvenIfCatchUpActive, fallbackHost: null);
+
+    private async Task<CatchUpInvocationResult> RunRefreshAsync(
+        bool forceEvenIfCatchUpActive, IProjectionActorHost? fallbackHost)
     {
         var projectorName = GetProjectorName();
         _logger.LogDebug("[{ProjectorName}] Refreshing: Re-reading events from event store", projectorName);
 
         await EnsureInitializedAsync();
-        if (_restoreRetirementFailed || ReloadBlocked)
-        {
-            return new CatchUpInvocationResult(
-                new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint),
-                null);
-        }
+        static CatchUpInvocationResult Skipped() =>
+            new(new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint), null);
 
-        if (_host == null)
-        {
-            return new CatchUpInvocationResult(
-                new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint),
-                null);
-        }
+        if (_restoreRetirementFailed || ReloadBlocked || _host == null) return Skipped();
 
         await CatchUpProductionTestHooks.PublishAsync(
             CatchUpProductionHookPoint.InvocationBeforeGate,
@@ -2735,10 +2747,12 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         await using (await _catchUpExecutionGate.EnterAsync())
         {
             using var applyLease = await EnterApplyAsync();
+            if (fallbackHost != null && !CanRunFallback(fallbackHost)) return Skipped();
             if (ReloadBlocked) throw Unavailable();
             await CatchUpProductionTestHooks.PublishAsync(
                 CatchUpProductionHookPoint.InvocationEnteredGate,
                 new CatchUpProductionObservation(_serviceId, projectorName, _catchUpProgress.StartLease, null));
+            if (fallbackHost != null && !CanRunFallback(fallbackHost)) return Skipped();
             RecoverStaleCatchUpIfNeeded(projectorName);
             var inheritedStart = forceEvenIfCatchUpActive && _catchUpProgress.IsActive
                 ? _catchUpProgress.StartLease
@@ -2771,12 +2785,16 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 ?? await _catchUpStartPositions.AcquireAsync(
                     forceFullReplay: false,
                     GetCurrentPositionAsync);
+            if (fallbackHost != null && !CanRunFallback(fallbackHost)) return Skipped();
             var currentPosition = startLease.StartPosition;
             MarkProjectionStatusDirty(currentPosition?.Value);
             var invocationReached = currentPosition;
             var inheritedNewEvents = _catchUpProgress.HadNewEvents;
+            if (fallbackHost != null) _fallbackRefreshes++;
             _catchUpProgress = new CatchUpProgress
             {
+                IsFallback = fallbackHost != null,
+                InheritedNewEvents = inheritedNewEvents,
                 StartLease = startLease,
                 InitialPosition = currentPosition,
                 CurrentPosition = currentPosition,
@@ -4113,14 +4131,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
 
         // Set up fallback check timer
-        _fallbackTimer = this.RegisterGrainTimer(
-            async () => await FallbackEventCheckAsync(),
-            new GrainTimerCreationOptions
-            {
-                DueTime = _fallbackCheckInterval,
-                Period = TimeSpan.FromMinutes(1),
-                Interleave = true
-            });
+        if (FallbackSchedule(_fallbackCheckIntervalSeconds, Random.Shared.NextDouble()) is { } schedule)
+            _fallbackTimer = this.RegisterGrainTimer(FallbackEventCheckAsync, schedule);
 
         // Set up batch flush timer
         _batchTimer = this.RegisterGrainTimer(
@@ -4970,23 +4982,72 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         await _eventStore.WriteSerializableEventsAsync(events);
     }
 
+    internal static GrainTimerCreationOptions? FallbackSchedule(int seconds, double sample) =>
+        seconds == 0 ? null : new GrainTimerCreationOptions
+        {
+            DueTime = TimeSpan.FromSeconds(seconds * (0.5 + sample)),
+            Period = TimeSpan.FromSeconds(seconds),
+            Interleave = true
+        };
+
+    // Interleaved ticks must validate the same live host after reads and under both refresh gates.
+    private bool CanRunFallback(IProjectionActorHost host) =>
+        ReferenceEquals(host, _host) && !_catchUpProgress.IsActive && !_isDeactivating &&
+        !_restoreRetirementFailed && !ReloadBlocked && !HasLiveProjectionFault &&
+        !(UsesExternalValues && (_retryExternalReplay || _reloadTimer != null));
+
+    // An inherited failed persist or a rebuilt tombstone still needs completion even at the safe head.
+    private bool NeedsCompletionPersist(bool hadNewEvents) =>
+        hadNewEvents || (_checkpointMutation is { PendingRebuiltCommit: true, AdoptedSlot.IsTombstoned: true } &&
+            !_hostIsPristine && _host is not IRebuildSignalingHost { RebuildRequired: true });
+
     private async Task FallbackEventCheckAsync()
     {
-        if (_catchUpProgress.IsActive)
+        if (_fallbackInFlight || _host is not { } host) return;
+        _fallbackInFlight = true;
+        try
         {
-            _logger.LogDebug(
-                "[{ProjectorName}] Fallback check skipped because catch-up is already active",
-                GetProjectorName());
-            return;
-        }
+            if (!CanRunFallback(host)) return;
+            _fallbackChecks++;
+            _lastFallbackCheckTime = DateTime.UtcNow;
+            string? head;
+            try
+            {
+                head = await GetCatchUpEventStore().GetLatestSortableUniqueIdAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "[{ProjectorName}] Fallback store head unavailable", GetProjectorName());
+                return;
+            }
 
-        // Only run fallback if we haven't received events recently
-        if (_lastEventTime == null || DateTime.UtcNow - _lastEventTime > TimeSpan.FromMinutes(1))
+            if (!CanRunFallback(host)) return;
+            // Only the safe head proves there is no unsafe range to verify. The current head can hide gaps.
+            bool caughtUp;
+            try
+            {
+                var status = await host.GetProjectionHeadStatusAsync();
+                caughtUp = string.IsNullOrEmpty(head) ||
+                    string.CompareOrdinal(head, status.Consistent?.LastSortableUniqueId) <= 0;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "[{ProjectorName}] Cannot establish safe head, attempting refresh", GetProjectorName());
+                caughtUp = false;
+            }
+
+            if (!CanRunFallback(host) || (caughtUp && !NeedsCompletionPersist(_catchUpProgress.HadNewEvents))) return;
+            await RunRefreshAsync(forceEvenIfCatchUpActive: false, fallbackHost: host);
+        }
+        finally
         {
-            _logger.LogDebug(
-                "[{ProjectorName}] Fallback: No stream events for over 1 minute, checking event store",
-                GetProjectorName());
-            await RefreshAsync();
+            try
+            {
+                // Promotion in the head read can fault the host before refresh gets to its own finally.
+                if (ReferenceEquals(host, _host) && host.CurrentFault != null)
+                    await CaptureAndPersistProjectionFaultIfAnyAsync();
+            }
+            finally { _fallbackInFlight = false; }
         }
     }
 
@@ -5263,6 +5324,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         if (host is not NativeProjectionActorHost native) return;
         var (head, earlier) = native.TakeIncludedEventCounts();
+        _eventsSkippedBeforeSafeHead += earlier;
         if (head > 0)
             _logger.LogDebug("[{ProjectorName}] Skipped {Count} redeliveries at the safe head", GetProjectorName(), head);
         if (earlier > 0)
@@ -5672,6 +5734,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 TrackProcessedEventId(item.Id);
             }
 
+            // Account only deduplicated store chunks, never pending stream drains.
+            if (run.IsFallback) _fallbackAppliedEvents += chunkAppliedCount;
             _eventsProcessed += chunkAppliedCount;
             _eventsProcessedSinceLastCatchUpPersist += chunkAppliedCount;
             _catchUpProgress.HadNewEvents |= chunkAppliedCount > 0;
@@ -5943,6 +6007,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (!appliedChunksAccounted)
         {
             _catchUpProgress.HadNewEvents |= appliedCount > 0;
+            if (run.IsFallback) _fallbackAppliedEvents += appliedCount;
             _eventsProcessed += appliedCount;
             _eventsProcessedSinceLastCatchUpPersist += appliedCount;
         }
@@ -6126,9 +6191,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 return;
             }
 
-            var shouldPersist = _catchUpProgress.HadNewEvents ||
-                (_checkpointMutation is { PendingRebuiltCommit: true, AdoptedSlot.IsTombstoned: true } &&
-                 !_hostIsPristine && _host is not IRebuildSignalingHost { RebuildRequired: true });
+            // Fallback's own deliveries follow normal persist policy. Preserve prior obligations.
+            var shouldPersist = NeedsCompletionPersist(progress.IsFallback ? progress.InheritedNewEvents : progress.HadNewEvents);
 
             // Every successful completion, including empty and duplicate-only refreshes, must perform the final
             // promotion stage while catch-up is still active. No later stage may run after promotion fails.

@@ -6,6 +6,15 @@ namespace Sekiban.Dcb.Actors;
 public class GeneralMultiProjectionActorOptions
 {
     /// <summary>
+    /// Seconds between store checks (60 by default or for negative values, zero disables).
+    /// The first check takes 50–150% of this interval. Recovery requires a check while the missed
+    /// event is still inside the safe window. A shorter interval than the effective window (at least
+    /// SafeWindowMs, potentially longer with EnableDynamicSafeWindow) makes recovery near-certain
+    /// at the cost of more store reads. Longer intervals can miss permanent non-delivery entirely.
+    /// </summary>
+    public int FallbackCheckIntervalSeconds { get; set; } = 60;
+
+    /// <summary>
     /// Providers for value-using projectors. Retained values are released only by promotion and compaction;
     /// custom hosts must compact their actors. Providers should enforce their own timeouts: a hung provider
     /// stalls in-memory commands. Strict-wait queries holding an evicted actor wait until their timeout,
@@ -163,6 +172,9 @@ public class GeneralMultiProjectionActorOptions
 
 public sealed class MultiProjectionPersistenceOverrideOptions
 {
+    /// <summary>Overrides <see cref="GeneralMultiProjectionActorOptions.FallbackCheckIntervalSeconds"/> for this projector.</summary>
+    public int? FallbackCheckIntervalSeconds { get; set; }
+
     /// <summary>Null inherits the global first-query wait; zero or negative preserves blocking catch-up.</summary>
     public int? FirstQueryCatchUpMaxWaitMs { get; set; }
 
