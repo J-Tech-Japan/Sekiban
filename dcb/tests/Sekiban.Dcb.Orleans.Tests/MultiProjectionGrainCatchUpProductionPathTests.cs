@@ -342,13 +342,15 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         }
     }
 
-    [Fact]
-    public async Task Empty_completion_commits_pending_tombstone_once_then_skips_final_persist()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Empty_completion_commits_pending_tombstone_once_then_skips_final_persist(bool fallback)
     {
         var store = new Sekiban.Dcb.Testing.InMemoryMultiProjectionStateStore();
         var log = new CatchUpCompletionLogger();
         var host = new ProductionCatchUpProjectionHost { FailInitialStateRead = false, SafeVersion = 50 };
-        var grain = CreateGrain(new ProductionCatchUpEventStore([0]), host,
+        var grain = CreateGrain(new CursorAwareProductionCatchUpEventStore([]), host,
             checkpointStore: store, logger: log,
             actorOptions: new GeneralMultiProjectionActorOptions { SkipPersistWhenSafeCheckpointUnchanged = false });
         SetPrivateField(grain, "_hostIsPristine", false);
@@ -363,7 +365,8 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var coordinator = GetPrivateFieldValue(grain, "_checkpointMutation")!;
         coordinator.GetType().GetMethod("AdoptTombstone")!.Invoke(coordinator, [invalidated.ResultingSlot!]);
 
-        await grain.RefreshAsync();
+        if (fallback) await TickAsync(grain);
+        else await grain.RefreshAsync();
 
         Assert.Equal(new[] { "catch_up_complete" }, log.Reasons);
         Assert.True((await store.ReadCheckpointSlotAsync("production-catch-up", "v1").AsResultBoxAsync()).GetValue().IsActive);
@@ -2102,7 +2105,11 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public string? RebuildSafeHeadPosition => "head-position";
         public string? RebuildSafeHeadEventId => "00000000-0000-0000-0000-000000000003";
         public DateTime? RebuildSignaledAtUtc => new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        public bool FailSnapshotWrite { get; init; }
+        public bool FailSnapshotWrite { get; set; }
+        public ProjectionFaultDescriptor? CurrentFault { get; private set; }
+        public ProjectionFaultDescriptor? HeadFault { get; init; }
+        public bool FailHeadWithoutFault { get; init; }
+        public void RestoreFault(ProjectionFaultDescriptor fault) => CurrentFault = fault;
         public bool ThrowSnapshotWrite { get; init; }
         public Exception? SnapshotWriteThrownException { get; init; }
         public bool ReturnFalseSnapshotWrite { get; init; }
@@ -2172,6 +2179,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
             if (ThrowSafePromotion)
             {
+                CurrentFault = HeadFault;
                 throw new InvalidOperationException("safe promotion failed by throw");
             }
 
@@ -2192,6 +2200,12 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
         public Task<ProjectionHeadStatus> GetProjectionHeadStatusAsync()
         {
+            if (FailHeadWithoutFault) throw new InvalidOperationException("head unavailable");
+            if (HeadFault != null)
+            {
+                CurrentFault = HeadFault;
+                throw new InvalidOperationException(HeadFault.Message);
+            }
             var completed = AddCalls.Any(call => call is { EventCount: 0, FinishedCatchUp: true });
             var position = LastAppliedPosition ?? SafePosition;
             var current = new ProjectionPosition(_appliedEventIds.Count, position);
@@ -2479,6 +2493,9 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 batch.Count,
                 batch.Count == 0 ? null : batch[^1].SortableUniqueIdValue);
         }
+
+        public override Task<string> GetLatestSortableUniqueIdAsync() =>
+            Task.FromResult(Events.LastOrDefault()?.SortableUniqueIdValue ?? string.Empty);
 
         private void ReadSinceValuesInternal(SortableUniqueId? since) => ReadSinceValuesStorage.Add(since?.Value);
 
