@@ -1221,3 +1221,58 @@ limit、batch limit、または custom application side effect を保証しま�
 契約が別途適用されます。未設定の場合、この publisher options から provider byte limit を推測してはいけません。
 
 > **10.4.2 更新:** クラスタ全体を同時に更新し、Orleans の異なるバージョンを混在させないでください。AWS テンプレートの PostgreSQL スクリプトを更新しました。[デプロイ時の更新手順](16_deployment.md#orleans-1042-postgresql-upgrade)を参照してください。Orleans 10.4.0 でリクエスト遅延の計器と grain メトリクスのディメンションが変わったため、ダッシュボードとアラートを更新してください。
+
+## Orleans ストリームのイベント欠落
+
+### 1. クラスター構成
+
+ストリーム配信、フォールバックチェック、再構築は、各 `serviceId` を 1 つの Orleans クラスターで扱うことが前提です。1 つのクラスターで複数のサービス ID を扱えます。複数のクラスターがストアを共有する場合、世代付き CAS に対応するプロバイダーでは [SEK-G20](#sek-g20-generation-aware-checkpoint-cas) が保存済みチェックポイントを保護します。クラスター間でイベントを転送する機能はありません。
+
+### 2. コミット済みイベントが届かない理由
+
+Sekiban はイベントストアにコミットしてからストリームに発行します。デプロイ中に新旧リビジョンが並行稼働していても、その間に発行元のプロセスが停止することがあります。発行の試行回数が上限に達する場合もあります。再試行、制限、診断は [SEK-G77](#sek-g77-orleans-event-publisher-の-retry-と診断) を参照してください。マルチプロジェクションには、先の変更が抜けたまま後続イベントが適用される可能性があります。
+
+### 3. ストリームと PubSubStore の両方を永続化する
+
+本番ではストリームと購読情報を保持する `PubSubStore` の両方を永続化します。Orleans と Decider のテンプレートでは、両方を一緒にインメモリに切り替えます。例えば Orleans API テンプレートで `Orleans:UseInMemoryStreams=false` と `ORLEANS_GRAIN_DEFAULT_TYPE=table` を設定します。以下の両例では `AddAzureTableGrainStorage` で `PubSubStore` を登録し、接続文字列 `DcbOrleansGrainTable` を使います。
+
+- **Azure Queue** — `ORLEANS_QUEUE_TYPE=azurequeue` を設定し、`AddAzureQueueStreams` 用に接続文字列 `DcbOrleansQueue` を指定します。
+- **Event Hubs** — `ORLEANS_QUEUE_TYPE=eventhub` と `ORLEANS_QUEUE_EVENTHUB_NAME` を設定し、`AddEventHubStreams` 用に接続文字列 `OrleansEventHub` を指定します。`UseAzureTableCheckpointer` も `DcbOrleansGrainTable` を使います。ストリームのチェックポイントと `PubSubStore` は別々に登録します。
+
+### 4. フォールバックチェックの間隔を調整する
+
+チェックの実行条件を満たすと、ストアの最新位置とプロジェクションの安全位置を比較します。現在位置だけを見ると、後続イベントの到着で欠落が隠れるためです。ストアが先に進んでいれば、安全位置から再読み込みします。ストアの最新位置を取得できなければチェックを終了し、安全位置の確認に失敗した場合は再読み込みを試みます。保留中の保存を完了するために再読み込みする場合もあります。
+
+`GeneralMultiProjectionActorOptions.FallbackCheckIntervalSeconds` の既定値は 60 秒です。`ProjectorPersistenceOverrides[projectorName].FallbackCheckIntervalSeconds` で個別に上書きできます。0 で無効になり、負の値では既定値を使います。2,863,311 秒を超える値は警告を出してこの上限に切り詰めます。初回の待ち時間は設定間隔の 50～150% です。
+
+実効安全ウィンドウ（`SafeWindowMs` の既定値は 20,000 ミリ秒、`EnableDynamicSafeWindow` で延長される場合があります）より短い間隔にすると、ストアの読み取りは増えますが、ほぼ確実に復旧できます。ただし保証はありません。間隔が長いと欠落が永久に残ることがあります。
+
+### 5. 配信と復旧を監視する
+
+各サイロで `IOrleansPublisherDiagnostics.GetSnapshot()` の `TotalTerminalCount` と `ReasonCounts` を確認します。発行処理が失敗で終了した記録の総数と理由別件数です。メモリ上の値で再起動時に消えます。発行前の停止は検出できず、プロジェクションでの欠落も断定できません。
+
+11.2.0 以降は `IMultiProjectionGrain.GetStatusAsync()` で次の項目を確認できます（SEK-G184）。グレインのアクティベーションごとにリセットされます。
+
+- `FallbackChecks` は位置の比較だけで終わったチェックやストアの読み取りに失敗したチェックも含みます。
+- `FallbackRefreshes` は完了の有無にかかわらず再読み込みの開始回数を数えます。
+- `LastFallbackCheckTime` は成否を問わず直近のチェックの開始時刻（UTC）です。
+- `FallbackAppliedEvents` は再読み込みで新たに適用したイベント数です。ストリームで配信中だったものも含み得ます。
+- `EventsSkippedBeforeSafeHead` はネイティブラッパーが安全位置より前でスキップしたイベント数です。増加したら調査してください。ID がキャッシュから消えた古いイベントの再配信も含みます。追いつき処理や再読み込み中に遅れて届いた外部値を使わないイベントのうち、カーソル位置以前のものはラッパーの手前で除外され、計上されません。
+
+### 6. プロジェクションを再構築する
+
+11.2.0 以降は Orleans クライアントで対象のサービス ID とプロジェクター名を指定します（SEK-G185）。
+
+```csharp
+var key = ServiceIdGrainKey.Build(serviceId, projectorName);
+var grain = clusterClient.GetGrain<IMultiProjectionGrain>(key);
+await grain.RebuildFromEventsAsync();
+```
+
+正常に戻ると無効化は永続化され、全件リプレイが開始されています。完了までは待ちません。`FirstQueryCatchUpMaxWaitMs` が 0 より大きい場合、クエリはその上限まで待ち、間に合わなければ古い結果を返さずに失敗します。追いついてから再試行してください。既定の 0 では、最初のクエリは全件リプレイの完了まで待ちます。`GetStatusAsync()` で `IsCatchUpActive`、`CatchUpBatchesProcessed`、`CatchUpTargetPosition`、`FirstQueryCatchUpPending` を定期的に確認し、進まない場合は `HasError` と `LastError` を調べます。`LastBackgroundCatchUpError` は `FirstQueryCatchUpMaxWaitMs` が 0 より大きいときだけ入ります。
+
+障害状態では、先に `ResetProjectionFaultAsync` で障害を解除するまで再構築できません。再読み込みがブロックされている場合、状態が置き換えられた場合、非アクティブ化中など、グレインが利用できない場合も拒否されます。イベント履歴全体の読み取りコストを見込んでください。`DeleteExternalStateAsync` はスナップショット消失を模擬するテスト用です。
+
+### 7. 復旧の限界
+
+フォールバックは安全位置を進める前にストアとの照合を必ず行う仕組みではありません。欠落したイベントを越えて安全位置が進むと、以後の再読み込みはその先から始まります。チェック回数や時刻が更新され続けても、永久に残った欠落は検出できません。修復には再構築が必要です。[第 23 章の永続サブスクリプション](23_durable_orleans_subscriptions.md) は独立したカーソルでアプリケーションのハンドラーに配信します。マルチプロジェクションの配信や復旧には影響しません。

@@ -1218,3 +1218,58 @@ provider envelope, queue-service limit, batch limit, or custom application side 
 configured, its separate capability contract applies; otherwise no provider byte limit is implied by these publisher options.
 
 > **10.4.2 upgrade:** Upgrade the whole cluster together; mixed Orleans versions are unsupported. AWS template PostgreSQL scripts were refreshed. See [the deployment upgrade steps](16_deployment.md#orleans-1042-postgresql-upgrade). Orleans 10.4.0 changed request-latency instruments and grain metric dimensions; update dashboards and alerts.
+
+## Missed Orleans stream events
+
+### 1. Cluster topology
+
+Stream delivery, fallback checks and rebuilds assume one Orleans cluster per `serviceId`. One cluster can serve several service IDs. When clusters share a store, [SEK-G20](#sek-g20-generation-aware-checkpoint-cas) protects the stored checkpoint on providers with generation-aware CAS. It does not forward events between clusters.
+
+### 2. How a committed event can go missing
+
+Sekiban commits to the event store before publishing to the stream. The process can stop between those steps, even while old and new revisions overlap during deployment. Publication can also exhaust its attempts. See [SEK-G77](#sek-g77-orleans-event-publisher-retries-and-diagnostics) for retries, limits and diagnostics. A multi-projection can then apply later events while missing the earlier change.
+
+### 3. Persist both streams and PubSubStore
+
+In production, use persistent streams with a persistent `PubSubStore` for subscription metadata. The Orleans and Decider templates switch both to memory together. For example, set `Orleans:UseInMemoryStreams=false` and `ORLEANS_GRAIN_DEFAULT_TYPE=table` in the Orleans API template. Both examples then use `AddAzureTableGrainStorage` for `PubSubStore` with the `DcbOrleansGrainTable` connection string.
+
+- **Azure Queue** — Set `ORLEANS_QUEUE_TYPE=azurequeue` and supply the `DcbOrleansQueue` connection string for `AddAzureQueueStreams`.
+- **Event Hubs** — Set `ORLEANS_QUEUE_TYPE=eventhub` and `ORLEANS_QUEUE_EVENTHUB_NAME`. Supply the `OrleansEventHub` connection string for `AddEventHubStreams`. Its `UseAzureTableCheckpointer` also uses `DcbOrleansGrainTable`. Stream checkpoints and `PubSubStore` are separate registrations.
+
+### 4. Tune the fallback check
+
+An eligible tick compares the store head with the projection’s safe position. A later stream delivery can hide a gap at the current position. If the store is ahead, the grain starts a refresh from the safe position. A failed store-head read ends the check. If the safe position cannot be established, the grain attempts a refresh. A pending save can also require a refresh.
+
+`GeneralMultiProjectionActorOptions.FallbackCheckIntervalSeconds` defaults to 60 seconds. Override it with `ProjectorPersistenceOverrides[projectorName].FallbackCheckIntervalSeconds`. Zero disables checks, negative values select the default, and values above 2,863,311 seconds are clamped with a warning. The first tick takes 50–150% of the interval.
+
+Choose an interval shorter than the effective safe window (`SafeWindowMs` defaults to 20,000 ms and `EnableDynamicSafeWindow` can extend it). This makes recovery near-certain at the cost of more store reads, without guaranteeing it. A longer interval can miss the event permanently.
+
+### 5. Monitor delivery and recovery
+
+On each silo, inspect `TotalTerminalCount` and `ReasonCounts` from `IOrleansPublisherDiagnostics.GetSnapshot()`. These in-memory counts show recorded terminal publication failures. They disappear on restart and cannot reveal a crash before publication or prove that a projection missed an event.
+
+From 11.2.0, inspect these fields on `IMultiProjectionGrain.GetStatusAsync()` (SEK-G184). They reset on activation.
+
+- `FallbackChecks` includes checks that stop after comparing heads and failed store reads.
+- `FallbackRefreshes` counts refresh starts, regardless of completion.
+- `LastFallbackCheckTime` is the latest check’s UTC start time, even if it failed.
+- `FallbackAppliedEvents` counts new store events applied by fallback. Some may still have been in transit on the stream.
+- `EventsSkippedBeforeSafeHead` counts events the native wrapper skipped strictly before the safe position. Investigate increases. Old redeliveries whose IDs left the cache also count. During catch-up or refresh, the cursor filter drops late non-external deliveries at or before the cursor before the wrapper sees them.
+
+### 6. Rebuild a projection
+
+From 11.2.0, use the Orleans client and the affected service ID and projector name (SEK-G185).
+
+```csharp
+var key = ServiceIdGrainKey.Build(serviceId, projectorName);
+var grain = clusterClient.GetGrain<IMultiProjectionGrain>(key);
+await grain.RebuildFromEventsAsync();
+```
+
+Success means invalidation is durable and full replay has been initiated. Replay can still be running. With `FirstQueryCatchUpMaxWaitMs` above 0, a query waits up to that limit and then fails instead of answering from old state; retry after catch-up. With the default of 0, the first query waits for the whole replay. Poll `GetStatusAsync()` for `IsCatchUpActive`, `CatchUpBatchesProcessed`, `CatchUpTargetPosition` and `FirstQueryCatchUpPending`. If progress stalls, check `HasError` and `LastError`; `LastBackgroundCatchUpError` is filled only when `FirstQueryCatchUpMaxWaitMs` is above 0.
+
+A faulted projection refuses rebuild until you clear the fault with `ResetProjectionFaultAsync`. A blocked, superseded, deactivating or otherwise unavailable grain also refuses. Budget store reads for the entire event history. Reserve `DeleteExternalStateAsync` for tests that simulate snapshot loss.
+
+### 7. Recovery limits
+
+Fallback does not verify the store before promotion. Once the safe position advances past an omitted event, later refreshes start too far ahead. Even rising check counts and fresh timestamps cannot reveal a permanent omission. Only a rebuild repairs it. The [durable subscription in chapter 23](23_durable_orleans_subscriptions.md) feeds application handlers through a separate cursor. It does not change multi-projection delivery or recovery.
