@@ -16,10 +16,10 @@ in that unsafe range again. A failed store-head read ends the check. An unknown 
 
 - Set `GeneralMultiProjectionActorOptions.FallbackCheckIntervalSeconds` globally or override it with `ProjectorPersistenceOverrides[projectorName].FallbackCheckIntervalSeconds`.
 - The default is 60 seconds. Negative values select the default and 0 disables checks. Values above 2,863,311 seconds are clamped to that limit with a warning. The first tick occurs after 50–150% of the interval.
-- Choose an interval shorter than the effective safe window (`SafeWindowMs` defaults to 20,000 ms). Recovery is **not guaranteed**. Once the safe position passes a missed event, refreshes start too late to recover it.
+- **The default interval (60 seconds) is longer than the default safe window (`SafeWindowMs`, 20,000 ms), so with the defaults a missed event can stay missing.** An interval shorter than the effective safe window makes recovery near-certain at the cost of more reads. Recovery is still **not guaranteed**. Once the safe position passes a missed event, refreshes start too late to recover it.
 
 Delivery, checks and rebuilds assume **one Orleans cluster per `serviceId`**.
-See [chapter 11, Missed Orleans stream events](../dcb_llm/11_storage_providers.md#missed-orleans-stream-events).
+See [chapter 11, Missed Orleans stream events](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/dcb_llm/11_storage_providers.md#missed-orleans-stream-events).
 
 ## Projection status and rebuilds (SEK-G184, SEK-G185)
 

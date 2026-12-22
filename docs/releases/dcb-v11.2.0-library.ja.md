@@ -17,10 +17,10 @@
 
 - 全体の間隔は `GeneralMultiProjectionActorOptions.FallbackCheckIntervalSeconds` で設定し、プロジェクターごとに `ProjectorPersistenceOverrides[projectorName].FallbackCheckIntervalSeconds` で上書きできます。
 - 既定値は 60 秒です。負の値では既定値を使い、0 で確認を無効にします。2,863,311 秒を超える値は警告を出してこの上限に制限します。初回の確認までの時間は設定間隔の 50～150% です。
-- 実効セーフウィンドウ（`SafeWindowMs` の既定値は 20,000 ミリ秒）より短い間隔を選んでください。**復旧の保証はありません。** 安全な位置が欠落イベントを通過すると、その後の更新では読み取り開始位置が欠落箇所より先になります。
+- **間隔の既定値（60 秒）はセーフウィンドウの既定値（`SafeWindowMs`、20,000 ミリ秒）より長いため、既定のままでは欠落したイベントが反映されないまま残ることがあります。** 実効セーフウィンドウより短い間隔にすると、読み取りは増えますが、ほぼ確実に復旧できます。ただし**復旧の保証はありません。** 安全な位置が欠落イベントを通過すると、その後の更新では読み取り開始位置が欠落箇所より先になります。
 
 配信、確認、再構築は **`serviceId` ごとに Orleans クラスターが 1 つ**であることを前提とします。
-詳しくは[第11章「Orleans ストリームのイベント欠落」](../dcb_llm_ja/11_storage_providers.md#orleans-ストリームのイベント欠落)を参照してください。
+詳しくは[第11章「Orleans ストリームのイベント欠落」](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/dcb_llm_ja/11_storage_providers.md#orleans-ストリームのイベント欠落)を参照してください。
 
 ## プロジェクションの状態と再構築（SEK-G184、SEK-G185）
 
