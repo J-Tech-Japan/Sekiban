@@ -1,12 +1,11 @@
 # Sekiban Repository Overview (Agent Notes)
 
 ## Goal of This Document
-This file provides a high‑level map of the repository so an agent can quickly understand where to work. The main active development focus is **DCB** under `dcb/`, while **aggregate‑based event sourcing** lives under `pure/`, and **TypeScript + Dapr** lives under `ts/`.
+This file provides a high‑level map of the repository so an agent can quickly understand where to work. The main active development focus is **DCB** under `dcb/`, while **aggregate‑based event sourcing** lives under `pure/`.
 
 ## Top‑Level Structure
 - `dcb/` — **Primary development area** for DCB (Dynamic Consistency Boundary) implementation in C#.
 - `pure/` — **Aggregate‑based Event Sourcing** implementation in C# (Sekiban.Pure).
-- `ts/` — **TypeScript + Dapr** implementation (alpha) and related packages/tools.
 - `docs/` — Documentation sources.
 - `templates/` — Project templates (C# and Dapr variants).
 - `Samples/` — Example applications.
@@ -34,21 +33,15 @@ This file provides a high‑level map of the repository so an agent can quickly 
   - `README_Sekiban_Pure_JP.md`
   - `pure/src/` and `pure/internalUsages/`
 
-## TypeScript + Dapr (Alpha)
-- Path: `ts/`
-- Purpose: TypeScript implementation of event sourcing with Dapr actors.
-- Use this when tasks reference Node.js/TypeScript packages, Dapr actor patterns, or TS project templates.
-- Entry point: `ts/` README and package directories inside.
-
 ## Where to Look First
 - **Repository intent**: `README.md`
 - **DCB conceptual docs**: `tasks/dcb.design/` (design notes and interfaces)
 - **Pure docs**: `README_Sekiban_Pure.md`
-- **TS docs**: `ts/` README(s)
+- For TypeScript development, see [sekiban-dcb-ts](https://github.com/J-Tech-Japan/sekiban-dcb-ts).
 
 ## General Working Notes
-- This repo contains **multiple implementations** (DCB, Pure, TS). Confirm scope before editing.
-- Prefer changes under `dcb/` unless a task explicitly targets `pure/` or `ts/`.
+- This repo contains **multiple implementations** (DCB and Pure). Confirm scope before editing.
+- Prefer changes under `dcb/` unless a task explicitly targets `pure/`.
 - When adding new providers or storage backends, check existing patterns in `dcb/src/Sekiban.Dcb.*`.
 
 ## DCB Storage Provider Patterns
