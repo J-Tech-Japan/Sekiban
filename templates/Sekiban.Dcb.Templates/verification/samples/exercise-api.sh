@@ -183,6 +183,10 @@ fi
 # ---------- projection maintenance (Development only) ----------
 NAMES="WeatherForecastProjection WeatherForecastProjectorWithTagStateProjector GenericTagMultiProjector_WeatherForecastProjector_WeatherForecast GenericTagMultiProjector_StudentProjector_Student GenericTagMultiProjector_ClassRoomProjector_ClassRoom"
 for n in $NAMES; do
+  check "status $n" 200 GET "/api/projections/status?name=$n"
+  for field in fallbackChecks fallbackRefreshes lastFallbackCheckTime fallbackAppliedEvents eventsSkippedBeforeSafeHead; do
+    [[ "$BODY_OUT" == *\"$field\":* ]] || note FAIL "status $n" "missing $field"
+  done
   check "persist $n" 200 POST "/api/projections/persist?name=$n" "" success
   [ "$MODE" = full ] || continue
   check "snapshot(unsafe) $n" 200 GET "/api/projections/snapshot?name=$n"
@@ -194,6 +198,8 @@ check "overwrite-version WeatherForecastProjection" "200|400" POST "/api/project
 check "deactivate WeatherForecastProjection" 200 POST "/api/projections/deactivate?name=WeatherForecastProjection" "" success
 eventually "weatherforecast after deactivate (reactivation from snapshot)" "/api/weatherforecast?pageSize=500" "Kyoto"
 check "status after overwrite / deactivate" 200 GET /api/weatherforecast/status
+check "FAIL status unknown projector" 404 GET "/api/projections/status?name=NoSuchProjector"
+check "FAIL rebuild unknown projector" 404 POST "/api/projections/rebuild?name=NoSuchProjector"
 check "FAIL persist unknown projector" 404 POST "/api/projections/persist?name=NoSuchProjector"
 check "FAIL snapshot unknown projector" 404 GET "/api/projections/snapshot?name=NoSuchProjector"
 check "FAIL refresh unknown projector" 404 POST "/api/projections/refresh?name=NoSuchProjector"
@@ -202,6 +208,9 @@ check "FAIL overwrite-version unknown projector" 404 POST "/api/projections/over
 check "FAIL persist without name" "400|404" POST /api/projections/persist
 fi
 check "debug events contains StudentCreated" 200 GET /api/debug/events "" StudentCreated
+
+# Replay runs asynchronously, so start it after all projection assertions.
+check "rebuild WeatherForecastProjection" 200 POST "/api/projections/rebuild?name=WeatherForecastProjection" "" '"success":true'
 
 echo "FAILS=$FAILS" | tee -a "$LOG"
 grep -c '^PASS' "$TSV" | sed 's/^/PASS count: /'

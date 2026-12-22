@@ -9,7 +9,23 @@ dotnet run --project SekibanDcbDecider.AppHost --launch-profile http
 
 Use the Aspire dashboard for the API, Blazor Web and database endpoints. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost configures the event store and the separate PostgreSQL MV target; `/api/mv/status`, `/api/mv/students`, `/api/mv/classrooms` and `/api/mv/enrollments` demonstrate the read model. `waitForSortableUniqueId` can wait for a command's position. `/api/weatherforecast-uwmv` demonstrates unsafe-window reads.
 
+[DCB 11.2.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.en.md) adds projection status counters and replay from event history ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.ja.md)).
+
 [DCB 11.1.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.1.1-library.en.md) speeds up the first query after a cold start.
+
+## Missed Orleans stream events
+
+The default fallback check interval (60 seconds) exceeds the safe window of 20 seconds (5 seconds with SQLite).
+The safe position can advance past a missed event before the next check, leaving it out of the projection.
+To check more often, set `FallbackCheckIntervalSeconds` on `GeneralMultiProjectionActorOptions` in the
+`dynamicOptions` initializer in [SekibanDcbDecider.ApiService/Program.cs](SekibanDcbDecider.ApiService/Program.cs).
+A shorter interval reads the event store more often and cannot guarantee recovery.
+
+- `GET /api/projections/status?name=WeatherForecastProjection` reports check activity in `fallbackChecks`, `lastFallbackCheckTime` and `fallbackRefreshes`. Inspect `fallbackAppliedEvents` and `eventsSkippedBeforeSafeHead` for applied and skipped events. These counts cannot prove completeness.
+- `POST /api/projections/rebuild?name=WeatherForecastProjection` reads the entire event history. Success means replay has started. It may still be running when the request returns.
+
+Both endpoints exist only in Development. Production applications must provide their own protected operation.
+See [Missed Orleans stream events](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/dcb_llm/11_storage_providers.md#missed-orleans-stream-events).
 
 ## New in DCB 11.1.0
 
