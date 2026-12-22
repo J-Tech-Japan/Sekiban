@@ -888,3 +888,7 @@ restores it without a full replay. It uses the in-memory provider; no provider d
 restart is exercised by this test.
 
 > **10.4.2 upgrade:** Upgrade the whole cluster together; mixed Orleans versions are unsupported. AWS template PostgreSQL scripts were refreshed. See [the deployment upgrade steps](16_deployment.md#orleans-1042-postgresql-upgrade). Orleans 10.4.0 changed request-latency instruments and grain metric dimensions; update dashboards and alerts.
+
+## Multi-projection missing a committed event
+
+If later events appear but an earlier change is missing, [check delivery and decide whether to rebuild](11_storage_providers.md#missed-orleans-stream-events).
