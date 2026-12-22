@@ -1084,6 +1084,37 @@ apiRoute
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
 {
     apiRoute
+        .MapGet(
+            "/projections/status",
+            async ([FromQuery] string name, [FromServices] IClusterClient client) =>
+            {
+                var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceId, name));
+                return Results.Ok(await grain.GetStatusAsync());
+            })
+        .WithName("GetProjectionStatus")
+        .AddEndpointFilter<KnownProjectorFilter>();
+
+    apiRoute
+        .MapPost(
+            "/projections/rebuild",
+            async ([FromQuery] string name, [FromServices] IClusterClient client) =>
+            {
+                var start = DateTime.UtcNow;
+                try
+                {
+                    var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceId, name));
+                    await grain.RebuildFromEventsAsync();
+                    return Results.Ok(new { success = true, elapsedMs = (DateTime.UtcNow - start).TotalMilliseconds });
+                }
+                catch (Exception ex)
+                {
+                    return ProjectionErrors.Map(ex, Results.BadRequest(new { error = ex.Message, elapsedMs = (DateTime.UtcNow - start).TotalMilliseconds }));
+                }
+            })
+        .WithName("RebuildProjection")
+        .AddEndpointFilter<KnownProjectorFilter>();
+
+    apiRoute
         .MapPost(
             "/projections/persist",
             async ([FromQuery] string name, [FromServices] IClusterClient client) =>

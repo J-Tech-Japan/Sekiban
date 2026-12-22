@@ -400,6 +400,10 @@ fi
 NAMES="WeatherForecastProjection WeatherForecastProjectorWithTagStateProjector StudentListProjection ClassRoomListProjection RoomListProjection ReservationListProjection ApprovalRequestListProjection UserDirectoryListProjection UserAccessListProjection EquipmentTypeListProjection StudentSummaries"
 as anon
 for n in $NAMES; do
+  check "status $n" 200 GET "/api/projections/status?name=$n"
+  for field in fallbackChecks fallbackRefreshes lastFallbackCheckTime fallbackAppliedEvents eventsSkippedBeforeSafeHead; do
+    [[ "$BODY_OUT" == *\"$field\":* ]] || note FAIL "status $n" "missing $field"
+  done
   check "persist $n" 200 POST "/api/projections/persist?name=$n" "" success
   [ "$MODE" = full ] || continue
   check "snapshot(unsafe) $n" 200 GET "/api/projections/snapshot?name=$n"
@@ -410,6 +414,8 @@ if [ "$MODE" = full ]; then
 check "overwrite-version WeatherForecastProjection" "200|400" POST "/api/projections/overwrite-version?name=WeatherForecastProjection&newVersion=fullpass-v2"
 check "deactivate RoomListProjection" 200 POST "/api/projections/deactivate?name=RoomListProjection" "" success
 as admin; eventually "rooms after deactivate (reactivation)" "/api/rooms" "$R1"; as anon
+check "FAIL status unknown projector" 404 GET "/api/projections/status?name=NoSuchProjector"
+check "FAIL rebuild unknown projector" 404 POST "/api/projections/rebuild?name=NoSuchProjector"
 check "FAIL persist unknown projector" 404 POST "/api/projections/persist?name=NoSuchProjector"
 check "FAIL snapshot unknown projector" 404 GET "/api/projections/snapshot?name=NoSuchProjector"
 check "FAIL refresh unknown projector" 404 POST "/api/projections/refresh?name=NoSuchProjector"
@@ -440,6 +446,9 @@ fi
 
 as user1; check "logout user1 (cookie)" 200 POST /auth/logout "" '"succeeded":true'
 check "auth me after logout -> 401" 401 GET /auth/me
+
+# Replay runs asynchronously, so start it after all projection assertions.
+check "rebuild WeatherForecastProjection" 200 POST "/api/projections/rebuild?name=WeatherForecastProjection" "" '"success":true'
 
 echo "ADMIN_RELOGINS=$RELOGINS" | tee -a "$LOG"
 echo "FAILS=$FAILS" | tee -a "$LOG"

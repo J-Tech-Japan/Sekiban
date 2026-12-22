@@ -14,6 +14,12 @@ public static class ProjectionEndpoints
             .WithTags("Projections")
             .AddEndpointFilter<KnownProjectorFilter>();
 
+        group.MapGet("/status", GetProjectionStatusAsync)
+            .WithName("GetProjectionStatus");
+
+        group.MapPost("/rebuild", RebuildProjectionAsync)
+            .WithName("RebuildProjection");
+
         group.MapPost("/persist", PersistProjectionStateAsync)
             .WithName("PersistProjectionState");
 
@@ -28,6 +34,42 @@ public static class ProjectionEndpoints
 
         group.MapPost("/overwrite-version", OverwriteProjectionPersistedVersionAsync)
             .WithName("OverwriteProjectionPersistedVersion");
+    }
+
+    private static async Task<IResult> GetProjectionStatusAsync(
+        [FromQuery] string name,
+        [FromServices] IServiceIdProvider serviceIdProvider,
+        [FromServices] IClusterClient client)
+    {
+        var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceIdProvider.GetCurrentServiceId(), name));
+        return Results.Ok(await grain.GetStatusAsync());
+    }
+
+    private static async Task<IResult> RebuildProjectionAsync(
+        [FromQuery] string name,
+        [FromServices] IServiceIdProvider serviceIdProvider,
+        [FromServices] IClusterClient client,
+        [FromServices] ILogger<Program> logger)
+    {
+        var start = DateTime.UtcNow;
+        logger.LogDebug("RebuildProjection request: name={Name}, start={Start:O}", name, start);
+        var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceIdProvider.GetCurrentServiceId(), name));
+        try
+        {
+            await grain.RebuildFromEventsAsync();
+            var end = DateTime.UtcNow;
+            var elapsedMs = (end - start).TotalMilliseconds;
+            logger.LogDebug("RebuildProjection success: name={Name}, elapsed={ElapsedMs:F1}ms", name, elapsedMs);
+            return Results.Ok(new { success = true, elapsedMs });
+        }
+        catch (Exception rebuildFailure)
+        {
+            var end = DateTime.UtcNow;
+            var elapsedMs = (end - start).TotalMilliseconds;
+            var err = rebuildFailure.Message;
+            logger.LogWarning("RebuildProjection failure: name={Name}, elapsed={ElapsedMs:F1}ms, error={Error}", name, elapsedMs, err);
+            return ProjectionErrors.Map(rebuildFailure, Results.BadRequest(new { error = err, elapsedMs }));
+        }
     }
 
     private static async Task<IResult> PersistProjectionStateAsync(
