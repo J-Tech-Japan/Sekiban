@@ -5,7 +5,7 @@
 ## 🛠️ 含まれているツール
 
 - **.NET 8.0 SDK** - Sekibanのバックエンド開発用
-- **Node.js 20 + pnpm** - TypeScriptプロジェクト用
+- **Node.js 20** - 開発ツール用
 - **Git & GitHub CLI** - バージョン管理
 - **Docker-in-Docker** - コンテナビルド
 - **VS Code拡張機能**:
@@ -24,7 +24,6 @@
 
 - `/workspace` - プロジェクトルート
 - `/workspace/src` - .NETプロジェクト
-- `/workspace/ts` - TypeScriptプロジェクト
 
 ## 🌐 ポート転送
 
@@ -41,15 +40,6 @@
 dotnet build
 dotnet test
 dotnet run
-```
-
-### TypeScript
-
-```bash
-cd ts
-pnpm install
-pnpm build
-pnpm test
 ```
 
 ## 🤖 AI開発支援

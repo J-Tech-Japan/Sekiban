@@ -11,10 +11,6 @@ sudo apt-get update
 echo "🔧 Installing additional dependencies..."
 sudo apt-get install -y curl wget git unzip
 
-# Install pnpm for TypeScript workspace
-echo "📦 Installing pnpm..."
-sudo npm install -g pnpm@latest
-
 # Install Claude Desktop (if available for Linux)
 echo "🤖 Setting up Claude CLI tools..."
 npm install -g @anthropic-ai/claude-cli || echo "Claude CLI not available, skipping..."
@@ -22,11 +18,6 @@ npm install -g @anthropic-ai/claude-cli || echo "Claude CLI not available, skipp
 # Setup .NET tools
 echo "🔨 Setting up .NET tools..."
 dotnet tool install --global dotnet-ef || echo ".NET EF tools already installed"
-
-# Install TypeScript dependencies
-echo "📝 Installing TypeScript dependencies..."
-cd /workspace/ts
-pnpm install || echo "Failed to install TS dependencies, continuing..."
 
 # Restore .NET dependencies
 echo "🔄 Restoring .NET dependencies..."
@@ -41,7 +32,7 @@ chmod +x /workspace/.devcontainer/setup.sh
 echo "✅ Setup completed successfully!"
 echo "🎉 You can now use:"
 echo "   - .NET 8.0 SDK"
-echo "   - Node.js 20 + pnpm"
+echo "   - Node.js 20"
 echo "   - GitHub Copilot"
 echo "   - Claude Code extension"
 echo ""
