@@ -155,7 +155,9 @@ public interface IMultiProjectionGrain : IGrainWithStringKey
     ///     a full event-store replay. Returns before replay completes. A fault requires
     ///     <see cref="ResetProjectionFaultAsync"/> first.
     /// </summary>
-    Task RebuildFromEventsAsync() => Task.FromException(new NotSupportedException());
+    Task RebuildFromEventsAsync() =>
+        Task.FromException(new NotSupportedException(
+            "RebuildFromEventsAsync is not supported by this IMultiProjectionGrain implementation."));
 
     /// <summary>
     ///     Testing aid: delete external state to simulate snapshot loss.

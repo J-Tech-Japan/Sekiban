@@ -1610,7 +1610,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         await CommitFullRebuildAsync(offendingEventId, offendingPosition, requested: false);
     }
 
-    public async Task RebuildFromEventsAsync()
+    public Task RebuildFromEventsAsync() =>
+        GrainFailureTransport.PrepareAsync(RebuildFromEventsCoreAsync(), () => ServiceProvider);
+
+    private async Task RebuildFromEventsCoreAsync()
     {
         await EnsureInitializedAsync();
         using var lease = await EnterApplyAsync();
