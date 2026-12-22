@@ -285,6 +285,7 @@ public class ProjectionFaultOrleansTests : IAsyncLifetime
     public async Task LegacyDirectImplementation_DefaultAdminReadIsExplicitlyUnsupported()
     {
         IMultiProjectionGrain legacy = new LegacyProjectionGrainFake();
+        await Assert.ThrowsAsync<NotSupportedException>(legacy.RebuildFromEventsAsync);
 
         var result = await legacy.TryGetProjectionFaultAsync().AsResultBoxAsync();
 

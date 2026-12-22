@@ -92,7 +92,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         peer.Provider.NextWrite = () => release.Task;
         Task<bool> Checkpoint(long count) => (Task<bool>)InvokePrivateTaskAsync(grain,
-            "WriteOrleansStateWithRetryAsync", [(Action<MultiProjectionGrainState>)(s => s.EventsProcessed = count)]);
+            "WriteOrleansStateWithRetryAsync", [GetPrivateField<object>(grain, "_host"), (Action<MultiProjectionGrainState>)(s => s.EventsProcessed = count)]);
 
         var first = Checkpoint(1);
         var queued = Checkpoint(2);

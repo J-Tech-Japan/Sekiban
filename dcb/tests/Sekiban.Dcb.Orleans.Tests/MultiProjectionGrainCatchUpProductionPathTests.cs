@@ -72,7 +72,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 Assert.False(state.State.RebuildRequired);
                 Assert.Null(state.State.FaultEventId);
             }
-            Assert.Equal(writes + 3, state.WriteCalls);
+            Assert.Equal(writes, state.WriteCalls);
             Assert.Single(logger.Entries, e => e.Item1 >= LogLevel.Warning);
             Assert.Contains(logger.Entries, e => e.Item1 == LogLevel.Debug);
         }
@@ -2136,6 +2136,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
 
         private readonly List<Guid> _appliedEventIds = [];
 
+        public Task? ApplyPause { get; set; }
         public Task AddSerializableEventsAsync(IReadOnlyList<SerializableEvent> events, bool finishedCatchUp = true)
         {
             AddCalls.Add((events.Count, finishedCatchUp));
@@ -2150,7 +2151,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
                 LastAppliedPosition = events[^1].SortableUniqueIdValue;
             }
 
-            return Task.CompletedTask;
+            return ApplyPause ?? Task.CompletedTask;
         }
 
         public Task<ProjectionStateMetadata> GetStateMetadataAsync(bool includeUnsafe = true)
@@ -2393,7 +2394,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) => throw new NotSupportedException();
         public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) => throw new NotSupportedException();
 
-        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
+        public virtual Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
             IEnumerable<SerializableEvent> events) => throw new NotSupportedException();
 
         public virtual Task<string> GetLatestSortableUniqueIdAsync() => throw new NotSupportedException();

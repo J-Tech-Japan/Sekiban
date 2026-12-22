@@ -1,6 +1,9 @@
 using Sekiban.Dcb.MultiProjections;
 namespace Sekiban.Dcb.Storage.Checkpoints;
 
+// A missing CAS response is indeterminate. Only an observed absent slot proves absence.
+internal enum CheckpointInvalidationResult { Indeterminate, Absent, Tombstoned }
+
 /// <summary>
 ///     Outcome of a checkpoint persist: saved, or not saved with the reason. A rejected or failed CAS is an expected
 ///     outcome the caller branches on (it takes the not-saved branch), so it is a value rather than an exception.
@@ -140,10 +143,10 @@ internal sealed class CheckpointMutationCoordinator
     /// <summary>
     ///     The capability-aware invalidation shared by the retrograde-rebuild path and the admin delete path. On a capable
     ///     store it performs a durable bump+tombstone CAS (visible to other clusters before the local rebuild); non-capable
-    ///     stores keep the legacy delete byte-for-byte. There is NO direct DeleteAsync bypass anywhere else in a product
+    ///     stores verify the legacy delete result. There is NO direct DeleteAsync bypass anywhere else in a product
     ///     mutation path. MUST run inside the caller's external-store serialisation gate.
     /// </summary>
-    public async Task InvalidateAsync(
+    public async Task<CheckpointInvalidationResult> InvalidateAsync(
         string projectorName, string projectorVersion, CancellationToken cancellationToken = default)
     {
         if (_cas is not null)
@@ -173,20 +176,21 @@ internal sealed class CheckpointMutationCoordinator
                     throw new InvalidOperationException(
                         "Failed to durably bump+tombstone the checkpoint for a full rebuild.", outcome.Cause);
                 }
+                return outcome.Status == CheckpointCasStatus.InDoubt
+                    ? CheckpointInvalidationResult.Indeterminate : Classify(resulting);
             }
-            else
-            {
-                AdoptInvalidation(slot);
-            }
-            return;
+            AdoptInvalidation(slot);
+            return Classify(slot);
         }
 
-        // Non-capable store: legacy delete-based invalidation (byte-for-byte unchanged). LEGACY-FALLBACK (non-capable).
+        // Non-capable store: verify absence when the legacy delete returns false. LEGACY-FALLBACK (non-capable).
         cancellationToken.ThrowIfCancellationRequested();
         var delete = _store.DeleteAsync(projectorName, projectorVersion, cancellationToken);
         try
         {
-            await delete;
+            if (!await delete &&
+                await _store.GetLatestForVersionAsync(projectorName, projectorVersion, cancellationToken) is not null)
+                throw new InvalidOperationException("Checkpoint still present after delete.");
         }
         catch (Exception deleteFailure)
         {
@@ -194,6 +198,15 @@ internal sealed class CheckpointMutationCoordinator
                 $"Failed to invalidate the external derived snapshot for a full rebuild: {deleteFailure.Message}",
                 deleteFailure);
         }
+        AdoptInvalidation(null);
+        return CheckpointInvalidationResult.Absent;
+
+        static CheckpointInvalidationResult Classify(CheckpointSlot? slot) => slot switch
+        {
+            { Exists: false } => CheckpointInvalidationResult.Absent,
+            { IsTombstoned: true } => CheckpointInvalidationResult.Tombstoned,
+            _ => CheckpointInvalidationResult.Indeterminate
+        };
     }
 
     /// <summary>

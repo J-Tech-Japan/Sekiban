@@ -11,6 +11,8 @@ public class GeneralMultiProjectionActorOptions
     /// event is still inside the safe window. A shorter interval than the effective window (at least
     /// SafeWindowMs, potentially longer with EnableDynamicSafeWindow) makes recovery near-certain
     /// at the cost of more store reads. Longer intervals can miss permanent non-delivery entirely.
+    /// Orleans clamps intervals above 2,863,311 seconds to accommodate the jittered first tick.
+    /// Zero disables the check and negative values select the default.
     /// </summary>
     public int FallbackCheckIntervalSeconds { get; set; } = 60;
 

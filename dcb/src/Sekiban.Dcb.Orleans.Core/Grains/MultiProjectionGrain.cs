@@ -131,6 +131,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private bool _hostIsPristine = true;
     // A reference scopes the prohibition to the exact host whose rejected snapshot crossed an invalidation.
     private IProjectionActorHost? _staleCheckpointHost;
+    private IProjectionActorHost? _operatorMarkerHost;
+
+    private void FenceCheckpointHost()
+    {
+        _staleCheckpointHost = _host;
+        _orderedRebuildFromFreshHost = false;
+        _firstQueryGate.Arm();
+    }
 
     private sealed class ExternalPersistenceBlockedByStaleHostException : Exception
     {
@@ -142,7 +150,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     // treated like a stale host and never written, whichever host is marked now.
     private bool IsStaleCheckpointHost(IProjectionActorHost? host) =>
         host is not null &&
-        (ReferenceEquals(host, _staleCheckpointHost) || (_host is not null && !ReferenceEquals(host, _host)));
+        // A queued writer can acquire the gate after marker publication but before the operator resumes.
+        ((ReferenceEquals(host, _operatorMarkerHost) && _stateStore.Committed is IRebuildMarkerState { RebuildRequired: true }) ||
+         ReferenceEquals(host, _staleCheckpointHost) || (_host is not null && !ReferenceEquals(host, _host)));
 
     // Simple tracking
     private bool _isInitialized;
@@ -252,6 +262,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     private bool _skipPersistWhenSafeCheckpointUnchanged = true;
     private int _hotCatchUpPersistMaxFetchedEvents = DefaultActorOptions.HotCatchUpPersistMaxFetchedEvents;
     private TimeSpan _hotCatchUpPersistMaxInterval = TimeSpan.FromSeconds(DefaultActorOptions.HotCatchUpPersistMaxIntervalSeconds);
+    // Orleans GrainTimer caps both delays at 0xFFFFFFFE ms. Reserve the full 1.5x jitter before rounding.
+    internal const int MaxFallbackSeconds = (int)(0xFFFFFFFEL / 1500);
+    private bool _fallbackClampLogged;
     private int _fallbackCheckIntervalSeconds;
     private bool _fallbackInFlight;
     // Activation-local counters survive host replacement and catch-up progress resets.
@@ -451,12 +464,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         _multiProjectionStateStore = multiProjectionStateStore;
         _checkpointMutation = multiProjectionStateStore is null
             ? null
-            : new CheckpointMutationCoordinator(multiProjectionStateStore, () =>
-            {
-                _staleCheckpointHost = _host;
-                _orderedRebuildFromFreshHost = false;
-                _firstQueryGate.Arm();
-            });
+            : new CheckpointMutationCoordinator(multiProjectionStateStore, FenceCheckpointHost);
         _eventStats = eventStats ?? new Sekiban.Dcb.MultiProjections.NoOpMultiProjectionEventStatistics();
         _eventStatsEnabled = _eventStats is not NoOpMultiProjectionEventStatistics;
         _injectedActorOptions = actorOptions;
@@ -551,7 +559,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     {
         var settings = ResolvePersistPolicySettings(projectorName);
         _firstQueryCatchUpMaxWaitMs = settings.FirstQueryCatchUpMaxWaitMs;
-        _fallbackCheckIntervalSeconds = settings.FallbackCheckIntervalSeconds ?? DefaultActorOptions.FallbackCheckIntervalSeconds;
+        var seconds = settings.FallbackCheckIntervalSeconds ?? DefaultActorOptions.FallbackCheckIntervalSeconds;
+        _fallbackCheckIntervalSeconds = Math.Min(seconds, MaxFallbackSeconds);
+        if (seconds > MaxFallbackSeconds && !_fallbackClampLogged)
+        {
+            _fallbackClampLogged = true;
+            _logger.LogWarning("Clamping FallbackCheckIntervalSeconds from {Seconds} to {Maximum} for the Orleans timer",
+                seconds, MaxFallbackSeconds);
+        }
         _persistBatchSize = settings.PersistBatchSize;
         _persistInterval = settings.PersistInterval;
         _skipPersistWhenSafeCheckpointUnchanged = settings.SkipPersistWhenSafeCheckpointUnchanged;
@@ -899,13 +914,21 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         return Task.FromResult(stats);
     }
 
-    private async Task<PersistCheckpoint> CapturePersistCheckpointAsync(string projectorName)
+    // In-process timer tests park the actual capture and metadata write on either side of the external save.
+    internal interface IPersistTestObserver
+    {
+        Task CapturingAsync();
+        Task BeforeMetadataAsync();
+        void TimerAttemptFinished();
+    }
+
+    private async Task<PersistCheckpoint> CapturePersistCheckpointAsync(string projectorName, IProjectionActorHost snapshotHost)
     {
         int? safeVersion = null;
         int? unsafeVersion = null;
         try
         {
-            var (metadata, metadataFailure) = await TaskFailureCapture.CaptureAsync(_host!.GetStateMetadataAsync(includeUnsafe: true));
+            var (metadata, metadataFailure) = await TaskFailureCapture.CaptureAsync(snapshotHost.GetStateMetadataAsync(includeUnsafe: true));
             if (metadataFailure is null && metadata is not null)
             {
                 safeVersion = metadata.SafeVersion;
@@ -928,11 +951,12 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // Metadata is best-effort for diagnostics and skip detection.
         }
 
+        if (_multiProjectionStateStore is IPersistTestObserver observer) await observer.CapturingAsync();
         string? safeThresholdValue = null;
         DateTime? safeThresholdTime = null;
         try
         {
-            var candidateSafeThreshold = _host!.PeekCurrentSafeWindowThreshold();
+            var candidateSafeThreshold = snapshotHost.PeekCurrentSafeWindowThreshold();
             var safeThresholdId = new SortableUniqueId(candidateSafeThreshold);
             safeThresholdValue = candidateSafeThreshold;
             safeThresholdTime = safeThresholdId.GetDateTime();
@@ -943,8 +967,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
 
         return new PersistCheckpoint(
-            ProjectorVersion: _host!.GetProjectorVersion(),
-            SafePosition: await _host.GetSafeLastSortableUniqueIdAsync(),
+            ProjectorVersion: snapshotHost.GetProjectorVersion(),
+            SafePosition: await snapshotHost.GetSafeLastSortableUniqueIdAsync(),
             SafeVersion: safeVersion,
             UnsafeVersion: unsafeVersion,
             SafeThresholdValue: safeThresholdValue,
@@ -1452,7 +1476,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
         if (newEvents.Count > 0)
         {
+            var deliveryHost = _host;
             var applied = await ApplyHostEventsAsync(newEvents, finishedCatchUp);
+            if (IsStaleCheckpointHost(deliveryHost)) return;
             _eventsProcessed += applied;
 
             var lastApplied = newEvents
@@ -1581,6 +1607,30 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             return;
         }
 
+        await CommitFullRebuildAsync(offendingEventId, offendingPosition, requested: false);
+    }
+
+    public async Task RebuildFromEventsAsync()
+    {
+        await EnsureInitializedAsync();
+        using var lease = await EnterApplyAsync();
+        EnsureOperatorRebuildAllowed();
+        await CommitFullRebuildAsync(null, null, requested: true);
+    }
+
+    // Ordinary stream applies can establish a fault during any provider await. Only a token reset may clear it.
+    private void EnsureOperatorRebuildAllowed()
+    {
+        if (HasLiveProjectionFault || _stateStore.Committed.FaultEventId != null ||
+            !string.IsNullOrEmpty(_stateStore.Committed.FaultMessage))
+            throw new InvalidOperationException("Projection faulted. Use ResetProjectionFaultAsync first.");
+        if (_host is null || ReloadBlocked || _stateSuperseded || _isDeactivating || _restoreRetirementFailed)
+            throw new InvalidOperationException("Projection unavailable for rebuild.");
+    }
+
+    private async Task CommitFullRebuildAsync(string? offendingEventId, string? offendingPosition, bool requested)
+    {
+        if (requested) _operatorMarkerHost = _host;
         // (1) FAIL-FIRST durable marker: commit RebuildRequired=true to grain state BEFORE the external snapshot is
         //     touched. A process/silo loss AFTER this commit is safe — a fresh activation observes the marker (checked
         //     before restore) and forces a full ordered replay even though the external snapshot is still intact. If the
@@ -1597,17 +1647,29 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     s.RebuildRequired = true;
                     s.RebuildOffendingEventId = offendingEventId;
                     s.RebuildOffendingPosition = offendingPosition;
-                });
+                }, guard: requested ? OperatorGuard : null);
+            if (requested && markerOutcome == GrainStateWriteOutcome.Committed) FenceCheckpointHost();
         }
         catch (Exception ex)
         {
+            if (requested) throw;
             _markerPinned = true;
             _lastError = $"Projection rebuild marker persist failed: {ex.Message}";
             PinFaultedActivation();
             _firstQueryGate.Arm();
             return;
         }
+        finally
+        {
+            if (requested) _operatorMarkerHost = null;
+        }
 
+        if (requested)
+        {
+            EnsureOperatorRebuildAllowed();
+            if (markerOutcome != GrainStateWriteOutcome.Committed)
+                throw new InvalidOperationException("Projection rebuild marker was not committed.");
+        }
         if (markerOutcome != GrainStateWriteOutcome.Committed) return;
         if (_markerPinned) ReleaseStatePin();
         _lastError = null;
@@ -1620,16 +1682,27 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         try
         {
             if (await WriteWithRetryAsync(GrainStateWriteKind.OperatorReset, ResetDerivedStateForFullRebuild,
-                    beforeWrite: () => InvalidateExternalDerivedSnapshotAsync()) != GrainStateWriteOutcome.Committed)
+                    guard: requested ? OperatorGuard : null,
+                    beforeWrite: () => InvalidateExternalDerivedSnapshotAsync(requireConfirmed: requested))
+                != GrainStateWriteOutcome.Committed)
+            {
+                if (requested)
+                {
+                    EnsureOperatorRebuildAllowed();
+                    throw new InvalidOperationException("Projection checkpoint clear was not committed.");
+                }
                 return;
+            }
         }
         catch (Exception ex)
         {
             _lastError = $"Projection rebuild external/checkpoint clear failed: {ex.Message}";
             _firstQueryGate.Arm();
+            if (requested) throw;
             return; // marker durable; the barrier stays armed and a retry / fresh activation completes the rebuild.
         }
 
+        if (requested) EnsureOperatorRebuildAllowed();
         // (3) Recreate the live host + re-arm the barrier so the next state/scalar/list query synchronously replays the
         //     full ordered history from the authoritative store before it can answer. The durable marker is cleared only
         //     after the rebuilt checkpoint is durably committed (in the persist path).
@@ -1637,6 +1710,17 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         ArmBoundedFullReplayEpisode();
         _orderedRebuildFromFreshHost =
             _checkpointMutation is { IsCapable: true, PendingRebuiltCommit: true, AdoptedSlot.IsTombstoned: true };
+        if (requested)
+        {
+            await InitiateCatchUpIfNeeded(forceFull: true);
+            EnsureOperatorRebuildAllowed();
+        }
+
+        bool OperatorGuard(IReadOnlyMultiProjectionGrainState committed)
+        {
+            EnsureOperatorRebuildAllowed();
+            return committed.FaultEventId is null && string.IsNullOrEmpty(committed.FaultMessage);
+        }
     }
 
     // SEK-G18 #6: called at the start of EVERY state/scalar/list query, before the first-query barrier. If the live host is
@@ -1807,14 +1891,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     }
 
     private async Task<PersistAttempt> CompleteSkippedExternalPersistAsync(
-        string projectorName, PersistCheckpoint checkpoint, bool isCompletionPersist, string? lastErrorBeforePersist,
+        IProjectionActorHost snapshotHost, string projectorName, PersistCheckpoint checkpoint, bool isCompletionPersist, string? lastErrorBeforePersist,
         bool staleHostBlocked = false)
     {
         if (ReloadBlocked) return PersistAttempt.Completed(false);
         var durableObligationPending = HasPendingDurableRebuildObligation();
         _logger.LogDebug("[{ProjectorName}] External store save skipped: {Reason}", projectorName,
             staleHostBlocked ? "stale host must replay" : "store ahead or read failed");
-        if (!await WriteOrleansStateWithRetryAsync(s =>
+        if (!await WriteOrleansStateWithRetryAsync(snapshotHost, s =>
         {
             s.ProjectorName = projectorName;
             s.ProjectorVersion = checkpoint.ProjectorVersion;
@@ -1826,8 +1910,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             s.StateSize = 0;
             s.SafeLastPosition = null;
             s.LastPosition = null;
-        })) return PersistAttempt.Completed(false);
-        _host!.CompactSafeHistory();
+        })) return PersistAttempt.Completed(IsStaleCheckpointHost(snapshotHost));
+        snapshotHost.CompactSafeHistory();
         CompactRetainedCollections();
         CompletePersistErrorState(projectorName, durableObligationPending, false, staleHostBlocked,
             isCompletionPersist, lastErrorBeforePersist);
@@ -1942,14 +2026,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
             if (await StopPersistForRebuildAsync()) return PersistAttempt.Completed(false);
 
-            var checkpoint = await CapturePersistCheckpointAsync(projectorName);
             // Bind marker repair to the host whose snapshot is written, before any save awaits.
             var snapshotHost = _host;
+            var checkpoint = await CapturePersistCheckpointAsync(projectorName, snapshotHost);
             if (await StopPersistForRebuildAsync(snapshotHost)) return PersistAttempt.Completed(false);
             var snapshotHostClean = snapshotHost is not IRebuildSignalingHost { RebuildRequired: true };
             if (IsStaleCheckpointHost(snapshotHost))
             {
-                return await CompleteSkippedExternalPersistAsync(projectorName, checkpoint, isCompletionPersist, lastErrorBeforePersist,
+                return await CompleteSkippedExternalPersistAsync(snapshotHost, projectorName, checkpoint, isCompletionPersist, lastErrorBeforePersist,
                     staleHostBlocked: true);
             }
             var shortCircuit = TryShortCircuitPersist(projectorName, checkpoint, snapshotHostClean);
@@ -1969,7 +2053,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (_multiProjectionStateStore is not null &&
                 !await CanSaveToExternalStoreAsync(projectorName, checkpoint.ProjectorVersion, ResolveSafeEventsProcessed(checkpoint), snapshotHost))
             {
-                return await CompleteSkippedExternalPersistAsync(projectorName, checkpoint, isCompletionPersist, lastErrorBeforePersist,
+                return await CompleteSkippedExternalPersistAsync(snapshotHost, projectorName, checkpoint, isCompletionPersist, lastErrorBeforePersist,
                     staleHostBlocked: IsStaleCheckpointHost(snapshotHost));
             }
 
@@ -2124,7 +2208,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                         }
                         s.LastGoodEventsProcessed = _eventsProcessed;
 
-                        if (snapshotHostClean && ReferenceEquals(_host, snapshotHost) &&
+                        if (snapshotHostClean && !IsStaleCheckpointHost(snapshotHost) &&
                             _host is not IRebuildSignalingHost { RebuildRequired: true })
                         {
                             ClearDurableRebuildMarker(s);
@@ -2139,12 +2223,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 s.LastPosition = null;
             }
 
-            if (!await WriteOrleansStateWithRetryAsync(ApplyPersistFields)) return PersistAttempt.Completed(false);
+            if (!await WriteOrleansStateWithRetryAsync(snapshotHost, ApplyPersistFields))
+                return PersistAttempt.Completed(IsStaleCheckpointHost(snapshotHost));
             if (externalStoreSaved && safeVersion is > 0)
             {
                 _retiredWatermarkAwaitingFreshSafeCheckpoint = false;
             }
-            _host.CompactSafeHistory();
+            snapshotHost.CompactSafeHistory();
             CompactRetainedCollections();
             CompletePersistErrorState(projectorName, durableObligationPending, externalStoreSaved,
                 externalSaveBlockedByFault, isCompletionPersist, lastErrorBeforePersist);
@@ -2190,7 +2275,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (_multiProjectionStateStore is not null &&
                 !await CanSaveToExternalStoreAsync(projectorName, checkpoint.ProjectorVersion, ResolveSafeEventsProcessed(checkpoint), snapshotHost))
             {
-                return await CompleteSkippedExternalPersistAsync(projectorName, checkpoint, isCompletionPersist, lastErrorBeforePersist,
+                return await CompleteSkippedExternalPersistAsync(snapshotHost, projectorName, checkpoint, isCompletionPersist, lastErrorBeforePersist,
                     staleHostBlocked: IsStaleCheckpointHost(snapshotHost));
             }
 
@@ -2271,7 +2356,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                             if (tempFileSize > 0)
                                 s.LastGoodOriginalSizeBytes = tempFileSize;
                             s.LastGoodEventsProcessed = _eventsProcessed;
-                            if (snapshotHostClean && ReferenceEquals(_host, snapshotHost) &&
+                            if (snapshotHostClean && !IsStaleCheckpointHost(snapshotHost) &&
                                 _host is not IRebuildSignalingHost { RebuildRequired: true })
                             {
                                 ClearDurableRebuildMarker(s);
@@ -2285,12 +2370,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     s.LastPosition = null;
                 }
 
-                if (!await WriteOrleansStateWithRetryAsync(ApplyPersistFields)) return PersistAttempt.Completed(false);
+                if (!await WriteOrleansStateWithRetryAsync(snapshotHost, ApplyPersistFields))
+                    return PersistAttempt.Completed(IsStaleCheckpointHost(snapshotHost));
                 if (externalStoreSaved && safeVersion is > 0)
                 {
                     _retiredWatermarkAwaitingFreshSafeCheckpoint = false;
                 }
-                _host.CompactSafeHistory();
+                snapshotHost.CompactSafeHistory();
                 CompactRetainedCollections();
 
                 CompletePersistErrorState(projectorName, durableObligationPending, externalStoreSaved,
@@ -2740,6 +2826,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             new(new CatchUpStartPositionLease(null, CatchUpStartPositionSource.InferredCheckpoint), null);
 
         if (_restoreRetirementFailed || ReloadBlocked || _host == null) return Skipped();
+        var refreshHost = _host;
+        bool Superseded() => !ReferenceEquals(refreshHost, _host) ||
+            (fallbackHost != null && !CanRunFallback(fallbackHost));
 
         await CatchUpProductionTestHooks.PublishAsync(
             CatchUpProductionHookPoint.InvocationBeforeGate,
@@ -2747,12 +2836,12 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         await using (await _catchUpExecutionGate.EnterAsync())
         {
             using var applyLease = await EnterApplyAsync();
-            if (fallbackHost != null && !CanRunFallback(fallbackHost)) return Skipped();
+            if (Superseded()) return Skipped();
             if (ReloadBlocked) throw Unavailable();
             await CatchUpProductionTestHooks.PublishAsync(
                 CatchUpProductionHookPoint.InvocationEnteredGate,
                 new CatchUpProductionObservation(_serviceId, projectorName, _catchUpProgress.StartLease, null));
-            if (fallbackHost != null && !CanRunFallback(fallbackHost)) return Skipped();
+            if (Superseded()) return Skipped();
             RecoverStaleCatchUpIfNeeded(projectorName);
             var inheritedStart = forceEvenIfCatchUpActive && _catchUpProgress.IsActive
                 ? _catchUpProgress.StartLease
@@ -2785,7 +2874,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 ?? await _catchUpStartPositions.AcquireAsync(
                     forceFullReplay: false,
                     GetCurrentPositionAsync);
-            if (fallbackHost != null && !CanRunFallback(fallbackHost)) return Skipped();
+            if (Superseded()) return Skipped();
             var currentPosition = startLease.StartPosition;
             MarkProjectionStatusDirty(currentPosition?.Value);
             var invocationReached = currentPosition;
@@ -2819,6 +2908,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
 
             await MoveBufferedStreamEventsToPendingAsync(currentPosition);
             if (ReloadBlocked) throw Unavailable();
+            if (!ReferenceEquals(refreshHost, _host)) return Skipped();
             var invocationProgress = _catchUpProgress;
             var invocationHost = _host;
 
@@ -3680,7 +3770,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     // Invalidates the derived EXTERNAL snapshot (Postgres/Cosmos IMultiProjectionStateStore) for the current projector +
     // version, so a fresh activation cannot restore a pre-poison snapshot and the rebuild starts from the beginning.
     // Derived-state only — this never deletes authoritative events. A no-op when no external store is configured.
-    private async Task InvalidateExternalDerivedSnapshotAsync(CancellationToken cancellationToken = default)
+    private async Task InvalidateExternalDerivedSnapshotAsync(CancellationToken cancellationToken = default, bool requireConfirmed = false)
     {
         if (_multiProjectionStateStore is null || _host is null)
         {
@@ -3693,17 +3783,24 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         {
             // A queued restore retirement must re-check after acquiring the external mutation gate too.
             cancellationToken.ThrowIfCancellationRequested();
-            return PerformCheckpointInvalidationCoreAsync(cancellationToken);
+            return PerformCheckpointInvalidationCoreAsync(cancellationToken, requireConfirmed);
         });
     }
 
     // The SINGLE capability-aware invalidation shared by the retrograde-rebuild path and the admin DeleteExternalStateAsync
     // path — always run inside the external-store coordinator. Delegates to the sole CheckpointMutationCoordinator (durable
-    // bump+tombstone CAS on a capable store; legacy delete otherwise). The grain holds no raw checkpoint mutation reach.
-    private async Task PerformCheckpointInvalidationCoreAsync(CancellationToken cancellationToken = default)
+    // bump+tombstone CAS on a capable store; verified legacy delete otherwise). The grain holds no raw checkpoint mutation reach.
+    private async Task PerformCheckpointInvalidationCoreAsync(CancellationToken cancellationToken = default, bool requireConfirmed = false)
     {
         _orderedRebuildFromFreshHost = false;
-        await _checkpointMutation!.InvalidateAsync(GetProjectorName(), _host!.GetProjectorVersion(), cancellationToken);
+        if (requireConfirmed) EnsureOperatorRebuildAllowed();
+        var result = await _checkpointMutation!.InvalidateAsync(GetProjectorName(), _host!.GetProjectorVersion(), cancellationToken);
+        if (requireConfirmed)
+        {
+            EnsureOperatorRebuildAllowed();
+            if (result == CheckpointInvalidationResult.Indeterminate)
+                throw new InvalidOperationException("External checkpoint invalidation was not confirmed.");
+        }
     }
 
     // True while a fault exists on the live actor OR the committed persisted descriptor. No external snapshot may be
@@ -4121,7 +4218,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (_persistInterval > TimeSpan.Zero)
         {
             _persistTimer = this.RegisterGrainTimer(
-                async () => await PersistStateCoreAsync(isCompletionPersist: false),
+                async () =>
+                {
+                    await PersistStateCoreAsync(isCompletionPersist: false);
+                    if (_multiProjectionStateStore is IPersistTestObserver observer) observer.TimerAttemptFinished();
+                },
                 new GrainTimerCreationOptions
                 {
                     DueTime = _persistInterval,
@@ -4488,6 +4589,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         // un-caught-up tail, so we must fail the query closed with the original exception rather than answer empty.
         var catchUpStore = GetCatchUpEventStore();
         var head = await catchUpStore.GetLatestSortableUniqueIdAsync();
+        if (generation != _firstQueryGate.ArmGeneration) return;
         // A timer can latch the host during either await. Keep the gate pending and let
         // AwaitFirstQueryCatchUpAsync serve the current host only for an ordinary reload.
         if (ReloadBlocked) throw Unavailable();
@@ -5090,6 +5192,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
 
         // Mark as initiating early to prevent concurrent initiations
+        var initiatingHost = _host;
         _catchUpProgress.IsActive = true;
 
         try
@@ -5101,6 +5204,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             // Forced replay is valid only on a fresh host. With no safe checkpoint a non-pristine host still
             // starts at null (InferredCheckpoint), relying on native host deduplication.
             var startLease = await _catchUpStartPositions.AcquireAsync(forceFull && _hostIsPristine, GetCurrentPositionAsync);
+            if (!ReferenceEquals(initiatingHost, _host)) return;
             var currentPosition = startLease.StartPosition;
             MarkProjectionStatusDirty(currentPosition?.Value);
 
@@ -5130,6 +5234,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             _catchUpBatchSkipCount = 0;
 
             await MoveBufferedStreamEventsToPendingAsync(currentPosition);
+            if (!ReferenceEquals(initiatingHost, _host)) return;
             if (ReloadBlocked) throw Unavailable();
 
             _logger.LogInformation(
@@ -5150,6 +5255,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(initiatingHost, _host)) return;
             _logger.LogError(ex, "[{ProjectorName}] Error during catch-up initiation", projectorName);
             _catchUpProgress.IsActive = false;
             EndCatchUpDeactivationDelay();
@@ -6233,6 +6339,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (_host is not null)
             {
                 await ApplyHostEventsAsync([], finishedCatchUp: true);
+                if (!ReferenceEquals(progress, _catchUpProgress)) return;
             }
 
             CompactRetainedCollections();
@@ -6290,8 +6397,10 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     "[{ProjectorName}] Triggering safe promotion check after catch-up",
                     projectorName);
 
+                var promotionHost = _host;
                 // Get the current safe state to trigger promotion
                 var (state, safeStateFailure) = await TaskFailureCapture.CaptureAsync(_host.GetStateAsync(canGetUnsafeState: false));
+                if (!ReferenceEquals(promotionHost, _host)) return;
                 LogIncludedEvents(_host);
                 await RebuildProjectionIfSignaledAsync(observingPath);
                 if (safeStateFailure is null && state is not null)
@@ -6356,7 +6465,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         if (allEvents.Count > 0 && _host != null)
         {
             var external = UsesExternalValues;
+            var deliveryHost = _host;
             var accepted = await ApplyHostEventsAsync(allEvents, finishedCatchUp: false);
+            if (IsStaleCheckpointHost(deliveryHost)) return;
             _eventsProcessed += accepted;
             _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && accepted > 0;
             foreach (var ev in allEvents)
@@ -6588,7 +6699,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (newEvents.Count > 0)
             {
                 // Delegate to host - host handles safe/unsafe internally
+                var deliveryHost = _host;
                 var applied = await ApplyHostEventsAsync(newEvents, true);
+                if (IsStaleCheckpointHost(deliveryHost)) return;
                 _eventsProcessed += applied;
 
                 // Mark all events as processed
@@ -6721,7 +6834,9 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 "[{ProjectorName}] Processing {EventCount} buffered events",
                 projectorName,
                 events.Count);
+            var deliveryHost = _host;
             var applied = await ApplyHostEventsAsync(events, finishedCatchUp);
+            if (IsStaleCheckpointHost(deliveryHost)) return;
             _eventsProcessed += applied;
             _catchUpProgress.HadNewEvents |= _catchUpProgress.IsActive && applied > 0;
             _lastEventTime = DateTime.UtcNow;
