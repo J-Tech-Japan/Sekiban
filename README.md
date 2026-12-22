@@ -26,7 +26,7 @@
 | **Sekiban DCB** | Dynamic Consistency Boundary - tag-based event sourcing | ✅ Recommended |
 | Sekiban.Pure | Traditional aggregate-based event sourcing | 🛠️ Maintenance |
 | Sekiban.Core | Single-server version without actor model | 🛠️ Maintenance |
-| Sekiban.ts | TypeScript event sourcing | 🔬 Alpha |
+| [sekiban-dcb-ts](https://github.com/J-Tech-Japan/sekiban-dcb-ts) | TypeScript event sourcing | Separate repository |
 
 ## Quick Start
 
