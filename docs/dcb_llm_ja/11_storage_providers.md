@@ -1269,7 +1269,7 @@ var grain = clusterClient.GetGrain<IMultiProjectionGrain>(key);
 await grain.RebuildFromEventsAsync();
 ```
 
-正常に戻ると無効化は永続化され、全件リプレイが開始されています。完了までは待ちません。処理中のクエリは追いつき処理の待機上限まで待つか、古い結果を返さずに失敗します。追いついてから再試行してください。`GetStatusAsync()` で `IsCatchUpActive`、`CatchUpBatchesProcessed`、`CatchUpTargetPosition`、`FirstQueryCatchUpPending` を定期的に確認し、進まない場合は `LastBackgroundCatchUpError` を調べます。
+正常に戻ると無効化は永続化され、全件リプレイが開始されています。完了までは待ちません。`FirstQueryCatchUpMaxWaitMs` が 0 より大きい場合、クエリはその上限まで待ち、間に合わなければ古い結果を返さずに失敗します。追いついてから再試行してください。既定の 0 では、最初のクエリは全件リプレイの完了まで待ちます。`GetStatusAsync()` で `IsCatchUpActive`、`CatchUpBatchesProcessed`、`CatchUpTargetPosition`、`FirstQueryCatchUpPending` を定期的に確認し、進まない場合は `HasError` と `LastError` を調べます。`LastBackgroundCatchUpError` は `FirstQueryCatchUpMaxWaitMs` が 0 より大きいときだけ入ります。
 
 障害状態では、先に `ResetProjectionFaultAsync` で障害を解除するまで再構築できません。再読み込みがブロックされている場合、状態が置き換えられた場合、非アクティブ化中など、グレインが利用できない場合も拒否されます。イベント履歴全体の読み取りコストを見込んでください。`DeleteExternalStateAsync` はスナップショット消失を模擬するテスト用です。
 

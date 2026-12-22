@@ -1266,7 +1266,7 @@ var grain = clusterClient.GetGrain<IMultiProjectionGrain>(key);
 await grain.RebuildFromEventsAsync();
 ```
 
-Success means invalidation is durable and full replay has been initiated. Replay can still be running. Queries wait up to the catch-up limit or fail closed while pending. Retry after catch-up. Poll `GetStatusAsync()` for `IsCatchUpActive`, `CatchUpBatchesProcessed`, `CatchUpTargetPosition` and `FirstQueryCatchUpPending`. Check `LastBackgroundCatchUpError` if progress stalls.
+Success means invalidation is durable and full replay has been initiated. Replay can still be running. With `FirstQueryCatchUpMaxWaitMs` above 0, a query waits up to that limit and then fails instead of answering from old state; retry after catch-up. With the default of 0, the first query waits for the whole replay. Poll `GetStatusAsync()` for `IsCatchUpActive`, `CatchUpBatchesProcessed`, `CatchUpTargetPosition` and `FirstQueryCatchUpPending`. If progress stalls, check `HasError` and `LastError`; `LastBackgroundCatchUpError` is filled only when `FirstQueryCatchUpMaxWaitMs` is above 0.
 
 A faulted projection refuses rebuild until you clear the fault with `ResetProjectionFaultAsync`. A blocked, superseded, deactivating or otherwise unavailable grain also refuses. Budget store reads for the entire event history. Reserve `DeleteExternalStateAsync` for tests that simulate snapshot loss.
 
