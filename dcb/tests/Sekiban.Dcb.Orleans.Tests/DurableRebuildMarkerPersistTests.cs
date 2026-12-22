@@ -27,15 +27,17 @@ using Sekiban.Dcb.TestSupport;
 namespace Sekiban.Dcb.Orleans.Tests;
 
 /// <summary>SEK-G95: marker clearing, stuck-marker repair, and the failed-reset live-host guard.</summary>
-public class DurableRebuildMarkerPersistTests : IAsyncLifetime
+public partial class DurableRebuildMarkerPersistTests : IAsyncLifetime
 {
     private TestCluster? _cluster;
     private IClusterClient Client => _cluster!.Client;
     public Task InitializeAsync() => Task.CompletedTask;
 
-    private async Task StartAsync(bool streaming, int persistIntervalSeconds = 3600, bool skipUnchanged = true, int catchUpBatchSize = 1000, int waitMs = 0)
+    private async Task StartAsync(bool streaming, int persistIntervalSeconds = 3600, bool skipUnchanged = true, int catchUpBatchSize = 1000, int waitMs = 0, string store = "cas", int fallback = 60)
     {
         Env.Reset();
+        Env.Store = store;
+        Env.Fallback = fallback;
         Env.WaitMs = waitMs;
         Env.Streaming = streaming;
         Env.PersistIntervalSeconds = persistIntervalSeconds;
@@ -872,6 +874,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         private int _fullReads;
         public int FullReads => Volatile.Read(ref _fullReads);
         public ConcurrentQueue<int> SlotReadsAtFullReplay { get; } = new();
+        public CountingStateStore.SaveGate? FullPause;
         private CountingStateStore.SaveGate? _pause;
         public CountingStateStore.SaveGate PauseNextContinuation()
         {
@@ -887,6 +890,11 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
             {
                 SlotReadsAtFullReplay.Enqueue(Env.StateStore.SlotReads);
                 Interlocked.Increment(ref _fullReads);
+                if (Interlocked.Exchange(ref FullPause, null) is { } full)
+                {
+                    full.Entered.TrySetResult();
+                    await full.Release.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                }
             }
             else if (Interlocked.Exchange(ref _pause, null) is { } pause)
             {
@@ -910,7 +918,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         public Task<string> GetLatestSortableUniqueIdAsync() => ReadHead?.Invoke() ?? inner.GetLatestSortableUniqueIdAsync();
     }
 
-    internal sealed class CountingStateStore : IMultiProjectionStateStore, IGenerationAwareCheckpointStore
+    internal sealed partial class CountingStateStore : IMultiProjectionStateStore, IGenerationAwareCheckpointStore, MultiProjectionGrain.IPersistTestObserver
     {
         private readonly InMemoryMultiProjectionStateStore _inner = new();
         private int _writeCount;
@@ -968,7 +976,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         public Task<Stream> OpenStateDataReadStreamAsync(MultiProjectionStateRecord r, CancellationToken ct = default) => _inner.OpenStateDataReadStreamAsync(r, ct);
         public Task<bool> UpsertFromStreamAsync(MultiProjectionStateWriteRequest req, Stream s, int off, CancellationToken ct = default) { Interlocked.Increment(ref _writeCount); return _inner.UpsertFromStreamAsync(req, s, off, ct); }
 
-        public CheckpointStoreCapabilityDescriptor DescribeCheckpointCapability() => _inner.DescribeCheckpointCapability();
+        public CheckpointStoreCapabilityDescriptor DescribeCheckpointCapability() => Env.Store == "legacy" ? CheckpointStoreCapabilityDescriptor.None("legacy") : _inner.DescribeCheckpointCapability();
         public Task<CheckpointSlot> ReadCheckpointSlotAsync(string p, string v, CancellationToken ct = default)
         {
             Interlocked.Increment(ref SlotReads);
@@ -977,6 +985,9 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
         public Task<CheckpointCasOutcome> ConditionalUpsertAsync(MultiProjectionStateWriteRequest req, Stream s, CheckpointExpectation e, int off, CancellationToken ct = default) { Expectations.Enqueue(e); Interlocked.Increment(ref _writeCount); return _inner.ConditionalUpsertAsync(req, s, e, off, ct); }
         public async Task<CheckpointCasOutcome> InvalidateWithTombstoneAsync(string p, string v, CheckpointExpectation e, CancellationToken ct = default)
         {
+            if (Invalidation == "doubt") return CheckpointCasOutcome.Doubt(CheckpointInDoubtReason.VerificationUnavailable);
+            if (Invalidation == "active") return CheckpointCasOutcome.Rejected(await _inner.ReadCheckpointSlotAsync(p, v, ct));
+            if (Invalidation == "throw") throw new InvalidOperationException("injected invalidation failure");
             var outcome = await _inner.InvalidateWithTombstoneAsync(p, v, e, ct);
             if (outcome.Status == CheckpointCasStatus.Committed) Interlocked.Increment(ref _invalidateCount);
             return outcome;
@@ -992,6 +1003,8 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
 
     internal static class Env
     {
+        public static string Store = "cas";
+        public static int Fallback;
         public static ObligationLogger Log { get; private set; } = new();
         public static bool Streaming { get; set; }
         public static int WaitMs { get; set; }
@@ -1050,7 +1063,7 @@ public class DurableRebuildMarkerPersistTests : IAsyncLifetime
                         new DefaultOrleansEventSubscriptionResolver("EventStreamProvider", "AllEvents", Guid.Empty));
                     services.AddSingleton<IBlobStorageSnapshotAccessor, MockBlobStorageSnapshotAccessor>();
                     services.AddTransient<IMultiProjectionEventStatistics, NoOpMultiProjectionEventStatistics>();
-                    services.AddTransient(_ => new GeneralMultiProjectionActorOptions { SafeWindowMs = 3000, FirstQueryCatchUpMaxWaitMs = Env.WaitMs, CatchUpBatchSize = Env.CatchUpBatchSize, HotCatchUpPersistMaxFetchedEvents = Env.CatchUpBatchSize, UseStreamingSnapshotIO = Env.Streaming, SkipPersistWhenSafeCheckpointUnchanged = Env.SkipUnchanged, PersistIntervalSeconds = Env.PersistIntervalSeconds });
+                    services.AddTransient(_ => new GeneralMultiProjectionActorOptions { FallbackCheckIntervalSeconds = Env.Fallback, SafeWindowMs = 3000, FirstQueryCatchUpMaxWaitMs = Env.WaitMs, CatchUpBatchSize = Env.CatchUpBatchSize, HotCatchUpPersistMaxFetchedEvents = Env.CatchUpBatchSize, UseStreamingSnapshotIO = Env.Streaming, SkipPersistWhenSafeCheckpointUnchanged = Env.SkipUnchanged, PersistIntervalSeconds = Env.PersistIntervalSeconds });
                     services.AddSekibanDcbNativeRuntime();
                     services.AddGrainStorage("OrleansStorage", (sp, name) => new MarkerGrainStorage());
                 })

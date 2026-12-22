@@ -1,3 +1,4 @@
+using Sekiban.Dcb.Runtime;
 using Microsoft.Extensions.Logging;
 using Orleans.Storage;
 using Sekiban.Dcb.Actors;
@@ -129,6 +130,16 @@ public partial class MultiProjectionGrain
         }
     }
 
-    private async Task<bool> WriteOrleansStateWithRetryAsync(Action<MultiProjectionGrainState> applyFields) =>
-        await WriteWithRetryAsync(GrainStateWriteKind.Checkpoint, applyFields) == GrainStateWriteOutcome.Committed;
+    // Check the captured host under the writer gate on every attempt, including skipped-save metadata.
+    private async Task<bool> WriteOrleansStateWithRetryAsync(
+        IProjectionActorHost? snapshotHost, Action<MultiProjectionGrainState> applyFields)
+    {
+        var observer = _multiProjectionStateStore as IPersistTestObserver;
+        if (observer != null) await observer.BeforeMetadataAsync();
+        var outcome = await WriteWithRetryAsync(GrainStateWriteKind.Checkpoint, applyFields,
+            guard: _ => !IsStaleCheckpointHost(snapshotHost));
+        if (outcome != GrainStateWriteOutcome.Committed && IsStaleCheckpointHost(snapshotHost))
+            _lastPersistOutcome = PersistOutcomeNoDurableWrite;
+        return outcome == GrainStateWriteOutcome.Committed;
+    }
 }

@@ -49,8 +49,10 @@ public interface IMultiProjectionGrain : IGrainWithStringKey
     ///     Force persist the current state
     /// </summary>
     /// <returns>
-    ///     True when the persist attempt completed (including a skip that needed no write); false when it stopped without
-    ///     a durable result (an integrity guard, a pending rebuild). A failed attempt faults the returned task.
+    ///     True can include a skipped save (such as a stale host) or a logged external save failure
+    ///     followed by a successful grain metadata write. It does not prove an external snapshot was
+    ///     written or is durable. Some skips, including a blocked reload, return false. A faulted task
+    ///     reports a failure.
     /// </returns>
     Task<bool> PersistStateAsync();
 
@@ -149,7 +151,17 @@ public interface IMultiProjectionGrain : IGrainWithStringKey
     Task<MultiProjectionHealthStatus> GetHealthStatusAsync();
 
     /// <summary>
+    ///     Operator action for one cluster per service ID. Durably invalidate this projection and start
+    ///     a full event-store replay. Returns before replay completes. A fault requires
+    ///     <see cref="ResetProjectionFaultAsync"/> first.
+    /// </summary>
+    Task RebuildFromEventsAsync() =>
+        Task.FromException(new NotSupportedException(
+            "RebuildFromEventsAsync is not supported by this IMultiProjectionGrain implementation."));
+
+    /// <summary>
     ///     Testing aid: delete external state to simulate snapshot loss.
+    ///     Operators should use <see cref="RebuildFromEventsAsync"/>.
     /// </summary>
     Task<bool> DeleteExternalStateAsync();
 

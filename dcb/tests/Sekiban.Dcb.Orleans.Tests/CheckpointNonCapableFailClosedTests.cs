@@ -130,7 +130,9 @@ public class CheckpointNonCapableFailClosedTests : IAsyncLifetime
         public Task<MultiProjectionStateRecord?> GetLatestAnyVersionAsync(string p, CancellationToken ct = default) => _inner.GetLatestAnyVersionAsync(p, ct);
         public Task<bool> UpsertAsync(MultiProjectionStateRecord r, int off = 1_000_000, CancellationToken ct = default) => _inner.UpsertAsync(r, off, ct);
         public Task<IReadOnlyList<ProjectorStateInfo>> ListAllAsync(CancellationToken ct = default) => _inner.ListAllAsync(ct);
-        public Task<bool> DeleteAsync(string p, string v, CancellationToken ct = default) => _inner.DeleteAsync(p, v, ct);
+        public Func<Task<bool>>? DeleteOverride { get; set; }
+        public Task<bool> DeleteAsync(string p, string v, CancellationToken ct = default) =>
+            DeleteOverride?.Invoke() ?? _inner.DeleteAsync(p, v, ct);
         public Task<int> DeleteAllAsync(string? p = null, CancellationToken ct = default) => _inner.DeleteAllAsync(p, ct);
         public Task<Stream> OpenStateDataReadStreamAsync(MultiProjectionStateRecord r, CancellationToken ct = default) => _inner.OpenStateDataReadStreamAsync(r, ct);
         public Task<bool> UpsertFromStreamAsync(MultiProjectionStateWriteRequest req, Stream s, int off, CancellationToken ct = default) => _inner.UpsertFromStreamAsync(req, s, off, ct);

@@ -26,6 +26,8 @@ public interface IMultiProjectionStateStore
     Task<IReadOnlyList<ProjectorStateInfo>> ListAllAsync(
         CancellationToken cancellationToken = default);
 
+    /// <summary>Removes the projector version. Failures must throw.</summary>
+    /// <returns>True if removed, false if no record existed.</returns>
     Task<bool> DeleteAsync(
         string projectorName,
         string projectorVersion,
