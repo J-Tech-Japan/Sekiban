@@ -1613,12 +1613,13 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
     public Task RebuildFromEventsAsync() =>
         GrainFailureTransport.PrepareAsync(RebuildFromEventsCoreAsync(), () => ServiceProvider);
 
-    private async Task RebuildFromEventsCoreAsync()
+    private async Task<bool> RebuildFromEventsCoreAsync()
     {
         await EnsureInitializedAsync();
         using var lease = await EnterApplyAsync();
         EnsureOperatorRebuildAllowed();
         await CommitFullRebuildAsync(null, null, requested: true);
+        return true;
     }
 
     // Ordinary stream applies can establish a fault during any provider await. Only a token reset may clear it.
