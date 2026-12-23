@@ -38,7 +38,9 @@ Updating the template package leaves previously generated projects unchanged.
 ## Verification
 
 Template CI covers packing, installation, generation, restore, build and tests.
-Full local verification by the designer is in progress on the template files for this release. It covers all five templates.
+The full local verification of all five templates passed on the template files of this release.
 
-- API, CLI, Blazor pages and the projection status and rebuild endpoints in all five templates.
-- Persistence in the three non-AWS templates and S3 offload in the two AWS templates.
+- All five templates were generated and run. Checks covered the API, CLI and Blazor pages.
+- The status and rebuild endpoints were called in all five.
+- Persistence across a restart was checked for the three non-AWS templates, and S3 offload for the two AWS templates.
+  The AWS templates keep no data across a local restart by design.
