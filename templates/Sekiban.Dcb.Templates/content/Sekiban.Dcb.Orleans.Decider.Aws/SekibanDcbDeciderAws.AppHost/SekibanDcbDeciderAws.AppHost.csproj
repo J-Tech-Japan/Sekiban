@@ -18,6 +18,8 @@
         <PackageReference Include="Aspire.Hosting.JavaScript" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.Orleans" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="17.0.2" />
+        <!-- Aspire 17.0.2 brings YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h). Remove once Aspire brings 18.1.2 or later. -->
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
         <PackageReference Include="CommunityToolkit.Aspire.Hosting.PostgreSQL.Extensions" Version="17.0.0" />
         <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.405" />
     </ItemGroup>
