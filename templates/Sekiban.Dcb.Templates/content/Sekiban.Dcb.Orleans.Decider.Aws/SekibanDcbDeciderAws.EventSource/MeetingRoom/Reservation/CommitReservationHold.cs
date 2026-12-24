@@ -1,4 +1,5 @@
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
@@ -56,14 +57,14 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
 
         if (!exists)
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} not found");
+            throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
         }
 
         var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(tag);
         var draft = reservationStateTyped.Payload switch
         {
             ReservationState.ReservationDraft value => value,
-            _ => throw new ApplicationException($"Reservation {command.ReservationId} is not in draft state")
+            _ => throw new CommandRejectedException($"Reservation {command.ReservationId} is not in draft state")
         };
 
         if (!ReservationAccessRules.IsOrganizerOrAdmin(command.RequestedByUserId, command.ActingUserIsAdmin, draft.OrganizerId))
@@ -75,7 +76,7 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
 
         if (command.RoomId != Guid.Empty && command.RoomId != draft.RoomId)
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} is not for room {command.RoomId}");
+            throw new CommandRejectedException($"Reservation {command.ReservationId} is not for room {command.RoomId}");
         }
 
         var roomId = draft.RoomId;
@@ -83,7 +84,7 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
         var roomStateTyped = await context.GetStateAsync<RoomProjector>(roomTag);
         if (roomStateTyped.Payload is not RoomState roomState || roomState.RoomId == Guid.Empty)
         {
-            throw new ApplicationException($"Room {roomId} not found");
+            throw new CommandRejectedException($"Room {roomId} not found");
         }
 
         var requiresApproval = roomState.RequiresApproval;
@@ -96,7 +97,7 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
 
         if (roomReservationsState.HasConflict(draft.StartTime, draft.EndTime, draft.ReservationId))
         {
-            throw new ApplicationException("Reservation time conflicts with another held or confirmed reservation");
+            throw new CommandRejectedException("Reservation time conflicts with another held or confirmed reservation");
         }
 
         Guid? approvalRequestId = null;
@@ -148,18 +149,18 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
         var approvalTag = new ApprovalRequestTag(approvalRequestId);
         if (!await context.TagExistsAsync(approvalTag))
         {
-            throw new ApplicationException($"Approval request {approvalRequestId} not found");
+            throw new CommandRejectedException($"Approval request {approvalRequestId} not found");
         }
 
         var approvalState = await context.GetStateAsync<ApprovalRequestProjector>(approvalTag);
         if (approvalState.Payload is not ApprovalRequestState.ApprovalRequestPending pending)
         {
-            throw new ApplicationException($"Approval request {approvalRequestId} is not pending");
+            throw new CommandRejectedException($"Approval request {approvalRequestId} is not pending");
         }
 
         if (pending.ReservationId != reservationId)
         {
-            throw new ApplicationException(
+            throw new CommandRejectedException(
                 $"Approval request {approvalRequestId} does not belong to reservation {reservationId}");
         }
     }

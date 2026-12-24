@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation.Deciders;
@@ -46,9 +47,9 @@ public record ExpireReservation : ICommandWithHandler<ExpireReservation>
                 break;
             case EmptyTagStatePayload:
             case ReservationState.ReservationEmpty:
-                throw new ApplicationException($"Reservation {command.ReservationId} not found");
+                throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
             default:
-                throw new ApplicationException($"Reservation {command.ReservationId} cannot be expired from state: {state.GetType().Name}");
+                throw new CommandRejectedException($"Reservation {command.ReservationId} cannot be expired from state: {state.GetType().Name}");
         }
 
         return new ReservationExpiredCommitted(

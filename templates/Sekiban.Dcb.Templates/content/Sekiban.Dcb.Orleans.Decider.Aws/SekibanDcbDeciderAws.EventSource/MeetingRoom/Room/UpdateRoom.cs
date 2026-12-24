@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Room;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.States.Room.Deciders;
@@ -36,7 +37,7 @@ public record UpdateRoom : ICommandWithHandler<UpdateRoom>
         var room = state.Payload switch
         {
             RoomState value when value.RoomId != Guid.Empty => value,
-            _ => throw new ApplicationException($"Room {command.RoomId} not found")
+            _ => throw new CommandRejectedException($"Room {command.RoomId} not found")
         };
 
         RoomUpdatedDecider.Validate(room);

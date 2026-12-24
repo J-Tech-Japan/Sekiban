@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
@@ -104,7 +105,7 @@ public class UserAccessDeciderTests
         var ev = new UserAccessGranted(_userId, "User", _grantedAt);
         var state = UserAccessGrantedDecider.Create(ev);
 
-        Assert.Throws<ApplicationException>(() => UserRoleGrantedDecider.Validate(state, "User"));
+        Assert.Throws<CommandRejectedException>(() => UserRoleGrantedDecider.Validate(state, "User"));
     }
 
     #endregion
@@ -160,7 +161,7 @@ public class UserAccessDeciderTests
         var ev = new UserAccessGranted(_userId, "User", _grantedAt);
         var state = UserAccessGrantedDecider.Create(ev);
 
-        Assert.Throws<ApplicationException>(() => UserRoleRevokedDecider.Validate(state, "Admin"));
+        Assert.Throws<CommandRejectedException>(() => UserRoleRevokedDecider.Validate(state, "Admin"));
     }
 
     #endregion

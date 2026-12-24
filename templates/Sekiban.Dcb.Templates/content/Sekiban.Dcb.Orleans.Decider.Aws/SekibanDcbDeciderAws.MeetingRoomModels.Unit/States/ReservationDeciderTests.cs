@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation.Deciders;
@@ -18,8 +19,8 @@ public class ReservationDeciderTests
     {
         var draft = new ReservationState.ReservationDraft { StartTime = _startTime, EndTime = _endTime };
         ReservationHoldCommittedDecider.Validate(draft, _startTime.AddTicks(-1));
-        Assert.Throws<ApplicationException>(() => ReservationHoldCommittedDecider.Validate(draft, _startTime));
-        Assert.Throws<ApplicationException>(() => ReservationHoldCommittedDecider.Validate(
+        Assert.Throws<CommandRejectedException>(() => ReservationHoldCommittedDecider.Validate(draft, _startTime));
+        Assert.Throws<CommandRejectedException>(() => ReservationHoldCommittedDecider.Validate(
             draft with { EndTime = _startTime }, _startTime.AddTicks(-1)));
     }
 
@@ -27,8 +28,8 @@ public class ReservationDeciderTests
     public void ApprovalRulesApplyToHeldReservations()
     {
         var held = new ReservationState.ReservationHeld();
-        Assert.Throws<ApplicationException>(() => ReservationRejectedDecider.Validate(held));
-        var error = Assert.Throws<ApplicationException>(() =>
+        Assert.Throws<CommandRejectedException>(() => ReservationRejectedDecider.Validate(held));
+        var error = Assert.Throws<CommandRejectedException>(() =>
             ReservationConfirmedDecider.Validate(held with { RequiresApproval = true }));
         Assert.Equal("Approval request is required before confirmation", error.Message);
     }

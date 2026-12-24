@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Room;
@@ -51,12 +52,12 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
     {
         if (command.EndTime <= command.StartTime)
         {
-            throw new ApplicationException("End time must be after start time");
+            throw new CommandRejectedException("End time must be after start time");
         }
 
         if (command.StartTime < DateTime.UtcNow)
         {
-            throw new ApplicationException("Cannot create reservation in the past");
+            throw new CommandRejectedException("Cannot create reservation in the past");
         }
 
         await ReservationCreationRules.ValidateAsync(context, command.OrganizerId, command.StartTime, command.ActingUserIsAdmin);
@@ -64,19 +65,19 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
         var roomTag = new RoomTag(command.RoomId);
         if (!await context.TagExistsAsync(roomTag))
         {
-            throw new ApplicationException($"Room {command.RoomId} not found");
+            throw new CommandRejectedException($"Room {command.RoomId} not found");
         }
 
         var roomStateTyped = await context.GetStateAsync<RoomProjector>(roomTag);
         if (roomStateTyped.Payload is not RoomState roomState || roomState.RoomId == Guid.Empty)
         {
-            throw new ApplicationException($"Room {command.RoomId} not found");
+            throw new CommandRejectedException($"Room {command.RoomId} not found");
         }
 
         var reservationTag = new ReservationTag(command.ReservationId);
         if (await context.TagExistsAsync(reservationTag))
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} already exists");
+            throw new CommandRejectedException($"Reservation {command.ReservationId} already exists");
         }
 
         var selectedEquipment = NormalizeSelectedEquipment(command.SelectedEquipment, roomState.Equipment);
@@ -89,7 +90,7 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
 
         if (roomReservationsState.HasConflict(command.StartTime, command.EndTime, command.ReservationId))
         {
-            throw new ApplicationException("Reservation time conflicts with another held or confirmed reservation");
+            throw new CommandRejectedException("Reservation time conflicts with another held or confirmed reservation");
         }
 
         await context.AppendEvent(new ReservationDraftCreated(
@@ -108,7 +109,7 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
             approvalRequestId = command.ApprovalRequestId;
             if (approvalRequestId is null)
             {
-                throw new ApplicationException("Approval request is required for this room");
+                throw new CommandRejectedException("Approval request is required for this room");
             }
 
             await context.AppendEvent(new ApprovalFlowStarted(
@@ -182,7 +183,7 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
 
         if (invalidSelections.Count > 0)
         {
-            throw new ApplicationException(
+            throw new CommandRejectedException(
                 $"Selected equipment is not available for this room: {string.Join(", ", invalidSelections)}");
         }
 

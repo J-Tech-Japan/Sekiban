@@ -1,4 +1,5 @@
 using Dcb.EventSource.MeetingRoom.User;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.States.UserDirectory;
 using Dcb.MeetingRoomModels.States.UserMonthlyReservation;
 using Dcb.MeetingRoomModels.Tags;
@@ -24,7 +25,7 @@ internal static class ReservationCreationRules
             var monthlyState = monthlyStateTyped.Payload as UserMonthlyReservationState ?? UserMonthlyReservationState.Empty;
             if (monthlyState.ActiveRequestCount >= monthlyLimit)
             {
-                throw new ApplicationException($"Monthly reservation limit exceeded ({monthlyLimit}).");
+                throw new CommandRejectedException($"Monthly reservation limit exceeded ({monthlyLimit}).");
             }
         }
     }
@@ -35,13 +36,13 @@ internal static class ReservationCreationRules
         var limit = directoryState.Payload switch
         {
             UserDirectoryState.UserDirectoryActive active => active.MonthlyReservationLimit,
-            UserDirectoryState.UserDirectoryDeactivated => throw new ApplicationException("User is deactivated."),
+            UserDirectoryState.UserDirectoryDeactivated => throw new CommandRejectedException("User is deactivated."),
             _ => UserDirectoryState.DefaultMonthlyReservationLimit
         };
 
         if (limit <= 0)
         {
-            throw new ApplicationException("Monthly reservation limit is not configured for this user.");
+            throw new CommandRejectedException("Monthly reservation limit is not configured for this user.");
         }
 
         return limit;
@@ -55,7 +56,7 @@ internal static class ReservationCreationRules
 
         if (startMonth != currentMonth && startMonth != nextMonth)
         {
-            throw new ApplicationException("Reservations can only be made for this month or next month.");
+            throw new CommandRejectedException("Reservations can only be made for this month or next month.");
         }
     }
 }

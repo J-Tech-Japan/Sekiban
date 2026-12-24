@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
@@ -23,12 +24,12 @@ public record GrantUserAccess : ICommandWithHandler<GrantUserAccess>
     {
         if (command.UserId == Guid.Empty)
         {
-            throw new ApplicationException("UserId is required.");
+            throw new CommandRejectedException("UserId is required.");
         }
 
         if (string.IsNullOrWhiteSpace(command.InitialRole))
         {
-            throw new ApplicationException("Initial role is required.");
+            throw new CommandRejectedException("Initial role is required.");
         }
 
         var tag = new UserAccessTag(command.UserId);
@@ -37,7 +38,7 @@ public record GrantUserAccess : ICommandWithHandler<GrantUserAccess>
         {
             EmptyTagStatePayload => new UserAccessState.UserAccessEmpty(),
             UserAccessState.UserAccessEmpty value => value,
-            _ => throw new ApplicationException($"User access already exists for {command.UserId}.")
+            _ => throw new CommandRejectedException($"User access already exists for {command.UserId}.")
         };
 
         UserAccessGrantedDecider.Validate(empty);

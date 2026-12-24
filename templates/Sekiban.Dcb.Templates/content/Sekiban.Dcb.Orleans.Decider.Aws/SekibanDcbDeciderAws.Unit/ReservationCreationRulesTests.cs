@@ -2,6 +2,7 @@ using Dcb.EventSource;
 using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.EventSource.MeetingRoom.User;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.States.UserMonthlyReservation;
 using Dcb.MeetingRoomModels.Tags;
 using NUnit.Framework;
@@ -40,7 +41,7 @@ public class ReservationCreationRulesTests
     {
         var start = NextMonth();
         await CreateAsync(quick, start);
-        var error = Assert.ThrowsAsync<ApplicationException>(() => CreateAsync(quick, start.AddHours(2)));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(quick, start.AddHours(2)));
         Assert.That(error!.Message, Is.EqualTo("Monthly reservation limit exceeded (1)."));
         Assert.That(await CountAsync(start), Is.EqualTo(1));
     }
@@ -62,7 +63,7 @@ public class ReservationCreationRulesTests
     {
         // The domain UserAccess role is not used for authorization
         await _executor.ExecuteAsync(new GrantUserRole { UserId = _userId, Role = "Admin" });
-        var error = Assert.ThrowsAsync<ApplicationException>(() => CreateAsync(quick, NextMonth().AddMonths(1)));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(quick, NextMonth().AddMonths(1)));
         Assert.That(error!.Message, Is.EqualTo("Reservations can only be made for this month or next month."));
     }
 
@@ -70,7 +71,7 @@ public class ReservationCreationRulesTests
     [TestCase(true)]
     public void OrdinaryUserOutsideWindow_IsRejected(bool quick)
     {
-        var error = Assert.ThrowsAsync<ApplicationException>(() => CreateAsync(quick, NextMonth().AddMonths(1)));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(quick, NextMonth().AddMonths(1)));
         Assert.That(error!.Message, Is.EqualTo("Reservations can only be made for this month or next month."));
     }
 
@@ -81,7 +82,7 @@ public class ReservationCreationRulesTests
         var start = NextMonth();
         await CreateAsync(true, start);
         Assert.That(await CountAsync(start), Is.EqualTo(1));
-        var error = Assert.ThrowsAsync<ApplicationException>(() => CreateAsync(nextQuick, start.AddHours(2)));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(nextQuick, start.AddHours(2)));
         Assert.That(error!.Message, Is.EqualTo("Monthly reservation limit exceeded (1)."));
     }
 

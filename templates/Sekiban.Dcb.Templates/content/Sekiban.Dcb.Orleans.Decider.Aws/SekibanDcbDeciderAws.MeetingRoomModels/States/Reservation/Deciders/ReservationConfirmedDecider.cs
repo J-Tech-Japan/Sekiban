@@ -13,7 +13,7 @@ public static class ReservationConfirmedDecider
     {
         if (state.RequiresApproval && state.ApprovalRequestId == null)
         {
-            throw new ApplicationException("Approval request is required before confirmation");
+            throw new CommandRejectedException("Approval request is required before confirmation");
         }
     }
 

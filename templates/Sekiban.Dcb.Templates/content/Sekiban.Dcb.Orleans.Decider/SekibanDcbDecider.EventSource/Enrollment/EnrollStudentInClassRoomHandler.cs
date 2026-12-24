@@ -4,6 +4,7 @@ using Dcb.ImmutableModels.Events.Enrollment;
 using Dcb.ImmutableModels.States.ClassRoom;
 using Dcb.ImmutableModels.States.Student;
 using Dcb.ImmutableModels.Tags;
+using Dcb.MeetingRoomModels;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Tags;
@@ -20,7 +21,7 @@ public class EnrollStudentInClassRoomHandler : ICommandHandler<EnrollStudentInCl
         var studentTag = new StudentTag(command.StudentId);
         if (!await context.TagExistsAsync(studentTag))
         {
-            throw new ApplicationException("Student does not exist");
+            throw new CommandRejectedException("Student does not exist");
         }
 
         var studentState = await context.GetStateAsync<StudentState, StudentProjector>(studentTag);
@@ -35,7 +36,7 @@ public class EnrollStudentInClassRoomHandler : ICommandHandler<EnrollStudentInCl
         switch (classRoomState.Payload)
         {
             case EmptyTagStatePayload:
-                throw new ApplicationException("ClassRoom does not exist");
+                throw new CommandRejectedException("ClassRoom does not exist");
             case AvailableClassRoomState available:
                 ClassRoomDeciders.StudentEnrolledInClassRoomDecider.Validate(available, command.StudentId);
                 break;
@@ -43,7 +44,7 @@ public class EnrollStudentInClassRoomHandler : ICommandHandler<EnrollStudentInCl
                 ClassRoomDeciders.StudentEnrolledInClassRoomDecider.Validate(filled, command.StudentId);
                 break;
             default:
-                throw new ApplicationException("Unexpected classroom state");
+                throw new CommandRejectedException("Unexpected classroom state");
         }
 
         return new StudentEnrolledInClassRoom(command.StudentId, command.ClassRoomId)

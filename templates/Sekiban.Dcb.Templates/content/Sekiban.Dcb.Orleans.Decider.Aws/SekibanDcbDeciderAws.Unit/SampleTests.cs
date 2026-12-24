@@ -9,6 +9,7 @@ using Dcb.ImmutableModels.States.ClassRoom;
 using Dcb.ImmutableModels.States.Student;
 using Dcb.ImmutableModels.States.Weather;
 using Dcb.ImmutableModels.Tags;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.States.UserDirectory;
 using Dcb.MeetingRoomModels.Tags;
@@ -141,7 +142,7 @@ public class SampleTests
         var studentId = Guid.CreateVersion7();
         await executor.ExecuteAsync(new CreateStudent(studentId, "Alice", 3));
 
-        var rejection = Assert.ThrowsAsync<ApplicationException>(() => executor.ExecuteAsync(
+        var rejection = Assert.ThrowsAsync<CommandRejectedException>(() => executor.ExecuteAsync(
             new EnrollStudentInClassRoom(studentId, Guid.CreateVersion7()),
             EnrollStudentInClassRoomHandler.HandleAsync));
 
@@ -155,7 +156,7 @@ public class SampleTests
         var classRoomId = Guid.CreateVersion7();
         await executor.ExecuteAsync(new CreateClassRoom(classRoomId, "Math 101"), CreateClassRoomHandler.HandleAsync);
 
-        var rejection = Assert.ThrowsAsync<ApplicationException>(() => executor.ExecuteAsync(
+        var rejection = Assert.ThrowsAsync<CommandRejectedException>(() => executor.ExecuteAsync(
             new EnrollStudentInClassRoom(Guid.CreateVersion7(), classRoomId),
             EnrollStudentInClassRoomHandler.HandleAsync));
 

@@ -4,6 +4,7 @@ using Dcb.EventSource.MeetingRoom.Queries;
 using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.EventSource.MeetingRoom.User;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
@@ -225,7 +226,7 @@ public class ReservationAuthorizationTests
         var (reservationId, approvalRequestId) = await QuickReserveWithApprovalAsync();
         await CancelAsync(reservationId, _organizerId);
 
-        var error = Assert.ThrowsAsync<ApplicationException>(() => RejectAsync(reservationId, approvalRequestId));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => RejectAsync(reservationId, approvalRequestId));
         Assert.That(error!.Message, Does.Contain("not pending"));
         Assert.That(await ApprovalStateAsync(approvalRequestId), Is.InstanceOf<ApprovalRequestState.ApprovalRequestWithdrawn>());
         Assert.That(await ReservationStateAsync(reservationId), Is.InstanceOf<ReservationState.ReservationCancelled>());
@@ -235,14 +236,14 @@ public class ReservationAuthorizationTests
     public async Task Reject_ConfirmedReservationWithoutApproval_IsRejected()
     {
         var reservationId = await QuickReserveAsync(_openRoomId);
-        Assert.ThrowsAsync<ApplicationException>(() => RejectAsync(reservationId, Guid.CreateVersion7()));
+        Assert.ThrowsAsync<CommandRejectedException>(() => RejectAsync(reservationId, Guid.CreateVersion7()));
     }
 
     [Test]
     public async Task Reject_WithUnknownApprovalRequest_IsRejected()
     {
         var (reservationId, _) = await QuickReserveWithApprovalAsync();
-        var error = Assert.ThrowsAsync<ApplicationException>(() => RejectAsync(reservationId, Guid.CreateVersion7()));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => RejectAsync(reservationId, Guid.CreateVersion7()));
         Assert.That(error!.Message, Does.Contain("not found"));
     }
 
@@ -257,7 +258,7 @@ public class ReservationAuthorizationTests
             RequesterId = _organizerId
         });
 
-        var error = Assert.ThrowsAsync<ApplicationException>(() =>
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() =>
             DecideAsync(strayApprovalRequestId, reservationId, ApprovalDecision.Approved));
         Assert.That(error!.Message, Does.Contain("does not belong"));
         Assert.That(await ReservationStateAsync(reservationId), Is.InstanceOf<ReservationState.ReservationHeld>());
@@ -270,7 +271,7 @@ public class ReservationAuthorizationTests
         var (reservationId, approvalRequestId) = await QuickReserveWithApprovalAsync();
         await CancelAsync(reservationId, _organizerId);
 
-        var error = Assert.ThrowsAsync<ApplicationException>(() =>
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() =>
             DecideAsync(approvalRequestId, reservationId, ApprovalDecision.Approved));
         Assert.That(error!.Message, Does.Contain("not pending"));
         Assert.That(await ApprovalStateAsync(approvalRequestId), Is.InstanceOf<ApprovalRequestState.ApprovalRequestWithdrawn>());
@@ -321,7 +322,7 @@ public class ReservationAuthorizationTests
     public async Task Hold_WithDifferentRoom_IsRejected()
     {
         var reservationId = await CreateDraftAsync(_approvalRoomId);
-        var error = Assert.ThrowsAsync<ApplicationException>(() => _executor.ExecuteAsync(new CommitReservationHold
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => _executor.ExecuteAsync(new CommitReservationHold
         {
             RequestedByUserId = _organizerId,
             ReservationId = reservationId, RoomId = _openRoomId, RequiresApproval = false
@@ -334,7 +335,7 @@ public class ReservationAuthorizationTests
     public async Task Hold_WithUnknownApprovalRequest_IsRejected()
     {
         var reservationId = await CreateDraftAsync(_approvalRoomId);
-        var error = Assert.ThrowsAsync<ApplicationException>(() => _executor.ExecuteAsync(new CommitReservationHold
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => _executor.ExecuteAsync(new CommitReservationHold
         {
             RequestedByUserId = _organizerId,
             ReservationId = reservationId, RoomId = _approvalRoomId, ApprovalRequestId = Guid.CreateVersion7()
@@ -347,7 +348,7 @@ public class ReservationAuthorizationTests
     {
         var (_, otherApprovalRequestId) = await QuickReserveWithApprovalAsync();
         var reservationId = await CreateDraftAsync(_approvalRoomId, NextMonthAt(14));
-        var error = Assert.ThrowsAsync<ApplicationException>(() => _executor.ExecuteAsync(new CommitReservationHold
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => _executor.ExecuteAsync(new CommitReservationHold
         {
             RequestedByUserId = _organizerId,
             ReservationId = reservationId, RoomId = _approvalRoomId, ApprovalRequestId = otherApprovalRequestId
@@ -441,14 +442,14 @@ public class ReservationAuthorizationTests
     [Test]
     public void Cancel_UnknownReservation_IsDomainError()
     {
-        var error = Assert.ThrowsAsync<ApplicationException>(() => CancelAsync(Guid.CreateVersion7(), _adminId, isAdmin: true));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CancelAsync(Guid.CreateVersion7(), _adminId, isAdmin: true));
         Assert.That(error!.Message, Does.Contain("not found"));
     }
 
     [Test]
     public void Confirm_UnknownReservation_IsDomainError()
     {
-        var error = Assert.ThrowsAsync<ApplicationException>(() => _executor.ExecuteAsync(new ConfirmReservation
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => _executor.ExecuteAsync(new ConfirmReservation
         {
             ReservationId = Guid.CreateVersion7(), RoomId = _openRoomId
         }));
@@ -458,7 +459,7 @@ public class ReservationAuthorizationTests
     [Test]
     public void QuickReservation_ForMissingRoom_IsDomainError()
     {
-        var error = Assert.ThrowsAsync<ApplicationException>(() => QuickReserveAsync(Guid.CreateVersion7()));
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => QuickReserveAsync(Guid.CreateVersion7()));
         Assert.That(error!.Message, Does.Contain("not found"));
     }
 
@@ -487,12 +488,13 @@ public class ReservationAuthorizationTests
     private async Task AssertRejectedWithoutWrite(Func<Task> execute)
     {
         var before = await _store.GetEventCountAsync();
-        Assert.ThrowsAsync<ApplicationException>(execute);
+        var rejection = Assert.ThrowsAsync<CommandRejectedException>(execute);
+        Assert.That(rejection, Is.InstanceOf<ApplicationException>());
         Assert.That(await _store.GetEventCountAsync(), Is.EqualTo(before));
     }
 
     [Test]
-    public async Task PastDraftCannotStartHoldOrApproval()
+    public async Task PastDraftCannotStartHold()
     {
         var id = Guid.CreateVersion7();
         var start = DateTime.UtcNow.AddHours(-2);

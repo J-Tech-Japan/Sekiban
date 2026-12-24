@@ -5,6 +5,7 @@ using Dcb.EventSource.Student;
 using Dcb.ImmutableModels.States.Student;
 using Dcb.ImmutableModels.Tags;
 using NUnit.Framework;
+using Dcb.MeetingRoomModels;
 using Sekiban.Dcb;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -28,14 +29,14 @@ public class EnrollmentStateTests
 
         var enroll = new EnrollStudentInClassRoom(student, room);
         var before = await store.GetEventCountAsync();
-        Assert.ThrowsAsync<ApplicationException>(() => executor.ExecuteAsync(enroll,
+        Assert.ThrowsAsync<CommandRejectedException>(() => executor.ExecuteAsync(enroll,
             (command, context) => EnrollStudentInClassRoomHandler.HandleAsync(command, new UnexpectedClassRoomContext(context))));
         Assert.That(await store.GetEventCountAsync(), Is.EqualTo(before));
         await executor.ExecuteAsync(enroll, EnrollStudentInClassRoomHandler.HandleAsync);
         Assert.That(await store.GetEventCountAsync(), Is.EqualTo(before + 1));
 
         var drop = new DropStudentFromClassRoom(student, room);
-        Assert.ThrowsAsync<ApplicationException>(() => executor.ExecuteAsync(drop,
+        Assert.ThrowsAsync<CommandRejectedException>(() => executor.ExecuteAsync(drop,
             (command, context) => DropStudentFromClassRoomHandler.HandleAsync(command, new UnexpectedClassRoomContext(context))));
         Assert.That(await store.GetEventCountAsync(), Is.EqualTo(before + 1));
         await executor.ExecuteAsync(drop, DropStudentFromClassRoomHandler.HandleAsync);

@@ -13,7 +13,7 @@ public static class UserRoleGrantedDecider
     {
         if (state.HasRole(role))
         {
-            throw new ApplicationException($"User already has role: {role}");
+            throw new CommandRejectedException($"User already has role: {role}");
         }
     }
 

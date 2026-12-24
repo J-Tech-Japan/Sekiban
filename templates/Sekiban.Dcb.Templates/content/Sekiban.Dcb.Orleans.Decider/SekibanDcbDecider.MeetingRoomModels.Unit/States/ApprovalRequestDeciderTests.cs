@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
@@ -127,7 +128,7 @@ public class ApprovalRequestDeciderTests
         var pending = new ApprovalRequestState.ApprovalRequestPending(
             _approvalRequestId, _reservationId, _roomId, _requesterId, [_approverId], DateTime.UtcNow, RequestComment);
 
-        var ex = Assert.Throws<ApplicationException>(() => pending.Validate(unauthorizedApproverId));
+        var ex = Assert.Throws<CommandRejectedException>(() => pending.Validate(unauthorizedApproverId));
         Assert.Contains("not an authorized approver", ex.Message);
     }
 

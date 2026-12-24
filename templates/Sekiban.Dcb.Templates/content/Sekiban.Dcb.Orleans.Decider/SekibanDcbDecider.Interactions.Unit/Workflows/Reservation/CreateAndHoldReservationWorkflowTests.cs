@@ -3,6 +3,7 @@ using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.EventSource.MeetingRoom.User;
 using Dcb.Interactions.Workflows.Reservation;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb;
@@ -95,7 +96,7 @@ public class CreateAndHoldReservationWorkflowTests
         var userId = Guid.CreateVersion7();
         var workflow = new CreateAndHoldReservationWorkflow(_executor);
 
-        await Assert.ThrowsAsync<ApplicationException>(async () =>
+        await Assert.ThrowsAsync<CommandRejectedException>(async () =>
             await workflow.ExecuteAsync(
                 Guid.CreateVersion7(), userId, "User", DateTime.UtcNow.AddHours(1),
                 DateTime.UtcNow.AddHours(2), "Meeting"));

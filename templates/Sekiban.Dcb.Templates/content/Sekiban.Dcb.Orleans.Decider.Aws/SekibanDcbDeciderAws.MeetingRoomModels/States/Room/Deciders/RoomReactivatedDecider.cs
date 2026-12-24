@@ -10,7 +10,7 @@ public static class RoomReactivatedDecider
     {
         if (state.IsActive)
         {
-            throw new ApplicationException("Room is already active");
+            throw new CommandRejectedException("Room is already active");
         }
     }
 

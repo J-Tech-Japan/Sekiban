@@ -1,5 +1,6 @@
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
@@ -28,7 +29,7 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
         var reservationTag = new ReservationTag(command.ReservationId);
         if (!await context.TagExistsAsync(reservationTag))
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} not found");
+            throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
         }
 
         var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(reservationTag);
@@ -37,7 +38,7 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
         var held = reservationState switch
         {
             ReservationState.ReservationHeld value => value,
-            _ => throw new ApplicationException($"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}")
+            _ => throw new CommandRejectedException($"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}")
         };
 
         ReservationConfirmedDecider.Validate(held);
@@ -49,7 +50,7 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
             var approvalStateTyped = await context.GetStateAsync<ApprovalRequestProjector>(approvalTag);
             if (approvalStateTyped.Payload is not ApprovalRequestState.ApprovalRequestApproved approved)
             {
-                throw new ApplicationException("Reservation approval has not been granted");
+                throw new CommandRejectedException("Reservation approval has not been granted");
             }
 
             approvalDecisionComment = approved.Comment;

@@ -13,7 +13,7 @@ public static class UserRoleRevokedDecider
     {
         if (!state.HasRole(role))
         {
-            throw new ApplicationException($"User does not have role: {role}");
+            throw new CommandRejectedException($"User does not have role: {role}");
         }
     }
 

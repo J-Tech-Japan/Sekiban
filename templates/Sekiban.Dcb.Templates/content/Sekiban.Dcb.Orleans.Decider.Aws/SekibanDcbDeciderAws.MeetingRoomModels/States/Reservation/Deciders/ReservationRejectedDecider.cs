@@ -10,7 +10,7 @@ public static class ReservationRejectedDecider
     {
         if (!state.RequiresApproval)
         {
-            throw new ApplicationException("Reservation does not require approval");
+            throw new CommandRejectedException("Reservation does not require approval");
         }
     }
 

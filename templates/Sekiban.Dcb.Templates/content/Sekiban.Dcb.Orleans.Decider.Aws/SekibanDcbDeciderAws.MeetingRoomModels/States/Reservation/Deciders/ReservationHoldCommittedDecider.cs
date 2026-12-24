@@ -13,12 +13,12 @@ public static class ReservationHoldCommittedDecider
     {
         if (state.StartTime <= nowUtc)
         {
-            throw new ApplicationException("Cannot commit hold for past or current time");
+            throw new CommandRejectedException("Cannot commit hold for past or current time");
         }
 
         if (state.EndTime <= state.StartTime)
         {
-            throw new ApplicationException("End time must be after start time");
+            throw new CommandRejectedException("End time must be after start time");
         }
     }
 

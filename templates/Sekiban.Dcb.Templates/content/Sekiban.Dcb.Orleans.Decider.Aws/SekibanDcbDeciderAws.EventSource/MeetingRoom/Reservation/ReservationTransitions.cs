@@ -1,4 +1,5 @@
 using Dcb.EventSource.MeetingRoom.Room;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Room;
@@ -40,7 +41,7 @@ internal static class ReservationTransitions
                 var conflicts = dailyState.GetConflicts(held.StartTime, held.EndTime, held.ReservationId);
                 var conflictInfo = string.Join(", ", conflicts.Select(c =>
                     $"{c.Slot.StartTime:HH:mm}-{c.Slot.EndTime:HH:mm} ({c.Slot.Purpose})"));
-                throw new ApplicationException(
+                throw new CommandRejectedException(
                     $"Time slot conflict detected for '{roomName}' on {dailyTag.Date:yyyy-MM-dd}: {conflictInfo}");
             }
         }

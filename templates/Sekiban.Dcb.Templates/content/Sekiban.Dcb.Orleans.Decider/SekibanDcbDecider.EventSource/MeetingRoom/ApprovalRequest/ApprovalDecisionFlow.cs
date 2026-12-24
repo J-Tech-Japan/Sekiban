@@ -1,4 +1,5 @@
 using Dcb.EventSource.MeetingRoom.Reservation;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
@@ -29,19 +30,19 @@ internal static class ApprovalDecisionFlow
         var approvalTag = new ApprovalRequestTag(approvalRequestId);
         if (!await context.TagExistsAsync(approvalTag))
         {
-            throw new ApplicationException($"ApprovalRequest {approvalRequestId} not found");
+            throw new CommandRejectedException($"ApprovalRequest {approvalRequestId} not found");
         }
 
         var approvalState = await context.GetStateAsync<ApprovalRequestProjector>(approvalTag);
         var pending = approvalState.Payload switch
         {
             ApprovalRequestState.ApprovalRequestPending value => value,
-            _ => throw new ApplicationException($"ApprovalRequest {approvalRequestId} is not pending")
+            _ => throw new CommandRejectedException($"ApprovalRequest {approvalRequestId} is not pending")
         };
 
         if (pending.ReservationId != reservationId)
         {
-            throw new ApplicationException($"Reservation {reservationId} does not match approval request");
+            throw new CommandRejectedException($"Reservation {reservationId} does not match approval request");
         }
 
         ApprovalDecisionRecordedDecider.Validate(pending, approverId);
@@ -49,19 +50,19 @@ internal static class ApprovalDecisionFlow
         var reservationTag = new ReservationTag(reservationId);
         if (!await context.TagExistsAsync(reservationTag))
         {
-            throw new ApplicationException($"Reservation {reservationId} not found");
+            throw new CommandRejectedException($"Reservation {reservationId} not found");
         }
 
         var reservationState = await context.GetStateAsync<ReservationProjector>(reservationTag);
         var held = reservationState.Payload switch
         {
             ReservationState.ReservationHeld { RequiresApproval: true } value => value,
-            _ => throw new ApplicationException($"Reservation {reservationId} is not awaiting approval (state: {reservationState.Payload.GetType().Name})")
+            _ => throw new CommandRejectedException($"Reservation {reservationId} is not awaiting approval (state: {reservationState.Payload.GetType().Name})")
         };
 
         if (held.ApprovalRequestId != approvalRequestId)
         {
-            throw new ApplicationException(
+            throw new CommandRejectedException(
                 $"Approval request {approvalRequestId} does not belong to reservation {reservationId}");
         }
 
@@ -80,7 +81,7 @@ internal static class ApprovalDecisionFlow
                     held, approvalRequestId, string.IsNullOrWhiteSpace(comment) ? "Rejected" : comment);
                 break;
             default:
-                throw new ApplicationException($"Unknown approval decision {decision}");
+                throw new CommandRejectedException($"Unknown approval decision {decision}");
         }
 
         await context.AppendEvent(new ApprovalDecisionRecorded(

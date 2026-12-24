@@ -1,4 +1,5 @@
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
@@ -62,9 +63,9 @@ public record CancelReservation : ICommandWithHandler<CancelReservation>
                 break;
             case EmptyTagStatePayload:
             case ReservationState.ReservationEmpty:
-                throw new ApplicationException($"Reservation {command.ReservationId} not found");
+                throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
             default:
-                throw new ApplicationException($"Reservation {command.ReservationId} cannot be cancelled from state: {state.GetType().Name}");
+                throw new CommandRejectedException($"Reservation {command.ReservationId} cannot be cancelled from state: {state.GetType().Name}");
         }
 
         if (!ReservationAccessRules.IsOrganizerOrAdmin(command.RequestedByUserId, command.ActingUserIsAdmin, organizerId))

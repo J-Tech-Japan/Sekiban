@@ -6,9 +6,15 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 /// </summary>
 public static class ReservationExpiredDecider
 {
-    // The allowed state types are the only precondition.
-    public static void Validate(this ReservationState.ReservationDraft state) { }
-    public static void Validate(this ReservationState.ReservationHeld state) { }
+    public static void Validate(this ReservationState.ReservationDraft state)
+    {
+        // The parameter type already guarantees an allowed reservation state.
+    }
+
+    public static void Validate(this ReservationState.ReservationHeld state)
+    {
+        // The parameter type already guarantees an allowed reservation state.
+    }
 
     /// <summary>
     ///     Apply ReservationExpiredCommitted event to ReservationState
