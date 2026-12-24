@@ -59,7 +59,7 @@ If the auth database cannot be initialized, `/health` stays unhealthy and the in
 
 Load the current state, narrow it with a type switch that rejects unexpected shapes,
 call the event decider’s `Validate` with the narrowed state, then create the event.
-Rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
+MeetingRoom rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
 The framework does not call or enforce `Validate`. During projection, `Evolve`
 applies the event. Reservation detail updates feed other readers and leave the
 reservation state unchanged.
