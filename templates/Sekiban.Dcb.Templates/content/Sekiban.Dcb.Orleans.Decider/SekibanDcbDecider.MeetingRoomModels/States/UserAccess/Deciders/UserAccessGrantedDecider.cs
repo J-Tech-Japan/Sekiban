@@ -9,12 +9,9 @@ public static class UserAccessGrantedDecider
     /// <summary>
     ///     Validate preconditions for granting access
     /// </summary>
-    public static void Validate(this UserAccessState state)
+    public static void Validate(this UserAccessState.UserAccessEmpty state)
     {
-        if (state is not UserAccessState.UserAccessEmpty)
-        {
-            throw new InvalidOperationException("User already has access granted");
-        }
+        // The parameter type enforces the only precondition.
     }
 
     /// <summary>

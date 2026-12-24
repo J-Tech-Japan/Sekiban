@@ -1,7 +1,11 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.Tags;
 using System.ComponentModel.DataAnnotations;
 namespace Dcb.EventSource.MeetingRoom.Reservation;
 
@@ -31,16 +35,32 @@ public record UpdateReservationDetails : ICommandWithHandler<UpdateReservationDe
         ICommandContext context)
     {
         var tag = new ReservationTag(command.ReservationId);
-        var exists = await context.TagExistsAsync(tag);
-
-        if (!exists)
+        var state = (await context.GetStateAsync<ReservationProjector>(tag)).Payload;
+        Guid roomId;
+        switch (state)
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} not found");
+            case ReservationState.ReservationDraft draft:
+                ReservationDetailsUpdatedDecider.Validate(draft);
+                roomId = draft.RoomId;
+                break;
+            case ReservationState.ReservationHeld held:
+                ReservationDetailsUpdatedDecider.Validate(held);
+                roomId = held.RoomId;
+                break;
+            case ReservationState.ReservationConfirmed confirmed:
+                ReservationDetailsUpdatedDecider.Validate(confirmed);
+                roomId = confirmed.RoomId;
+                break;
+            case EmptyTagStatePayload:
+            case ReservationState.ReservationEmpty:
+                throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
+            default:
+                throw new CommandRejectedException($"Reservation {command.ReservationId} cannot be updated from state: {state.GetType().Name}");
         }
 
         return new ReservationDetailsUpdated(
             command.ReservationId,
-            command.RoomId,
+            roomId,
             command.Title,
             command.Description,
             command.AttendeeCount,

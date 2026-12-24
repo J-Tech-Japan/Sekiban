@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.Tags;
@@ -50,7 +51,7 @@ public record CreateReservationDraft : ICommandWithHandler<CreateReservationDraf
 
         if (!roomExists)
         {
-            throw new ApplicationException($"Room {command.RoomId} not found");
+            throw new CommandRejectedException($"Room {command.RoomId} not found");
         }
 
         var roomStateTyped = await context.GetStateAsync<RoomProjector>(roomTag);
@@ -61,18 +62,18 @@ public record CreateReservationDraft : ICommandWithHandler<CreateReservationDraf
         var exists = await context.TagExistsAsync(reservationTag);
         if (exists)
         {
-            throw new ApplicationException($"Reservation {reservationId} already exists");
+            throw new CommandRejectedException($"Reservation {reservationId} already exists");
         }
 
         // Validate times
         if (command.EndTime <= command.StartTime)
         {
-            throw new ApplicationException("End time must be after start time");
+            throw new CommandRejectedException("End time must be after start time");
         }
 
         if (command.StartTime < DateTime.UtcNow)
         {
-            throw new ApplicationException("Cannot create reservation in the past");
+            throw new CommandRejectedException("Cannot create reservation in the past");
         }
 
         await ReservationCreationRules.ValidateAsync(context, command.OrganizerId, command.StartTime, command.ActingUserIsAdmin);
@@ -116,7 +117,7 @@ public record CreateReservationDraft : ICommandWithHandler<CreateReservationDraf
 
         if (invalidSelections.Count > 0)
         {
-            throw new ApplicationException($"Selected equipment is not available in this room: {string.Join(", ", invalidSelections)}");
+            throw new CommandRejectedException($"Selected equipment is not available in this room: {string.Join(", ", invalidSelections)}");
         }
 
         var selectionSet = new HashSet<string>(trimmedSelections, StringComparer.OrdinalIgnoreCase);

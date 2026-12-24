@@ -1,4 +1,7 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Room;
+using Dcb.MeetingRoomModels.States.Room;
+using Dcb.MeetingRoomModels.States.Room.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -18,12 +21,14 @@ public record DeactivateRoom : ICommandWithHandler<DeactivateRoom>
         ICommandContext context)
     {
         var tag = new RoomTag(command.RoomId);
-        var exists = await context.TagExistsAsync(tag);
-
-        if (!exists)
+        var state = await context.GetStateAsync<RoomProjector>(tag);
+        var room = state.Payload switch
         {
-            throw new ApplicationException($"Room {command.RoomId} not found");
-        }
+            RoomState value when value.RoomId != Guid.Empty => value,
+            _ => throw new CommandRejectedException($"Room {command.RoomId} not found")
+        };
+
+        RoomDeactivatedDecider.Validate(room);
 
         return new RoomDeactivated(command.RoomId, command.Reason, DateTime.UtcNow)
             .GetEventWithTags();

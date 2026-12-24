@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Room;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
@@ -34,7 +35,7 @@ public record CreateRoom : ICommandWithHandler<CreateRoom>
         var exists = await context.TagExistsAsync(tag);
         if (exists)
         {
-            throw new ApplicationException($"Room {roomId} already exists");
+            throw new CommandRejectedException($"Room {roomId} already exists");
         }
 
         return new RoomCreated(

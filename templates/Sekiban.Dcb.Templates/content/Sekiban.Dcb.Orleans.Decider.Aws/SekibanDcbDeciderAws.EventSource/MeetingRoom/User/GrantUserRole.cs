@@ -1,5 +1,7 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess;
+using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -21,30 +23,33 @@ public record GrantUserRole : ICommandWithHandler<GrantUserRole>
     {
         if (command.UserId == Guid.Empty)
         {
-            throw new ApplicationException("UserId is required.");
+            throw new CommandRejectedException("UserId is required.");
         }
 
         if (string.IsNullOrWhiteSpace(command.Role))
         {
-            throw new ApplicationException("Role is required.");
+            throw new CommandRejectedException("Role is required.");
         }
 
         var tag = new UserAccessTag(command.UserId);
         if (!await context.TagExistsAsync(tag))
         {
-            throw new ApplicationException($"User access not found for {command.UserId}.");
+            throw new CommandRejectedException($"User access not found for {command.UserId}.");
         }
 
         var state = await context.GetStateAsync<UserAccessProjector>(tag);
-        if (state.Payload is not UserAccessState.UserAccessActive active)
+        var active = state.Payload switch
         {
-            throw new ApplicationException("User access is not active.");
-        }
+            UserAccessState.UserAccessActive value => value,
+            _ => throw new CommandRejectedException("User access is not active.")
+        };
 
         if (active.HasRole(command.Role))
         {
             return EventOrNone.Empty;
         }
+
+        UserRoleGrantedDecider.Validate(active, command.Role);
 
         return new UserRoleGranted(command.UserId, command.Role, DateTime.UtcNow).GetEventWithTags();
     }

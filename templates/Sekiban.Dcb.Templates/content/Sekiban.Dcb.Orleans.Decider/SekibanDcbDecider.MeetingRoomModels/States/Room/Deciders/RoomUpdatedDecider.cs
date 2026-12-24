@@ -6,6 +6,11 @@ namespace Dcb.MeetingRoomModels.States.Room.Deciders;
 /// </summary>
 public static class RoomUpdatedDecider
 {
+    public static void Validate(this RoomState state)
+    {
+        // Any existing room can be updated.
+    }
+
     /// <summary>
     ///     Apply RoomUpdated event to RoomState
     /// </summary>

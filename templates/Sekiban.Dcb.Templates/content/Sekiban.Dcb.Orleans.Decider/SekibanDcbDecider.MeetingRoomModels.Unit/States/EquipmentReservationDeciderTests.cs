@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.EquipmentReservation;
 using Dcb.MeetingRoomModels.States.EquipmentReservation;
 using Dcb.MeetingRoomModels.States.EquipmentReservation.Deciders;
@@ -83,7 +84,7 @@ public class EquipmentReservationDeciderTests
         var assigned = new EquipmentReservationState.EquipmentReservationAssigned(
             _reservationId, _typeId, 2, null, _requesterId, _startTime, _endTime, [_itemId1]);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => assigned.Validate(_itemId1));
+        var ex = Assert.Throws<CommandRejectedException>(() => assigned.Validate(_itemId1));
         Assert.Contains("already assigned", ex.Message);
     }
 
@@ -165,7 +166,7 @@ public class EquipmentReservationDeciderTests
             _reservationId, _typeId, null, _requesterId, _startTime, _endTime,
             [_itemId1], _requesterId, DateTime.UtcNow);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => checkedOut.Validate());
+        var ex = Assert.Throws<CommandRejectedException>(() => checkedOut.Validate());
         Assert.Contains("Return items first", ex.Message);
     }
 

@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation.Deciders;
@@ -12,6 +13,26 @@ public class ReservationDeciderTests
     private readonly string _organizerName = "User One";
     private readonly DateTime _startTime = DateTime.UtcNow.AddHours(1);
     private readonly DateTime _endTime = DateTime.UtcNow.AddHours(2);
+
+    [Fact]
+    public void HoldRequiresFutureStartAndPositiveDuration()
+    {
+        var draft = new ReservationState.ReservationDraft { StartTime = _startTime, EndTime = _endTime };
+        ReservationHoldCommittedDecider.Validate(draft, _startTime.AddTicks(-1));
+        Assert.Throws<CommandRejectedException>(() => ReservationHoldCommittedDecider.Validate(draft, _startTime));
+        Assert.Throws<CommandRejectedException>(() => ReservationHoldCommittedDecider.Validate(
+            draft with { EndTime = _startTime }, _startTime.AddTicks(-1)));
+    }
+
+    [Fact]
+    public void ApprovalRulesApplyToHeldReservations()
+    {
+        var held = new ReservationState.ReservationHeld();
+        Assert.Throws<CommandRejectedException>(() => ReservationRejectedDecider.Validate(held));
+        var error = Assert.Throws<CommandRejectedException>(() =>
+            ReservationConfirmedDecider.Validate(held with { RequiresApproval = true }));
+        Assert.Equal("Approval request is required before confirmation", error.Message);
+    }
 
     [Fact]
     public void ReservationState_Empty_Should_Be_ReservationEmpty()

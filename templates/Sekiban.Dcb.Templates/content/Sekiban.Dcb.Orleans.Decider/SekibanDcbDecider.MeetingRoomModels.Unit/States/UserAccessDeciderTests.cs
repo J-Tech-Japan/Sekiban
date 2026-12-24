@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
@@ -48,20 +49,11 @@ public class UserAccessDeciderTests
     [Fact]
     public void UserAccessGrantedDecider_Validate_Empty_Should_Not_Throw()
     {
-        var state = UserAccessState.Empty;
+        var state = new UserAccessState.UserAccessEmpty();
 
         var exception = Record.Exception(() => UserAccessGrantedDecider.Validate(state));
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public void UserAccessGrantedDecider_Validate_Already_Granted_Should_Throw()
-    {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
-
-        Assert.Throws<InvalidOperationException>(() => UserAccessGrantedDecider.Validate(state));
     }
 
     #endregion
@@ -113,15 +105,7 @@ public class UserAccessDeciderTests
         var ev = new UserAccessGranted(_userId, "User", _grantedAt);
         var state = UserAccessGrantedDecider.Create(ev);
 
-        Assert.Throws<InvalidOperationException>(() => UserRoleGrantedDecider.Validate(state, "User"));
-    }
-
-    [Fact]
-    public void UserRoleGrantedDecider_Validate_Empty_Should_Throw()
-    {
-        var state = UserAccessState.Empty;
-
-        Assert.Throws<InvalidOperationException>(() => UserRoleGrantedDecider.Validate(state, "Admin"));
+        Assert.Throws<CommandRejectedException>(() => UserRoleGrantedDecider.Validate(state, "User"));
     }
 
     #endregion
@@ -177,7 +161,7 @@ public class UserAccessDeciderTests
         var ev = new UserAccessGranted(_userId, "User", _grantedAt);
         var state = UserAccessGrantedDecider.Create(ev);
 
-        Assert.Throws<InvalidOperationException>(() => UserRoleRevokedDecider.Validate(state, "Admin"));
+        Assert.Throws<CommandRejectedException>(() => UserRoleRevokedDecider.Validate(state, "Admin"));
     }
 
     #endregion
@@ -210,14 +194,6 @@ public class UserAccessDeciderTests
         var exception = Record.Exception(() => UserAccessDeactivatedDecider.Validate(state));
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public void UserAccessDeactivatedDecider_Validate_Empty_Should_Throw()
-    {
-        var state = UserAccessState.Empty;
-
-        Assert.Throws<InvalidOperationException>(() => UserAccessDeactivatedDecider.Validate(state));
     }
 
     #endregion
@@ -255,18 +231,9 @@ public class UserAccessDeciderTests
             .Evolve(grantAccessEvent)
             .Evolve(deactivateEvent);
 
-        var exception = Record.Exception(() => UserAccessReactivatedDecider.Validate(state));
+        var exception = Record.Exception(() => UserAccessReactivatedDecider.Validate(Assert.IsType<UserAccessState.UserAccessDeactivated>(state)));
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public void UserAccessReactivatedDecider_Validate_Active_Should_Throw()
-    {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
-
-        Assert.Throws<InvalidOperationException>(() => UserAccessReactivatedDecider.Validate(state));
     }
 
     #endregion

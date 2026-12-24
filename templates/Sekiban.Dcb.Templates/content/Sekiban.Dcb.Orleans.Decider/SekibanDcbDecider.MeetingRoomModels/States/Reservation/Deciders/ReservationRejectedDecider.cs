@@ -6,6 +6,14 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 /// </summary>
 public static class ReservationRejectedDecider
 {
+    public static void Validate(this ReservationState.ReservationHeld state)
+    {
+        if (!state.RequiresApproval)
+        {
+            throw new CommandRejectedException("Reservation does not require approval");
+        }
+    }
+
     /// <summary>
     ///     Apply ReservationRejected event to ReservationState
     /// </summary>

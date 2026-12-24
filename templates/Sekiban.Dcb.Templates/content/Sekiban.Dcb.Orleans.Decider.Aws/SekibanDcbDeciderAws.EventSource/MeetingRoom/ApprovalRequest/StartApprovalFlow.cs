@@ -1,3 +1,4 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
@@ -35,7 +36,7 @@ public record StartApprovalFlow : ICommandWithHandler<StartApprovalFlow>
 
         if (exists)
         {
-            throw new ApplicationException($"ApprovalRequest {approvalRequestId} already exists");
+            throw new CommandRejectedException($"ApprovalRequest {approvalRequestId} already exists");
         }
 
         // Verify reservation exists
@@ -43,7 +44,7 @@ public record StartApprovalFlow : ICommandWithHandler<StartApprovalFlow>
         var reservationExists = await context.TagExistsAsync(reservationTag);
         if (!reservationExists)
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} not found");
+            throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
         }
 
         return new ApprovalFlowStarted(

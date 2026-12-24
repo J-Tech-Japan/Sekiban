@@ -1,5 +1,7 @@
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.UserDirectory;
 using Dcb.MeetingRoomModels.States.UserDirectory;
+using Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -20,25 +22,28 @@ public record UpdateUserMonthlyReservationLimit : ICommandWithHandler<UpdateUser
     {
         if (command.UserId == Guid.Empty)
         {
-            throw new ApplicationException("UserId is required.");
+            throw new CommandRejectedException("UserId is required.");
         }
 
         if (command.MonthlyReservationLimit <= 0)
         {
-            throw new ApplicationException("Monthly reservation limit must be greater than zero.");
+            throw new CommandRejectedException("Monthly reservation limit must be greater than zero.");
         }
 
         var tag = new UserTag(command.UserId);
         if (!await context.TagExistsAsync(tag))
         {
-            throw new ApplicationException($"User {command.UserId} is not registered.");
+            throw new CommandRejectedException($"User {command.UserId} is not registered.");
         }
 
         var state = await context.GetStateAsync<UserDirectoryProjector>(tag);
-        if (state.Payload is not UserDirectoryState.UserDirectoryActive active)
+        var active = state.Payload switch
         {
-            throw new ApplicationException("User is not active.");
-        }
+            UserDirectoryState.UserDirectoryActive value => value,
+            _ => throw new CommandRejectedException("User is not active.")
+        };
+
+        UserProfileUpdatedDecider.Validate(active);
 
         return new UserProfileUpdated(
             active.UserId,

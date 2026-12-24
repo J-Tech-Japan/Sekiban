@@ -13,7 +13,7 @@ public static class ApprovalDecisionRecordedDecider
     {
         if (state.ApproverIds.Count > 0 && !state.ApproverIds.Contains(approverId))
         {
-            throw new InvalidOperationException($"User {approverId} is not an authorized approver");
+            throw new CommandRejectedException($"User {approverId} is not an authorized approver");
         }
     }
 

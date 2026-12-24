@@ -13,7 +13,7 @@ public static class EquipmentReservationCheckedOutDecider
     {
         if (state.AssignedItemIds.Count == 0)
         {
-            throw new InvalidOperationException("No items assigned to checkout");
+            throw new CommandRejectedException("No items assigned to checkout");
         }
     }
 

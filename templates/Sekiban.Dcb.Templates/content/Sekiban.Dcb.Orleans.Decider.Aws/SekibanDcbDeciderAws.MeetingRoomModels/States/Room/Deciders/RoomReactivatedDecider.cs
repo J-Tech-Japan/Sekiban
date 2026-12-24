@@ -6,6 +6,14 @@ namespace Dcb.MeetingRoomModels.States.Room.Deciders;
 /// </summary>
 public static class RoomReactivatedDecider
 {
+    public static void Validate(this RoomState state)
+    {
+        if (state.IsActive)
+        {
+            throw new CommandRejectedException("Room is already active");
+        }
+    }
+
     /// <summary>
     ///     Apply RoomReactivated event to RoomState
     /// </summary>

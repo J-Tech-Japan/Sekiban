@@ -1,11 +1,14 @@
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
+using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.Tags;
 using System.ComponentModel.DataAnnotations;
 namespace Dcb.EventSource.MeetingRoom.Reservation;
 
@@ -40,22 +43,30 @@ public record CancelReservation : ICommandWithHandler<CancelReservation>
         ICommandContext context)
     {
         var tag = new ReservationTag(command.ReservationId);
-        if (!await context.TagExistsAsync(tag))
+        var state = (await context.GetStateAsync<ReservationProjector>(tag)).Payload;
+        Guid roomId;
+        Guid organizerId;
+        DateTime startTime, endTime;
+        switch (state)
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} not found");
+            case ReservationState.ReservationDraft draft:
+                ReservationCancelledDecider.Validate(draft);
+                (roomId, organizerId, startTime, endTime) = (draft.RoomId, draft.OrganizerId, draft.StartTime, draft.EndTime);
+                break;
+            case ReservationState.ReservationHeld held:
+                ReservationCancelledDecider.Validate(held);
+                (roomId, organizerId, startTime, endTime) = (held.RoomId, held.OrganizerId, held.StartTime, held.EndTime);
+                break;
+            case ReservationState.ReservationConfirmed confirmed:
+                ReservationCancelledDecider.Validate(confirmed);
+                (roomId, organizerId, startTime, endTime) = (confirmed.RoomId, confirmed.OrganizerId, confirmed.StartTime, confirmed.EndTime);
+                break;
+            case EmptyTagStatePayload:
+            case ReservationState.ReservationEmpty:
+                throw new CommandRejectedException($"Reservation {command.ReservationId} not found");
+            default:
+                throw new CommandRejectedException($"Reservation {command.ReservationId} cannot be cancelled from state: {state.GetType().Name}");
         }
-
-        var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(tag);
-        var state = reservationStateTyped.Payload as ReservationState ?? ReservationState.Empty;
-
-        var (roomId, organizerId, startTime, endTime) = state switch
-        {
-            ReservationState.ReservationHeld held => (held.RoomId, held.OrganizerId, held.StartTime, held.EndTime),
-            ReservationState.ReservationConfirmed confirmed => (confirmed.RoomId, confirmed.OrganizerId, confirmed.StartTime, confirmed.EndTime),
-            ReservationState.ReservationDraft draft => (draft.RoomId, draft.OrganizerId, draft.StartTime, draft.EndTime),
-            ReservationState.ReservationEmpty => throw new ApplicationException($"Reservation {command.ReservationId} not found"),
-            _ => throw new ApplicationException($"Reservation {command.ReservationId} cannot be cancelled from state: {state.GetType().Name}")
-        };
 
         if (!ReservationAccessRules.IsOrganizerOrAdmin(command.RequestedByUserId, command.ActingUserIsAdmin, organizerId))
         {

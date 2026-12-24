@@ -21,11 +21,11 @@ public static class EquipmentItemAssignedDecider
     {
         if (state.AssignedItemIds.Contains(itemId))
         {
-            throw new InvalidOperationException($"Item {itemId} is already assigned to this reservation");
+            throw new CommandRejectedException($"Item {itemId} is already assigned to this reservation");
         }
         if (state.AssignedItemIds.Count >= state.Quantity)
         {
-            throw new InvalidOperationException($"Reservation already has {state.Quantity} items assigned");
+            throw new CommandRejectedException($"Reservation already has {state.Quantity} items assigned");
         }
     }
 

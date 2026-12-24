@@ -13,7 +13,7 @@ public static class EquipmentItemReturnedDecider
     {
         if (state.EquipmentReservationId != reservationId)
         {
-            throw new InvalidOperationException(
+            throw new CommandRejectedException(
                 $"Equipment item {state.EquipmentItemId} is checked out to reservation {state.EquipmentReservationId}, not {reservationId}");
         }
     }
