@@ -14,6 +14,26 @@ public class ReservationDeciderTests
     private readonly DateTime _endTime = DateTime.UtcNow.AddHours(2);
 
     [Fact]
+    public void HoldRequiresFutureStartAndPositiveDuration()
+    {
+        var draft = new ReservationState.ReservationDraft { StartTime = _startTime, EndTime = _endTime };
+        ReservationHoldCommittedDecider.Validate(draft, _startTime.AddTicks(-1));
+        Assert.Throws<ApplicationException>(() => ReservationHoldCommittedDecider.Validate(draft, _startTime));
+        Assert.Throws<ApplicationException>(() => ReservationHoldCommittedDecider.Validate(
+            draft with { EndTime = _startTime }, _startTime.AddTicks(-1)));
+    }
+
+    [Fact]
+    public void ApprovalRulesApplyToHeldReservations()
+    {
+        var held = new ReservationState.ReservationHeld();
+        Assert.Throws<ApplicationException>(() => ReservationRejectedDecider.Validate(held));
+        var error = Assert.Throws<ApplicationException>(() =>
+            ReservationConfirmedDecider.Validate(held with { RequiresApproval = true }));
+        Assert.Equal("Approval request is required before confirmation", error.Message);
+    }
+
+    [Fact]
     public void ReservationState_Empty_Should_Be_ReservationEmpty()
     {
         var empty = ReservationState.Empty;

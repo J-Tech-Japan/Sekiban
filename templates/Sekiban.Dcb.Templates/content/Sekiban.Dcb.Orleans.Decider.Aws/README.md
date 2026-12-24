@@ -54,6 +54,17 @@ If the auth database cannot be initialized, `/health` stays unhealthy and the in
 - Supply `Jwt__SecretKey` (at least 32 characters) from a secret store before deployment. Docker images use Production; Azure defaults to Production and AWS uses Staging/Production, so the development key is not loaded. The shipped infrastructure does not wire this secret: use an App Service Key Vault reference, a Container Apps secret reference or an ECS task definition `secrets` entry backed by Secrets Manager. Startup fails without a valid key.
 - To create the first administrator outside Development, supply `Auth__InitialAdmin__Email` and `Auth__InitialAdmin__Password` from secrets when no administrator exists. An existing registered account is never promoted. Omit these settings after bootstrap. Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
 
+## Command validation
+
+Load the current state, narrow it with a type switch that rejects unexpected shapes,
+call the event decider’s `Validate` with the narrowed state, then create the event.
+The framework does not call or enforce `Validate`. During projection, `Evolve`
+applies the event. Reservation detail updates feed other readers and leave the
+reservation state unchanged.
+
+Concurrency checks cover only tags the command writes. Reading another tag for a
+business rule does not protect it against concurrent changes.
+
 ## Design guidance
 
 Read the upstream guides before changing defaults:

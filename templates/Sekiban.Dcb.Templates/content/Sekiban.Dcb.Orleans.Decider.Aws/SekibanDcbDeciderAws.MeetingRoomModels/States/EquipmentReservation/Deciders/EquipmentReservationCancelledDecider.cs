@@ -11,7 +11,7 @@ public static class EquipmentReservationCancelledDecider
     /// </summary>
     public static void Validate(this EquipmentReservationState.EquipmentReservationCheckedOut state)
     {
-        throw new InvalidOperationException("Cannot cancel reservation with checked out equipment. Return items first.");
+        throw new ApplicationException("Cannot cancel reservation with checked out equipment. Return items first.");
     }
 
     /// <summary>

@@ -49,20 +49,11 @@ public class UserDirectoryDeciderTests
     [Fact]
     public void UserRegisteredDecider_Validate_Empty_Should_Not_Throw()
     {
-        var state = UserDirectoryState.Empty;
+        var state = new UserDirectoryState.UserDirectoryEmpty();
 
         var exception = Record.Exception(() => UserRegisteredDecider.Validate(state));
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public void UserRegisteredDecider_Validate_Already_Registered_Should_Throw()
-    {
-        var ev = new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt);
-        var state = UserRegisteredDecider.Create(ev);
-
-        Assert.Throws<InvalidOperationException>(() => UserRegisteredDecider.Validate(state));
     }
 
     #endregion
@@ -97,14 +88,6 @@ public class UserDirectoryDeciderTests
         Assert.Null(exception);
     }
 
-    [Fact]
-    public void UserProfileUpdatedDecider_Validate_Empty_Should_Throw()
-    {
-        var state = UserDirectoryState.Empty;
-
-        Assert.Throws<InvalidOperationException>(() => UserProfileUpdatedDecider.Validate(state));
-    }
-
     #endregion
 
     #region UserDeactivated Tests
@@ -135,14 +118,6 @@ public class UserDirectoryDeciderTests
         var exception = Record.Exception(() => UserDeactivatedDecider.Validate(state));
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public void UserDeactivatedDecider_Validate_Empty_Should_Throw()
-    {
-        var state = UserDirectoryState.Empty;
-
-        Assert.Throws<InvalidOperationException>(() => UserDeactivatedDecider.Validate(state));
     }
 
     #endregion
@@ -177,18 +152,9 @@ public class UserDirectoryDeciderTests
             .Evolve(registerEvent)
             .Evolve(deactivateEvent);
 
-        var exception = Record.Exception(() => UserReactivatedDecider.Validate(state));
+        var exception = Record.Exception(() => UserReactivatedDecider.Validate(Assert.IsType<UserDirectoryState.UserDirectoryDeactivated>(state)));
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public void UserReactivatedDecider_Validate_Active_Should_Throw()
-    {
-        var ev = new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt);
-        var state = UserRegisteredDecider.Create(ev);
-
-        Assert.Throws<InvalidOperationException>(() => UserReactivatedDecider.Validate(state));
     }
 
     #endregion

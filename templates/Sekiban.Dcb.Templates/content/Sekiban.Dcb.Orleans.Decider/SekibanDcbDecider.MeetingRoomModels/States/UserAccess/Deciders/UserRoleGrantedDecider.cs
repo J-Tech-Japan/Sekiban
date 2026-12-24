@@ -9,16 +9,11 @@ public static class UserRoleGrantedDecider
     /// <summary>
     ///     Validate preconditions for granting a role
     /// </summary>
-    public static void Validate(this UserAccessState state, string role)
+    public static void Validate(this UserAccessState.UserAccessActive state, string role)
     {
-        if (state is not UserAccessState.UserAccessActive active)
+        if (state.HasRole(role))
         {
-            throw new InvalidOperationException("Cannot grant role to non-active user access");
-        }
-
-        if (active.HasRole(role))
-        {
-            throw new InvalidOperationException($"User already has role: {role}");
+            throw new ApplicationException($"User already has role: {role}");
         }
     }
 

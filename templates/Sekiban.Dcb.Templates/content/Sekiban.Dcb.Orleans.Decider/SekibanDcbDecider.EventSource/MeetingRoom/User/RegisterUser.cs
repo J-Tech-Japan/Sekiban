@@ -1,8 +1,10 @@
 using Dcb.MeetingRoomModels.Events.UserDirectory;
 using Dcb.MeetingRoomModels.States.UserDirectory;
+using Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.Tags;
 using System.ComponentModel.DataAnnotations;
 namespace Dcb.EventSource.MeetingRoom.User;
 
@@ -40,10 +42,15 @@ public record RegisterUser : ICommandWithHandler<RegisterUser>
         }
 
         var tag = new UserTag(command.UserId);
-        if (await context.TagExistsAsync(tag))
+        var state = await context.GetStateAsync<UserDirectoryProjector>(tag);
+        var empty = state.Payload switch
         {
-            throw new ApplicationException($"User {command.UserId} is already registered.");
-        }
+            EmptyTagStatePayload => new UserDirectoryState.UserDirectoryEmpty(),
+            UserDirectoryState.UserDirectoryEmpty value => value,
+            _ => throw new ApplicationException($"User {command.UserId} is already registered.")
+        };
+
+        UserRegisteredDecider.Validate(empty);
 
         return new UserRegistered(
             command.UserId,

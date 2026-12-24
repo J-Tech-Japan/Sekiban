@@ -8,6 +8,9 @@ using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.Tags;
+using Dcb.MeetingRoomModels.Events.Reservation;
+using Dcb.MeetingRoomModels.Events.UserAccess;
+using Dcb.MeetingRoomModels.Events.UserDirectory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -28,6 +31,7 @@ namespace SekibanDcbDecider.Unit;
 /// </summary>
 public class ReservationAuthorizationTests
 {
+    private InMemoryEventStore _store = null!;
     private ISekibanExecutor _executor = null!;
     private Guid _openRoomId;
     private Guid _approvalRoomId;
@@ -39,7 +43,8 @@ public class ReservationAuthorizationTests
     public async Task SetUp()
     {
         var domain = DomainType.GetDomainTypes();
-        _executor = new InMemoryDcbExecutorForTesting(domain, new InMemoryEventStore(domain.EventTypes));
+        _store = new InMemoryEventStore(domain.EventTypes);
+        _executor = new InMemoryDcbExecutorForTesting(domain, _store);
         _openRoomId = Guid.CreateVersion7();
         _approvalRoomId = Guid.CreateVersion7();
         _organizerId = Guid.CreateVersion7();
@@ -477,6 +482,115 @@ public class ReservationAuthorizationTests
         Assert.That(decided.DecidedAt, Is.Not.Null);
         Assert.That(decided.DecidedAt, Is.GreaterThanOrEqualTo(decided.RequestedAt));
         Assert.That(decided.DecisionComment, Is.EqualTo("Room is closed that day"));
+    }
+
+    private async Task AssertRejectedWithoutWrite(Func<Task> execute)
+    {
+        var before = await _store.GetEventCountAsync();
+        Assert.ThrowsAsync<ApplicationException>(execute);
+        Assert.That(await _store.GetEventCountAsync(), Is.EqualTo(before));
+    }
+
+    [Test]
+    public async Task PastDraftCannotStartHoldOrApproval()
+    {
+        var id = Guid.CreateVersion7();
+        var start = DateTime.UtcNow.AddHours(-2);
+        await _executor.ExecuteAsync(new CreateReservationDraft { Purpose = "Draft" }, (_, context) =>
+            context.AppendEvent(new ReservationDraftCreated(
+                id, _approvalRoomId, _organizerId, "Organizer", start, start.AddHours(1), "Draft").GetEventWithTags()));
+        Assert.That(await ReservationStateAsync(id), Is.TypeOf<ReservationState.ReservationDraft>());
+        await AssertRejectedWithoutWrite(() => HoldAsync(id, _organizerId));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ExpirationUsesStoredRoomAndTimes(bool hold)
+    {
+        var start = NextMonthAt(10);
+        var id = await CreateDraftAsync(_openRoomId, start);
+        if (hold) await HoldAsync(id, _organizerId);
+        await _executor.ExecuteAsync(new ExpireReservation { ReservationId = id, RoomId = _approvalRoomId, Reason = "Timeout" });
+        var expired = (ReservationExpiredCommitted)(await _store.ReadAllEventsAsync()).Last().Payload;
+        Assert.That((expired.RoomId, expired.StartTime, expired.EndTime), Is.EqualTo((_openRoomId, start, start.AddHours(1))));
+    }
+
+    [Test]
+    public async Task ReservationTransitionsRejectInvalidStatesWithoutWriting()
+    {
+        var id = await CreateDraftAsync(_openRoomId);
+        var confirm = new ConfirmReservation { ReservationId = id, RoomId = _openRoomId };
+        var details = new UpdateReservationDetails { ReservationId = id, RoomId = _approvalRoomId, Title = "Planning" };
+        async Task UpdateDetails()
+        {
+            await _executor.ExecuteAsync(details);
+            var updated = (ReservationDetailsUpdated)(await _store.ReadAllEventsAsync()).Last().Payload;
+            Assert.That(updated.RoomId, Is.EqualTo(_openRoomId));
+        }
+
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(confirm));
+        await UpdateDetails();
+        await HoldAsync(id, _organizerId);
+        await AssertRejectedWithoutWrite(() => HoldAsync(id, _organizerId));
+        await UpdateDetails();
+        await _executor.ExecuteAsync(confirm);
+        Assert.That(await ReservationStateAsync(id), Is.TypeOf<ReservationState.ReservationConfirmed>());
+        await UpdateDetails();
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(
+            new ExpireReservation { ReservationId = id, RoomId = _openRoomId, Reason = "Timeout" }));
+        await CancelAsync(id, _organizerId);
+        await AssertRejectedWithoutWrite(() => CancelAsync(id, _organizerId));
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(details));
+    }
+
+    [Test]
+    public async Task DecidedRequestCannotBeDecidedOrRejectedAgain()
+    {
+        var (id, request) = await QuickReserveWithApprovalAsync();
+        await DecideAsync(request, id, ApprovalDecision.Approved);
+        await AssertRejectedWithoutWrite(() => DecideAsync(request, id, ApprovalDecision.Rejected));
+        await AssertRejectedWithoutWrite(() => RejectAsync(id, request));
+    }
+
+    [Test]
+    public async Task RoomUpdatesAllowInactiveRoomsButActivityChangesCannotRepeat()
+    {
+        var update = new UpdateRoom { RoomId = _openRoomId, Name = "Updated", Location = "Floor 1", Capacity = 6 };
+        var deactivate = new DeactivateRoom { RoomId = _openRoomId };
+        var reactivate = new ReactivateRoom { RoomId = _openRoomId };
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(update with { RoomId = Guid.CreateVersion7() }));
+        await _executor.ExecuteAsync(update);
+        await _executor.ExecuteAsync(deactivate);
+        await _executor.ExecuteAsync(update);
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(deactivate));
+        await _executor.ExecuteAsync(reactivate);
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(reactivate));
+    }
+
+    [Test]
+    public async Task UserCommandsRequireEmptyThenActiveStatesAndDuplicateRoleIsANoOp()
+    {
+        var id = Guid.CreateVersion7();
+        var register = new RegisterUser { UserId = id, DisplayName = "Member", Email = "member@example.com" };
+        var grant = new GrantUserAccess { UserId = id, InitialRole = "User" };
+        var role = new GrantUserRole { UserId = id, Role = "Admin" };
+        var limit = new UpdateUserMonthlyReservationLimit { UserId = id, MonthlyReservationLimit = 5 };
+        await _executor.ExecuteAsync(register);
+        await _executor.ExecuteAsync(grant);
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(register));
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(grant));
+        await _executor.ExecuteAsync(limit);
+        await _executor.ExecuteAsync(role);
+        var before = await _store.GetEventCountAsync();
+        await _executor.ExecuteAsync(role);
+        Assert.That(await _store.GetEventCountAsync(), Is.EqualTo(before));
+
+        await _executor.ExecuteAsync(role, (_, context) =>
+            context.AppendEvent(new UserAccessDeactivated(id, null, DateTime.UtcNow).GetEventWithTags()));
+        await _executor.ExecuteAsync(limit, (_, context) =>
+            context.AppendEvent(new UserDeactivated(id, null, DateTime.UtcNow).GetEventWithTags()));
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(role with { Role = "Manager" }));
+        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(limit));
     }
 
     private async Task<List<ApprovalInboxItem>> InboxAsync()

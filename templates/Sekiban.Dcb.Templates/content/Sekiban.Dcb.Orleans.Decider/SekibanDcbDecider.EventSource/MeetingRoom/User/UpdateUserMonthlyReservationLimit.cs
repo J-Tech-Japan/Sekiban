@@ -1,5 +1,6 @@
 using Dcb.MeetingRoomModels.Events.UserDirectory;
 using Dcb.MeetingRoomModels.States.UserDirectory;
+using Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -35,10 +36,13 @@ public record UpdateUserMonthlyReservationLimit : ICommandWithHandler<UpdateUser
         }
 
         var state = await context.GetStateAsync<UserDirectoryProjector>(tag);
-        if (state.Payload is not UserDirectoryState.UserDirectoryActive active)
+        var active = state.Payload switch
         {
-            throw new ApplicationException("User is not active.");
-        }
+            UserDirectoryState.UserDirectoryActive value => value,
+            _ => throw new ApplicationException("User is not active.")
+        };
+
+        UserProfileUpdatedDecider.Validate(active);
 
         return new UserProfileUpdated(
             active.UserId,

@@ -6,6 +6,11 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 /// </summary>
 public static class ReservationCancelledDecider
 {
+    // The allowed state types are the only precondition.
+    public static void Validate(this ReservationState.ReservationDraft state) { }
+    public static void Validate(this ReservationState.ReservationHeld state) { }
+    public static void Validate(this ReservationState.ReservationConfirmed state) { }
+
     /// <summary>
     ///     Apply ReservationCancelled event to ReservationState
     /// </summary>

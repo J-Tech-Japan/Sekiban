@@ -1,7 +1,9 @@
 using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
+using Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
 using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -31,20 +33,18 @@ internal static class ApprovalDecisionFlow
         }
 
         var approvalState = await context.GetStateAsync<ApprovalRequestProjector>(approvalTag);
-        if (approvalState.Payload is not ApprovalRequestState.ApprovalRequestPending pending)
+        var pending = approvalState.Payload switch
         {
-            throw new ApplicationException($"ApprovalRequest {approvalRequestId} is not pending");
-        }
+            ApprovalRequestState.ApprovalRequestPending value => value,
+            _ => throw new ApplicationException($"ApprovalRequest {approvalRequestId} is not pending")
+        };
 
         if (pending.ReservationId != reservationId)
         {
             throw new ApplicationException($"Reservation {reservationId} does not match approval request");
         }
 
-        if (pending.ApproverIds.Count > 0 && !pending.ApproverIds.Contains(approverId))
-        {
-            throw new ApplicationException($"User {approverId} is not an authorized approver");
-        }
+        ApprovalDecisionRecordedDecider.Validate(pending, approverId);
 
         var reservationTag = new ReservationTag(reservationId);
         if (!await context.TagExistsAsync(reservationTag))
@@ -53,12 +53,11 @@ internal static class ApprovalDecisionFlow
         }
 
         var reservationState = await context.GetStateAsync<ReservationProjector>(reservationTag);
-        if (reservationState.Payload is not ReservationState.ReservationHeld { RequiresApproval: true } held)
+        var held = reservationState.Payload switch
         {
-            var stateName = reservationState.Payload.GetType().Name;
-            throw new ApplicationException(
-                $"Reservation {reservationId} is not awaiting approval (state: {stateName})");
-        }
+            ReservationState.ReservationHeld { RequiresApproval: true } value => value,
+            _ => throw new ApplicationException($"Reservation {reservationId} is not awaiting approval (state: {reservationState.Payload.GetType().Name})")
+        };
 
         if (held.ApprovalRequestId != approvalRequestId)
         {
@@ -68,13 +67,21 @@ internal static class ApprovalDecisionFlow
 
         // Build the reservation transition first: a confirmation can still fail on a schedule conflict,
         // and then nothing is written.
-        var transition = decision switch
+        EventPayloadWithTags transition;
+        switch (decision)
         {
-            ApprovalDecision.Approved => await ReservationTransitions.ConfirmHeldAsync(context, held, comment),
-            ApprovalDecision.Rejected => ReservationTransitions.RejectHeld(
-                held, approvalRequestId, string.IsNullOrWhiteSpace(comment) ? "Rejected" : comment),
-            _ => throw new ApplicationException($"Unknown approval decision {decision}")
-        };
+            case ApprovalDecision.Approved:
+                ReservationConfirmedDecider.Validate(held);
+                transition = await ReservationTransitions.ConfirmHeldAsync(context, held, comment);
+                break;
+            case ApprovalDecision.Rejected:
+                ReservationRejectedDecider.Validate(held);
+                transition = ReservationTransitions.RejectHeld(
+                    held, approvalRequestId, string.IsNullOrWhiteSpace(comment) ? "Rejected" : comment);
+                break;
+            default:
+                throw new ApplicationException($"Unknown approval decision {decision}");
+        }
 
         await context.AppendEvent(new ApprovalDecisionRecorded(
             approvalRequestId,

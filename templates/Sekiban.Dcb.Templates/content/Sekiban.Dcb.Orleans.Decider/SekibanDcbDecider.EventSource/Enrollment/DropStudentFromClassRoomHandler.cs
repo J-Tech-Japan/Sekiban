@@ -42,6 +42,8 @@ public class DropStudentFromClassRoomHandler : ICommandHandler<DropStudentFromCl
             case FilledClassRoomState filled:
                 ClassRoomDeciders.StudentDroppedFromClassRoomDecider.Validate(filled, command.StudentId);
                 break;
+            default:
+                throw new ApplicationException("Unexpected classroom state");
         }
 
         return new StudentDroppedFromClassRoom(command.StudentId, command.ClassRoomId)

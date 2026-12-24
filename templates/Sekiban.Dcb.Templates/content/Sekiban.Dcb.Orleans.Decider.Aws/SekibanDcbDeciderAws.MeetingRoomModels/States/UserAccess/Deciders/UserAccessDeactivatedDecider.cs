@@ -9,12 +9,9 @@ public static class UserAccessDeactivatedDecider
     /// <summary>
     ///     Validate preconditions for deactivating access
     /// </summary>
-    public static void Validate(this UserAccessState state)
+    public static void Validate(this UserAccessState.UserAccessActive state)
     {
-        if (state is not UserAccessState.UserAccessActive)
-        {
-            throw new InvalidOperationException("Cannot deactivate non-active user access");
-        }
+        // The parameter type enforces the only precondition.
     }
 
     /// <summary>

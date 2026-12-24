@@ -4,6 +4,7 @@ using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Room;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -23,7 +24,7 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
         ConfirmReservation command,
         ICommandContext context)
     {
-        // 1. Get the reservation state to get full details
+        // Get the reservation state to get full details
         var reservationTag = new ReservationTag(command.ReservationId);
         if (!await context.TagExistsAsync(reservationTag))
         {
@@ -33,22 +34,18 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
         var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(reservationTag);
         var reservationState = reservationStateTyped.Payload as ReservationState ?? ReservationState.Empty;
 
-        // 2. Extract reservation details
-        if (reservationState is not ReservationState.ReservationHeld held)
+        var held = reservationState switch
         {
-            throw new ApplicationException(
-                $"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}");
-        }
+            ReservationState.ReservationHeld value => value,
+            _ => throw new ApplicationException($"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}")
+        };
+
+        ReservationConfirmedDecider.Validate(held);
 
         string? approvalDecisionComment = null;
         if (held.RequiresApproval)
         {
-            if (held.ApprovalRequestId == null)
-            {
-                throw new ApplicationException("Approval request is required before confirmation");
-            }
-
-            var approvalTag = new ApprovalRequestTag(held.ApprovalRequestId.Value);
+            var approvalTag = new ApprovalRequestTag(held.ApprovalRequestId!.Value);
             var approvalStateTyped = await context.GetStateAsync<ApprovalRequestProjector>(approvalTag);
             if (approvalStateTyped.Payload is not ApprovalRequestState.ApprovalRequestApproved approved)
             {
@@ -58,7 +55,7 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
             approvalDecisionComment = approved.Comment;
         }
 
-        // 3. Check the room's daily schedule and build the confirmed event
+        // Check the room's daily schedule and build the confirmed event
         return await ReservationTransitions.ConfirmHeldAsync(context, held, approvalDecisionComment);
     }
 }

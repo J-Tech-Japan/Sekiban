@@ -9,12 +9,9 @@ public static class UserRegisteredDecider
     /// <summary>
     ///     Validate preconditions for registering a user
     /// </summary>
-    public static void Validate(this UserDirectoryState state)
+    public static void Validate(this UserDirectoryState.UserDirectoryEmpty state)
     {
-        if (state is not UserDirectoryState.UserDirectoryEmpty)
-        {
-            throw new InvalidOperationException("User is already registered");
-        }
+        // The parameter type enforces the only precondition.
     }
 
     /// <summary>

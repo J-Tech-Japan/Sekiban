@@ -42,6 +42,8 @@ public class EnrollStudentInClassRoomHandler : ICommandHandler<EnrollStudentInCl
             case FilledClassRoomState filled:
                 ClassRoomDeciders.StudentEnrolledInClassRoomDecider.Validate(filled, command.StudentId);
                 break;
+            default:
+                throw new ApplicationException("Unexpected classroom state");
         }
 
         return new StudentEnrolledInClassRoom(command.StudentId, command.ClassRoomId)

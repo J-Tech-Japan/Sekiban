@@ -1,5 +1,6 @@
 using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess;
+using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -36,15 +37,18 @@ public record GrantUserRole : ICommandWithHandler<GrantUserRole>
         }
 
         var state = await context.GetStateAsync<UserAccessProjector>(tag);
-        if (state.Payload is not UserAccessState.UserAccessActive active)
+        var active = state.Payload switch
         {
-            throw new ApplicationException("User access is not active.");
-        }
+            UserAccessState.UserAccessActive value => value,
+            _ => throw new ApplicationException("User access is not active.")
+        };
 
         if (active.HasRole(command.Role))
         {
             return EventOrNone.Empty;
         }
+
+        UserRoleGrantedDecider.Validate(active, command.Role);
 
         return new UserRoleGranted(command.UserId, command.Role, DateTime.UtcNow).GetEventWithTags();
     }

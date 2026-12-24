@@ -1,7 +1,10 @@
 using Dcb.MeetingRoomModels.Events.UserAccess;
+using Dcb.MeetingRoomModels.States.UserAccess;
+using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
+using Sekiban.Dcb.Tags;
 using System.ComponentModel.DataAnnotations;
 namespace Dcb.EventSource.MeetingRoom.User;
 
@@ -29,10 +32,15 @@ public record GrantUserAccess : ICommandWithHandler<GrantUserAccess>
         }
 
         var tag = new UserAccessTag(command.UserId);
-        if (await context.TagExistsAsync(tag))
+        var state = await context.GetStateAsync<UserAccessProjector>(tag);
+        var empty = state.Payload switch
         {
-            throw new ApplicationException($"User access already exists for {command.UserId}.");
-        }
+            EmptyTagStatePayload => new UserAccessState.UserAccessEmpty(),
+            UserAccessState.UserAccessEmpty value => value,
+            _ => throw new ApplicationException($"User access already exists for {command.UserId}.")
+        };
+
+        UserAccessGrantedDecider.Validate(empty);
 
         return new UserAccessGranted(command.UserId, command.InitialRole, DateTime.UtcNow).GetEventWithTags();
     }

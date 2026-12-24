@@ -4,6 +4,7 @@ using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Room;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.Tags;
 using Dcb.EventSource.MeetingRoom.Room;
 using Sekiban.Dcb.Commands;
@@ -58,16 +59,19 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
             throw new ApplicationException($"Reservation {command.ReservationId} not found");
         }
 
-        var reservationStateTyped = await context.GetStateAsync<ReservationState, ReservationProjector>(tag);
-        if (reservationStateTyped.Payload is not ReservationState.ReservationDraft draft)
+        var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(tag);
+        var draft = reservationStateTyped.Payload switch
         {
-            throw new ApplicationException($"Reservation {command.ReservationId} is not in draft state");
-        }
+            ReservationState.ReservationDraft value => value,
+            _ => throw new ApplicationException($"Reservation {command.ReservationId} is not in draft state")
+        };
 
         if (!ReservationAccessRules.IsOrganizerOrAdmin(command.RequestedByUserId, command.ActingUserIsAdmin, draft.OrganizerId))
         {
             throw new UnauthorizedAccessException("Only the organizer or an administrator can hold this reservation.");
         }
+
+        ReservationHoldCommittedDecider.Validate(draft, DateTime.UtcNow);
 
         if (command.RoomId != Guid.Empty && command.RoomId != draft.RoomId)
         {

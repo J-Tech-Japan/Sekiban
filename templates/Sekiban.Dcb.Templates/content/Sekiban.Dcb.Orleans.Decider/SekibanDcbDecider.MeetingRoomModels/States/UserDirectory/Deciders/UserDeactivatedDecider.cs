@@ -9,12 +9,9 @@ public static class UserDeactivatedDecider
     /// <summary>
     ///     Validate preconditions for deactivating a user
     /// </summary>
-    public static void Validate(this UserDirectoryState state)
+    public static void Validate(this UserDirectoryState.UserDirectoryActive state)
     {
-        if (state is not UserDirectoryState.UserDirectoryActive)
-        {
-            throw new InvalidOperationException("Cannot deactivate non-active user");
-        }
+        // The parameter type enforces the only precondition.
     }
 
     /// <summary>

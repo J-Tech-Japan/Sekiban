@@ -55,6 +55,17 @@ If the auth database cannot be initialized, `/health` stays unhealthy and the in
 - To create the first administrator outside Development, supply `Auth__InitialAdmin__Email` and `Auth__InitialAdmin__Password` from secrets when no administrator exists. An existing registered account is never promoted. Omit these settings after bootstrap. Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
 - Configure the bundled CLI with the same `Sekiban:ServiceId` (environment variable `Sekiban__ServiceId` or CLI user secrets) and store connection as the API. Its SQLite cache path includes the service identity and a keyed hash of the connection settings (connection string, database and PG* environment variables; the key lives in `.cache-key` in the cache root), so a cache is only reused for exactly the connection it was synced from; a password change starts a new cache. The CLI user secrets ID is unique to each generated application. Commands exit with code 1 and write the error to stderr on failure; `delete` and `cache-clear` need `--yes` when stdin is not interactive. The CLI can also read the SQLite event store (`-d sqlite --sqlite-path <ApiService>/events.db`).
 
+## Command validation
+
+Load the current state, narrow it with a type switch that rejects unexpected shapes,
+call the event decider’s `Validate` with the narrowed state, then create the event.
+The framework does not call or enforce `Validate`. During projection, `Evolve`
+applies the event. Reservation detail updates feed other readers and leave the
+reservation state unchanged.
+
+Concurrency checks cover only tags the command writes. Reading another tag for a
+business rule does not protect it against concurrent changes.
+
 ## Design guidance
 
 Read the upstream guides before changing defaults:

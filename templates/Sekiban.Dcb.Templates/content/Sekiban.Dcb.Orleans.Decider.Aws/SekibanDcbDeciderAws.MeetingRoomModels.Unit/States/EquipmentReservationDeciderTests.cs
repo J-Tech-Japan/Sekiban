@@ -83,7 +83,7 @@ public class EquipmentReservationDeciderTests
         var assigned = new EquipmentReservationState.EquipmentReservationAssigned(
             _reservationId, _typeId, 2, null, _requesterId, _startTime, _endTime, [_itemId1]);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => assigned.Validate(_itemId1));
+        var ex = Assert.Throws<ApplicationException>(() => assigned.Validate(_itemId1));
         Assert.Contains("already assigned", ex.Message);
     }
 
@@ -165,7 +165,7 @@ public class EquipmentReservationDeciderTests
             _reservationId, _typeId, null, _requesterId, _startTime, _endTime,
             [_itemId1], _requesterId, DateTime.UtcNow);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => checkedOut.Validate());
+        var ex = Assert.Throws<ApplicationException>(() => checkedOut.Validate());
         Assert.Contains("Return items first", ex.Message);
     }
 

@@ -9,16 +9,16 @@ public static class ReservationHoldCommittedDecider
     /// <summary>
     ///     Validate preconditions for committing hold
     /// </summary>
-    public static void Validate(this ReservationState.ReservationDraft state)
+    public static void Validate(this ReservationState.ReservationDraft state, DateTime nowUtc)
     {
-        if (state.StartTime <= DateTime.UtcNow)
+        if (state.StartTime <= nowUtc)
         {
-            throw new InvalidOperationException("Cannot commit hold for past or current time");
+            throw new ApplicationException("Cannot commit hold for past or current time");
         }
 
         if (state.EndTime <= state.StartTime)
         {
-            throw new InvalidOperationException("End time must be after start time");
+            throw new ApplicationException("End time must be after start time");
         }
     }
 

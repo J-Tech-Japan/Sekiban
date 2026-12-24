@@ -9,16 +9,11 @@ public static class UserRoleRevokedDecider
     /// <summary>
     ///     Validate preconditions for revoking a role
     /// </summary>
-    public static void Validate(this UserAccessState state, string role)
+    public static void Validate(this UserAccessState.UserAccessActive state, string role)
     {
-        if (state is not UserAccessState.UserAccessActive active)
+        if (!state.HasRole(role))
         {
-            throw new InvalidOperationException("Cannot revoke role from non-active user access");
-        }
-
-        if (!active.HasRole(role))
-        {
-            throw new InvalidOperationException($"User does not have role: {role}");
+            throw new ApplicationException($"User does not have role: {role}");
         }
     }
 

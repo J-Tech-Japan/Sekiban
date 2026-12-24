@@ -111,7 +111,7 @@ public class EquipmentItemDeciderTests
         var checkedOut = new EquipmentItemState.EquipmentItemCheckedOut(
             _itemId, _typeId, "MIC-001", null, _registeredAt, _reservationId, _userId, DateTime.UtcNow);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => checkedOut.Validate(wrongReservationId));
+        var ex = Assert.Throws<ApplicationException>(() => checkedOut.Validate(wrongReservationId));
         Assert.Contains("not", ex.Message);
     }
 

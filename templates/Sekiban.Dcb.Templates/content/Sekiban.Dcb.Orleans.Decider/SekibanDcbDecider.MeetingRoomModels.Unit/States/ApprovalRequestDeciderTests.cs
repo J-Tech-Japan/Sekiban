@@ -127,7 +127,7 @@ public class ApprovalRequestDeciderTests
         var pending = new ApprovalRequestState.ApprovalRequestPending(
             _approvalRequestId, _reservationId, _roomId, _requesterId, [_approverId], DateTime.UtcNow, RequestComment);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => pending.Validate(unauthorizedApproverId));
+        var ex = Assert.Throws<ApplicationException>(() => pending.Validate(unauthorizedApproverId));
         Assert.Contains("not an authorized approver", ex.Message);
     }
 

@@ -9,12 +9,9 @@ public static class UserProfileUpdatedDecider
     /// <summary>
     ///     Validate preconditions for updating user profile
     /// </summary>
-    public static void Validate(this UserDirectoryState state)
+    public static void Validate(this UserDirectoryState.UserDirectoryActive state)
     {
-        if (state is not UserDirectoryState.UserDirectoryActive)
-        {
-            throw new InvalidOperationException("Cannot update profile for non-active user");
-        }
+        // The parameter type enforces the only precondition.
     }
 
     /// <summary>
