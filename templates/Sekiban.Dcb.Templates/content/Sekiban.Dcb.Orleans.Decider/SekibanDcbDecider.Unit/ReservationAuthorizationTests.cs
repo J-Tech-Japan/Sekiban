@@ -20,6 +20,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Sekiban.Dcb;
+using Sekiban.Dcb.Commands;
+using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using SekibanDcbDecider.ApiService.Endpoints;
@@ -248,6 +250,20 @@ public class ReservationAuthorizationTests
     }
 
     [Test]
+    public async Task Decision_WithSecondApprovalRequestOfSameReservation_IsRejected()
+    {
+        var (reservationId, _) = await QuickReserveWithApprovalAsync();
+        var strayApprovalRequestId = Guid.CreateVersion7();
+        await _executor.ExecuteAsync(new SeedApproval(strayApprovalRequestId, reservationId, _approvalRoomId, _organizerId));
+
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() =>
+            DecideAsync(strayApprovalRequestId, reservationId, ApprovalDecision.Approved));
+        Assert.That(error!.Message, Does.Contain("does not belong"));
+        Assert.That(await ReservationStateAsync(reservationId), Is.InstanceOf<ReservationState.ReservationHeld>());
+        Assert.That(await ApprovalStateAsync(strayApprovalRequestId), Is.InstanceOf<ApprovalRequestState.ApprovalRequestPending>());
+    }
+
+    [Test]
     public async Task Decision_OnCancelledReservation_IsRejected_BecauseCancelWithdrewTheRequest()
     {
         var (reservationId, approvalRequestId) = await QuickReserveWithApprovalAsync();
@@ -360,6 +376,21 @@ public class ReservationAuthorizationTests
         Assert.That(pending, Is.Not.Null);
         Assert.That(pending!.ReservationId, Is.EqualTo(reservationId));
         Assert.That(pending.RequestComment, Is.EqualTo("Board meeting"));
+    }
+
+    [Test]
+    public async Task Hold_WithPendingApprovalOfSameReservation_Succeeds()
+    {
+        var reservationId = await CreateDraftAsync(_approvalRoomId);
+        var approvalRequestId = Guid.CreateVersion7();
+        await _executor.ExecuteAsync(new SeedApproval(approvalRequestId, reservationId, _approvalRoomId, _organizerId));
+        await _executor.ExecuteAsync(new CommitReservationHold
+        {
+            RequestedByUserId = _organizerId,
+            ReservationId = reservationId, ApprovalRequestId = approvalRequestId
+        });
+        var held = await ReservationStateAsync(reservationId) as ReservationState.ReservationHeld;
+        Assert.That(held?.ApprovalRequestId, Is.EqualTo(approvalRequestId));
     }
 
     // Hold is limited to the draft's organizer or an administrator
@@ -652,5 +683,14 @@ public class ReservationAuthorizationTests
             .Select(data => data.Policy)
             .OfType<string>()
             .ToList();
+    }
+
+    /// <summary>Starts a second approval request, which no sample command does on its own.</summary>
+    private sealed record SeedApproval(Guid ApprovalRequestId, Guid ReservationId, Guid RoomId, Guid RequesterId)
+        : ICommandWithHandler<SeedApproval>
+    {
+        public static Task<EventOrNone> HandleAsync(SeedApproval command, ICommandContext context) =>
+            Task.FromResult<EventOrNone>(new ApprovalFlowStarted(command.ApprovalRequestId, command.ReservationId, command.RoomId,
+                command.RequesterId, [], DateTime.UtcNow, null).GetEventWithTags());
     }
 }
