@@ -1,3 +1,4 @@
+using Dcb.Domain.Student;
 using Dcb.Domain;
 using ResultBoxes;
 using Sekiban.Dcb.Actors;
@@ -121,6 +122,64 @@ public class ConditionalAppendContractTests
         var domain = BuildDomainTypes();
         Assert.Throws<OperationCanonicalizationException>(() => OperationFingerprint.ComputeCanonical("svc", "k", domain.EventTypes, "NotRegisteredEvent",
             Encoding.UTF8.GetBytes("{}"), Array.Empty<string>()));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ConditionalReceipt_RefreshesCachedState(bool serialized, bool replay)
+    {
+        var (executor, store, domain) = NewConditional();
+        var id = Guid.NewGuid();
+        var tag = new StudentTag(id);
+        var stateId = TagStateId.FromProjector<StudentProjector>(tag);
+        var payload = new StudentCreated(id, "Student", 5);
+
+        async Task<string> Append(GeneralSekibanExecutor writer)
+        {
+            if (serialized)
+            {
+                var candidate = new SerializableEventCandidate(
+                    Encoding.UTF8.GetBytes(domain.EventTypes.SerializeEventPayload(payload)),
+                    nameof(StudentCreated), [tag.GetTag()]);
+                var request = new SerializedConditionalCommitRequest(
+                    SerializedConditionalCommitRequest.CurrentVersion, candidate, "op");
+                return (await writer.CommitSerializableEventConditionallyAsync(request)).GetValue().Status.ToString();
+            }
+
+            var result = await writer.ExecuteAsync(
+                new MarkerCommand(), (_, ctx) => ctx.AppendEvent(payload, tag),
+                new CommandExecutionOptions { ConditionalAppend = new ConditionalAppendSpecification("op") });
+            return (string)result.GetValue().Metadata!["ConditionalAppendStatus"];
+        }
+
+        Assert.Equal(0, (await executor.GetTagStateAsync(stateId)).GetValue().Version);
+        if (replay)
+        {
+            var winner = new GeneralSekibanExecutor(store, new InMemoryObjectAccessor(store, domain), domain);
+            Assert.Equal("Appended", await Append(winner));
+        }
+
+        Assert.Equal(replay ? "AlreadyCommittedSameOperation" : "Appended", await Append(executor));
+        Assert.Equal(1, (await executor.GetTagStateAsync(stateId)).GetValue().Version);
+    }
+
+    [Fact]
+    public async Task ConditionalReceipt_AllowsNullTagOnSerializedReplay()
+    {
+        var (executor, _, domain) = NewConditional();
+        var payload = Encoding.UTF8.GetBytes(domain.EventTypes.SerializeEventPayload(new UniqueMarkerEvent("s")));
+        var tags = new List<string> { "Marker:m" };
+        var request = new SerializedConditionalCommitRequest(
+            SerializedConditionalCommitRequest.CurrentVersion,
+            new SerializableEventCandidate(payload, nameof(UniqueMarkerEvent), tags), "op");
+        var first = (await executor.CommitSerializableEventConditionallyAsync(request)).GetValue();
+        tags.Add(null!);
+        var replay = (await executor.CommitSerializableEventConditionallyAsync(request)).GetValue();
+        Assert.Equal(ConditionalAppendStatus.AlreadyCommittedSameOperation, replay.Status);
+        Assert.Equal(first.WinnerEventId, replay.WinnerEventId);
     }
 
     // ---------------- InMemory reference outcome machine ----------------

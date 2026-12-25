@@ -341,6 +341,41 @@ public class SerializedCommitTests
         Assert.Contains(publisher.PublishedEvents[0].Tags, tag => tag.GetTag() == tagString);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SerializedCancellation_RespectsWriteBoundary(bool beforeWrite)
+    {
+        using var source = new CancellationTokenSource();
+        var store = new CountingEventStore(new CoreInMemoryEventStore(_domainTypes.EventTypes), source.Cancel);
+        var publisher = new RecordingEventPublisher();
+        var executor = new GeneralSekibanExecutor(
+            store, new InMemoryObjectAccessor(store, _domainTypes), _domainTypes, publisher);
+        ISerializedSekibanDcbExecutor writer = executor;
+        var id = Guid.NewGuid();
+        var tag = new StudentTag(id);
+        var stateId = TagStateId.FromProjector<StudentProjector>(tag);
+        var payload = SerializePayload(new StudentCreated(id, "Student", 5));
+        var request = new SerializedCommitRequest(
+            [new SerializableEventCandidate(payload, nameof(StudentCreated), [tag.GetTag()])], []);
+
+        Assert.Equal(0, (await executor.GetTagStateAsync(stateId)).GetValue().Version);
+        if (beforeWrite)
+        {
+            source.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => writer.CommitSerializableEventsAsync(request, source.Token));
+            Assert.Equal(0, await store.GetEventCountAsync());
+            return;
+        }
+
+        var result = await writer.CommitSerializableEventsAsync(request, source.Token);
+        Assert.True(source.IsCancellationRequested);
+        Assert.Single(result.WrittenEvents);
+        Assert.Equal(1, (await executor.GetTagStateAsync(stateId)).GetValue().Version);
+        Assert.Single(publisher.PublishedEvents);
+    }
+
     private sealed class RecordingEventPublisher : IEventPublisher
     {
         public List<(Event Event, IReadOnlyCollection<ITag> Tags)> PublishedEvents { get; } = [];
@@ -377,7 +412,13 @@ public class SerializedCommitTests
         private readonly IEventStore _inner;
         private int _calls;
 
-        public CountingEventStore(IEventStore inner) => _inner = inner;
+        private readonly Action? _afterWrite;
+
+        public CountingEventStore(IEventStore inner, Action? afterWrite = null)
+        {
+            _inner = inner;
+            _afterWrite = afterWrite;
+        }
         public int Calls => Volatile.Read(ref _calls);
 
         public Task<TagState> GetLatestTagAsync(ITag tag) => Count(_inner.GetLatestTagAsync(tag));
@@ -394,9 +435,13 @@ public class SerializedCommitTests
         public Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(
             ITag tag,
             SortableUniqueId? since = null) => Count(_inner.ReadSerializableEventsByTagAsync(tag, since));
-        public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
-            WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events) =>
-            Count(_inner.WriteSerializableEventsAsync(events));
+        public async Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
+            WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events)
+        {
+            var result = await Count(_inner.WriteSerializableEventsAsync(events));
+            _afterWrite?.Invoke();
+            return result;
+        }
         public Task<string> GetLatestSortableUniqueIdAsync() => Count(_inner.GetLatestSortableUniqueIdAsync());
 
         private async Task<T> Count<T>(Task<T> operation)
