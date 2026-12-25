@@ -627,7 +627,7 @@ internal static class Program
             "Published-library evidence requires a conditioned job with an unconditional nuget.org consumer.");
         foreach (var releaseWorkflow in new[] { dcbPackageWorkflow, publishWorkflow })
         {
-            var release = File.ReadAllText(releaseWorkflow).Split("uses: softprops/action-gh-release@v2")[1].Split("  trusted-publishing-check:")[0];
+            var release = File.ReadAllText(releaseWorkflow).Split("uses: softprops/action-gh-release@")[1].Split("  trusted-publishing-check:")[0];
             Assert(release.Contains("          prerelease: ${{ contains(github.ref_name, '-preview') }}\n", StringComparison.Ordinal),
                 "Release prerelease input must use the preview expression.");
             Assert(release.Contains("          make_latest: ${{ contains(github.ref_name, '-preview') && 'false' || 'true' }}\n", StringComparison.Ordinal),
