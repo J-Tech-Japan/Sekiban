@@ -374,15 +374,8 @@ public sealed class UnsafeWindowMvSqliteStreamApplier<TRow> where TRow : class, 
         string projectionKey,
         CancellationToken ct)
     {
-        string[] copied =
-        [
-            UnsafeWindowMvReservedColumns.ProjectionKey,
-            .. _projector.Schema.Columns.Select(c => c.Name),
-            UnsafeWindowMvReservedColumns.IsDeleted,
-            UnsafeWindowMvReservedColumns.LastSortableUniqueId,
-            UnsafeWindowMvReservedColumns.LastEventVersion
-        ];
-        var columns = string.Join(", ", copied);
+        var businessCols = string.Join(", ", _projector.Schema.Columns.Select(c => c.Name));
+        var columns = $"{UnsafeWindowMvReservedColumns.ProjectionKey}, {businessCols}, {UnsafeWindowMvReservedColumns.IsDeleted}, {UnsafeWindowMvReservedColumns.LastSortableUniqueId}, {UnsafeWindowMvReservedColumns.LastEventVersion}";
 
         var sql = $"""
             INSERT INTO {_resolver.UnsafeTable}
