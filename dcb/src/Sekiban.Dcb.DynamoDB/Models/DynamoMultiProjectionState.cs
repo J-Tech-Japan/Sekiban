@@ -381,8 +381,10 @@ public class DynamoMultiProjectionState
     /// </summary>
     public MultiProjectionStateRecord ToRecord()
     {
-        var createdAt = DateTime.TryParse(CreatedAt, out var created) ? created : DateTime.UtcNow;
-        var updatedAt = DateTime.TryParse(UpdatedAt, out var updated) ? updated : DateTime.UtcNow;
+        var createdAt = DateTime.TryParse(CreatedAt,
+            CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var created) ? created : DateTime.UtcNow;
+        var updatedAt = DateTime.TryParse(UpdatedAt,
+            CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var updated) ? updated : DateTime.UtcNow;
 
         return new MultiProjectionStateRecord(
             ProjectorName: ProjectorName,

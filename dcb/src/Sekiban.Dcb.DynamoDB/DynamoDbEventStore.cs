@@ -1,3 +1,4 @@
+using System.Globalization;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Microsoft.Extensions.Logging;
@@ -175,16 +176,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
         }
 
         var dynEvent = DynamoEvent.FromAttributeValues(response.Item);
-        return new SerializableEvent(
-            Encoding.UTF8.GetBytes(dynEvent.Payload),
-            dynEvent.SortableUniqueId,
-            Guid.Parse(dynEvent.EventId),
-            new EventMetadata(
-                dynEvent.CausationId ?? string.Empty,
-                dynEvent.CorrelationId ?? string.Empty,
-                dynEvent.ExecutedUser ?? string.Empty),
-            dynEvent.Tags.ToList(),
-            dynEvent.EventType);
+        return ToSerializableEvent(dynEvent);
     }
 
     private const string PartitionKeyConditionExpression = "gsi1pk = :pk";
@@ -232,6 +224,9 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
     /// </summary>
     public async Task<IEnumerable<Event>> ReadAllEventsAsync(SortableUniqueId? since = null, int? maxCount = null)
     {
+        if (maxCount is <= 0)
+            return [];
+
         try
         {
             await _context.EnsureTablesAsync().ConfigureAwait(false);
@@ -247,7 +242,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
             var allEvents = new List<Event>();
             foreach (var shardKey in shardKeys)
             {
-                var events = await QueryEventsByShardAsync(shardKey, since).ConfigureAwait(false);
+                var events = await QueryEventsByShardAsync(shardKey, since, maxCount).ConfigureAwait(false);
                 allEvents.AddRange(events);
             }
 
@@ -336,21 +331,10 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
         Exception? unloggedFailure = null;
         try
         {
-            await _context.EnsureTablesAsync().ConfigureAwait(false);
-
-            var serviceId = CurrentServiceId;
-            var key = BuildEventKey(serviceId, eventId.ToString());
-            var response = await _client.GetItemAsync(new GetItemRequest
-            {
-                TableName = _context.EventsTableName,
-                Key = key,
-                ConsistentRead = _options.UseConsistentReads
-            }).ConfigureAwait(false);
-
-            if (response.Item == null || response.Item.Count == 0)
+            var dynEvent = await ReadEventItemAsync(eventId).ConfigureAwait(false);
+            if (dynEvent == null)
                 return null;
 
-            var dynEvent = DynamoEvent.FromAttributeValues(response.Item);
             IEventPayload payload;
             try
             {
@@ -655,8 +639,10 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
                     var first = g.OrderBy(x => x.SortableUniqueId, StringComparer.Ordinal).First();
                     var last = g.OrderByDescending(x => x.SortableUniqueId, StringComparer.Ordinal).First();
 
-                    DateTime? firstAt = DateTime.TryParse(first.CreatedAt, out var fa) ? fa : null;
-                    DateTime? lastAt = DateTime.TryParse(last.CreatedAt, out var la) ? la : null;
+                    DateTime? firstAt = DateTime.TryParse(first.CreatedAt,
+                        CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var fa) ? fa : null;
+                    DateTime? lastAt = DateTime.TryParse(last.CreatedAt,
+                        CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var la) ? la : null;
 
                     return new TagInfo(
                         g.Key,
@@ -681,7 +667,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
         }
     }
 
-    private async Task<List<Event>> QueryEventsByShardAsync(string shardKey, SortableUniqueId? since)
+    private async Task<List<Event>> QueryEventsByShardAsync(string shardKey, SortableUniqueId? since, int? maxCount)
     {
         var events = new List<Event>();
         Dictionary<string, AttributeValue>? lastKey = null;
@@ -702,7 +688,9 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
                     [":pk"] = new AttributeValue { S = shardKey }
                 },
                 ScanIndexForward = true,
-                Limit = _options.QueryPageSize,
+                Limit = maxCount.HasValue
+                    ? Math.Min(_options.QueryPageSize, maxCount.Value - events.Count)
+                    : _options.QueryPageSize,
                 ExclusiveStartKey = lastKey,
                 ReturnConsumedCapacity = _options.ReadProgressCallback != null
                     ? ReturnConsumedCapacity.TOTAL
@@ -728,7 +716,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
 
             _options.ReadProgressCallback?.Invoke(totalRead, totalConsumed);
             lastKey = response.LastEvaluatedKey;
-        } while (lastKey != null && lastKey.Count > 0);
+        } while (lastKey != null && lastKey.Count > 0 && (!maxCount.HasValue || events.Count < maxCount.Value));
 
         return events;
     }
@@ -1202,6 +1190,9 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
         SortableUniqueId? since,
         int? maxCount)
     {
+        if (maxCount is <= 0)
+            return [];
+
         try
         {
             await _context.EnsureTablesAsync().ConfigureAwait(false);
@@ -1217,7 +1208,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
             var allEvents = new List<SerializableEvent>();
             foreach (var shardKey in shardKeys)
             {
-                var events = await QuerySerializableEventsByShardAsync(shardKey, since).ConfigureAwait(false);
+                var events = await QuerySerializableEventsByShardAsync(shardKey, since, maxCount).ConfigureAwait(false);
                 allEvents.AddRange(events);
             }
 
@@ -1272,16 +1263,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
                     throw unloggedFailure = new InvalidOperationException($"Event not found for tag entry: {tagItem.EventId}");
                 }
 
-                result.Add(new SerializableEvent(
-                    Encoding.UTF8.GetBytes(dynEvent.Payload),
-                    dynEvent.SortableUniqueId,
-                    Guid.Parse(dynEvent.EventId),
-                    new EventMetadata(
-                        dynEvent.CausationId ?? string.Empty,
-                        dynEvent.CorrelationId ?? string.Empty,
-                        dynEvent.ExecutedUser ?? string.Empty),
-                    dynEvent.Tags.ToList(),
-                    dynEvent.EventType));
+                result.Add(ToSerializableEvent(dynEvent));
             }
 
             return result;
@@ -1298,8 +1280,30 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
     ///     Reads a single event as <see cref="SerializableEvent" /> without exposing typed payload conversion to callers.
     ///     Returns <c>null</c> when no event with <paramref name="eventId" /> exists.
     /// </summary>
-    public async Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
-        (await ReadEventAsync(eventId).ConfigureAwait(false))?.ToSerializableEvent(_eventTypes);
+    public async Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId)
+    {
+        var row = await ReadEventItemAsync(eventId).ConfigureAwait(false);
+        return row == null ? null : ToSerializableEvent(row);
+    }
+
+    private async Task<DynamoEvent?> ReadEventItemAsync(Guid eventId)
+    {
+        await _context.EnsureTablesAsync().ConfigureAwait(false);
+
+        var serviceId = CurrentServiceId;
+        var key = BuildEventKey(serviceId, eventId.ToString());
+        var response = await _client.GetItemAsync(new GetItemRequest
+        {
+            TableName = _context.EventsTableName,
+            Key = key,
+            ConsistentRead = _options.UseConsistentReads
+        }).ConfigureAwait(false);
+
+        if (response.Item == null || response.Item.Count == 0)
+            return null;
+
+        return DynamoEvent.FromAttributeValues(response.Item);
+    }
 
     /// <summary>
     ///     Writes pre-serialized events and associated tag records.
@@ -1355,7 +1359,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
         }
     }
 
-    private async Task<List<SerializableEvent>> QuerySerializableEventsByShardAsync(string shardKey, SortableUniqueId? since)
+    private async Task<List<SerializableEvent>> QuerySerializableEventsByShardAsync(string shardKey, SortableUniqueId? since, int? maxCount)
     {
         var events = new List<SerializableEvent>();
         Dictionary<string, AttributeValue>? lastKey = null;
@@ -1376,7 +1380,9 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
                     [":pk"] = new AttributeValue { S = shardKey }
                 },
                 ScanIndexForward = true,
-                Limit = _options.QueryPageSize,
+                Limit = maxCount.HasValue
+                    ? Math.Min(_options.QueryPageSize, maxCount.Value - events.Count)
+                    : _options.QueryPageSize,
                 ExclusiveStartKey = lastKey,
                 ReturnConsumedCapacity = _options.ReadProgressCallback != null
                     ? ReturnConsumedCapacity.TOTAL
@@ -1392,16 +1398,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
             foreach (var item in response.Items)
             {
                 var dynEvent = DynamoEvent.FromAttributeValues(item);
-                events.Add(new SerializableEvent(
-                    Encoding.UTF8.GetBytes(dynEvent.Payload),
-                    dynEvent.SortableUniqueId,
-                    Guid.Parse(dynEvent.EventId),
-                    new EventMetadata(
-                        dynEvent.CausationId ?? string.Empty,
-                        dynEvent.CorrelationId ?? string.Empty,
-                        dynEvent.ExecutedUser ?? string.Empty),
-                    dynEvent.Tags.ToList(),
-                    dynEvent.EventType));
+                events.Add(ToSerializableEvent(dynEvent));
             }
 
             totalRead += response.Count ?? 0;
@@ -1410,7 +1407,7 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
 
             _options.ReadProgressCallback?.Invoke(totalRead, totalConsumed);
             lastKey = response.LastEvaluatedKey;
-        } while (lastKey != null && lastKey.Count > 0);
+        } while (lastKey != null && lastKey.Count > 0 && (!maxCount.HasValue || events.Count < maxCount.Value));
 
         return events;
     }

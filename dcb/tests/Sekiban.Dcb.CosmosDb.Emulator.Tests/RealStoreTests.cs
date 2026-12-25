@@ -29,6 +29,22 @@ public sealed class RealStoreTests(CosmosEmulatorFixture fixture)
     }
 
     [SkippableFact]
+    public async Task SerializedReadPreservesUnknownPayload()
+    {
+        await using var db = await TestDatabase.CreateAsync(fixture);
+        var options = new CosmosDbEventStoreOptions { MaxItemCountPerPage = 1, MaxConcurrentTaggedStreamPointReads = 1 };
+        using var context = new CosmosDbContext(db.Client, db.Name, null, options);
+        var resolver = new DefaultCosmosContainerResolver(options);
+        var store = new CosmosDbEventStore(context, DomainType.GetDomainTypes().EventTypes, new Service(), resolver);
+        Assert.Null(await store.ReadSerializableEventAsync(Guid.NewGuid()));
+        var written = new SerializableEvent("""{ "extra": 42 }"""u8.ToArray(),
+            SortableUniqueId.Generate(DateTime.UtcNow, Guid.NewGuid()), Guid.NewGuid(),
+            new EventMetadata("c", "c", "test"), [], "FutureEvent");
+        await store.WriteSerializableEventsAsync([written]);
+        Assert.Equal(written.Payload, (await store.ReadSerializableEventAsync(written.Id))!.Payload);
+    }
+
+    [SkippableFact]
     public async Task TaggedEventsRoundTrip()
     {
         const int rowCount = 3;

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Sekiban.Dcb.MultiProjections;
@@ -457,7 +458,8 @@ public partial class SqliteMultiProjectionStateStore :
                 var projectorName = reader.GetString(0);
                 var projectorVersion = reader.GetString(1);
                 var eventsProcessed = reader.GetInt64(2);
-                var updatedAt = DateTime.Parse(reader.GetString(3));
+                var updatedAt = DateTime.Parse(reader.GetString(3),
+                    CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
                 var originalSizeBytes = reader.GetInt64(4);
                 var compressedSizeBytes = reader.GetInt64(5);
                 var lastSortableUniqueId = reader.GetString(6);
@@ -561,8 +563,10 @@ public partial class SqliteMultiProjectionStateStore :
             OriginalSizeBytes: reader.GetInt64(9),
             CompressedSizeBytes: reader.GetInt64(10),
             SafeWindowThreshold: reader.GetString(11),
-            CreatedAt: DateTime.Parse(reader.GetString(12)),
-            UpdatedAt: DateTime.Parse(reader.GetString(13)),
+            CreatedAt: DateTime.Parse(reader.GetString(12),
+                CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal),
+            UpdatedAt: DateTime.Parse(reader.GetString(13),
+                CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal),
             BuildSource: reader.IsDBNull(14) ? "" : reader.GetString(14),
             BuildHost: reader.IsDBNull(15) ? null : reader.GetString(15));
     }

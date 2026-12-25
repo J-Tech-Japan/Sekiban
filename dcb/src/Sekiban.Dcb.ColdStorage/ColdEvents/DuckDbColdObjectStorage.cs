@@ -134,16 +134,9 @@ public sealed class DuckDbColdObjectStorage : IColdObjectStorage
         {
             var normalizedPath = ColdStoragePath.Normalize(path);
             await using var command = connection.CreateCommand();
-            command.CommandText = "DELETE FROM cold_objects WHERE path = ?";
+            command.CommandText = "DELETE FROM cold_objects WHERE path = ? RETURNING path";
             command.Parameters.Add(new DuckDBParameter { Value = normalizedPath });
-            await command.ExecuteNonQueryAsync(ct);
-
-            await using var verify = connection.CreateCommand();
-            verify.CommandText = "SELECT COUNT(*) FROM cold_objects WHERE path = ?";
-            verify.Parameters.Add(new DuckDBParameter { Value = normalizedPath });
-            var remaining = await verify.ExecuteScalarAsync(ct);
-            var count = remaining is null or DBNull ? 0L : Convert.ToInt64(remaining);
-            return count == 0;
+            return await command.ExecuteScalarAsync(ct) is string;
         });
 
     private async Task<T> ExecuteAsync<T>(Func<DuckDBConnection, Task<T>> action)
