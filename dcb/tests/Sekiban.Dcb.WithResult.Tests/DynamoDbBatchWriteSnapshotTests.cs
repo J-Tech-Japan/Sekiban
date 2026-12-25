@@ -21,6 +21,39 @@ namespace Sekiban.Dcb.Tests;
 /// </summary>
 public sealed class DynamoDbBatchWriteSnapshotTests
 {
+    [Fact]
+    public async Task DynamoWriteParity()
+    {
+        var (_, options, client) = NewStore(1);
+        var types = new SwitchingSerializer();
+        var store = new DynamoDbEventStore(new DynamoDbContext(client.Client, Options.Create(options)), types, types);
+        var ev = CreateTypedEvent("Student:1");
+        Assert.Empty((await store.WriteEventsAsync([])).Events);
+        Assert.Empty((await store.WriteSerializableEventsAsync([])).TagWrites);
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() => store.WriteEventsAsync(
+            [ev, ev with { Id = Guid.NewGuid(), Payload = new SwitchingSerializer.InvalidPayload() }]));
+        Assert.Empty(client.TransactionRequests);
+        Assert.Empty(client.BatchRequests);
+
+        types.Service = "original";
+        var typed = await store.WriteEventsAsync([ev]);
+        Assert.Same(ev, Assert.Single(typed.Events));
+        Assert.Equal("changed", types.Service);
+        types.Service = "original";
+        var raw = await store.WriteSerializableEventsAsync([ev.ToSerializableEvent(DomainType.GetDomainTypes().EventTypes)]);
+        Assert.Equal(typed.TagWrites.Select(t => (t.Tag, t.Version)), raw.TagWrites.Select(t => (t.Tag, t.Version)));
+        var rows = client.BatchRequests.SelectMany(r => r.RequestItems.Values).SelectMany(r => r)
+            .Select(r => r.PutRequest.Item).ToList();
+        Assert.Equal(4, rows.Count);
+        foreach (var row in rows)
+        {
+            Assert.Equal("original", row["serviceId"].S);
+            row.Remove("timestamp");
+            row.Remove("createdAt");
+        }
+        Assert.Equivalent(rows.Take(2), rows.Skip(2), strict: true);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

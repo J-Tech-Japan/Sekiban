@@ -87,8 +87,7 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
             new List<SerializableEvent> { claimSerializable },
             tagsContainer,
             options,
-            serviceId,
-            tagsSettings).ConfigureAwait(false);
+            serviceId).ConfigureAwait(false);
         // The event and all tag rows are now durable: a failure past this point is a LOST RESPONSE, signalled as the
         // post-commit ambiguity marker for the shared orchestrator to resolve authoritatively. (The seam is test-only.)
         if (AfterConditionalCommitHook is not null)
@@ -129,7 +128,6 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
                 tagsContainer,
                 options,
                 serviceId,
-                tagsSettings,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (CosmosTagIndexCorruptionException ex)
@@ -528,8 +526,18 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
     ///     Writes events and associated tags, observing <paramref name="cancellationToken" /> while the
     ///     tag write is being retried under <see cref="CosmosWriteFailurePolicy.RollForward" />.
     /// </summary>
-    public async Task<(IReadOnlyList<Event> Events, IReadOnlyList<TagWriteResult> TagWrites)>
-        WriteEventsAsync(IEnumerable<Event> events, CancellationToken cancellationToken)
+    public Task<(IReadOnlyList<Event> Events, IReadOnlyList<TagWriteResult> TagWrites)>
+        WriteEventsAsync(IEnumerable<Event> events, CancellationToken cancellationToken) =>
+        WriteCoreAsync(events, cancellationToken,
+            (ev, serviceId) => CosmosEventDocumentMapper.FromEvent(
+                ev, SerializeEventPayload(ev.Payload), serviceId, DateTime.UtcNow),
+            ev => (ev.Id, ev.Tags, ev.SortableUniqueIdValue, ev.EventType));
+
+    private async Task<(IReadOnlyList<T> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteCoreAsync<T>(
+        IEnumerable<T> events,
+        CancellationToken cancellationToken,
+        Func<T, string, CosmosEvent> convert,
+        Func<T, (Guid Id, List<string> Tags, string SortableUniqueIdValue, string EventType)> tagSource)
     {
         var options = _context.Options;
         var serviceId = CurrentServiceId;
@@ -544,7 +552,7 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
             var eventsList = events.ToList();
             if (eventsList.Count == 0)
             {
-                return (Events: (IReadOnlyList<Event>)Array.Empty<Event>(),
+                return (Events: (IReadOnlyList<T>)Array.Empty<T>(),
                         TagWrites: (IReadOnlyList<TagWriteResult>)Array.Empty<TagWriteResult>());
             }
 
@@ -555,17 +563,20 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
                 eventsContainer,
                 options,
                 serviceId,
-                eventsSettings).ConfigureAwait(false);
+                convert,
+                tagSource).ConfigureAwait(false);
 
             // Step 2: Write tags, batched per tag partition
+            var eventIds = writtenEvents.Select(ev => tagSource(ev).Id).ToList();
             var tagWriteResults = await ExecuteTagWritePhaseAsync(
-                () => WriteTagsWithBatchAsync(writtenEvents, tagsContainer, options, serviceId, tagsSettings),
-                writtenEvents.Select(ev => ev.Id).ToList(),
+                () => WriteTagsWithBatchAsync(
+                    writtenEvents.Select(tagSource), tagsContainer, options, serviceId, CancellationToken.None),
+                eventIds,
                 options,
-                () => TryRollbackEventsAsync(writtenEvents, eventsContainer, serviceId, eventsSettings),
+                () => TryRollbackEventsAsync(eventIds, eventsContainer, serviceId),
                 cancellationToken).ConfigureAwait(false);
 
-            return (Events: (IReadOnlyList<Event>)writtenEvents,
+            return (Events: (IReadOnlyList<T>)writtenEvents,
                     TagWrites: (IReadOnlyList<TagWriteResult>)tagWriteResults);
         }
         catch (Exception ex) when (IsWriteFailure(ex))
@@ -685,12 +696,13 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
     ///     all-events readers. They are never deleted in response — a multi-projection may already have read
     ///     them — so a partial failure is reported instead, naming both the visible and the failed set.
     /// </summary>
-    private async Task<List<Event>> WriteEventsInParallelAsync(
-        List<Event> eventsList,
+    private async Task<List<T>> WriteEventsInParallelAsync<T>(
+        List<T> eventsList,
         Container eventsContainer,
         CosmosDbEventStoreOptions options,
         string serviceId,
-        CosmosContainerSettings _settings)
+        Func<T, string, CosmosEvent> convert,
+        Func<T, (Guid Id, List<string> Tags, string SortableUniqueIdValue, string EventType)> tagSource)
     {
         using var semaphore = new SemaphoreSlim(options.MaxConcurrentEventWrites);
         var itemRequestOptions = new ItemRequestOptions
@@ -703,12 +715,7 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
             await semaphore.WaitAsync().ConfigureAwait(false);
             try
             {
-                var serializedPayload = SerializeEventPayload(ev.Payload);
-                var cosmosEvent = CosmosEventDocumentMapper.FromEvent(
-                    ev,
-                    serializedPayload,
-                    serviceId,
-                    DateTime.UtcNow);
+                var cosmosEvent = convert(ev, serviceId);
                 var eventPk = GetEventPartitionKey(cosmosEvent.Id, serviceId);
 
                 await eventsContainer.CreateItemAsync(
@@ -739,21 +746,32 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
         CosmosDbTelemetry.RecordPartialEventWrite();
 
         throw new CosmosPartialEventWriteException(
-            results.Where(result => result.Error == null).Select(result => result.Event.Id).ToList(),
-            failures.Select(result => result.Event.Id).ToList(),
+            results.Where(result => result.Error == null).Select(result => tagSource(result.Event).Id).ToList(),
+            failures.Select(result => tagSource(result.Event).Id).ToList(),
             failures[0].Error!);
     }
+
+    private static (Guid Id, List<string> Tags, string SortableUniqueIdValue, string EventType) TagSource(SerializableEvent ev) =>
+        (ev.Id, ev.Tags, ev.SortableUniqueIdValue, ev.EventPayloadName);
+
+    private Task<List<TagWriteResult>> WriteSerializableTagsWithBatchAsync(
+        List<SerializableEvent> events,
+        Container tagsContainer,
+        CosmosDbEventStoreOptions options,
+        string serviceId,
+        CancellationToken cancellationToken = default) =>
+        WriteTagsWithBatchAsync(events.Select(TagSource), tagsContainer, options, serviceId, cancellationToken);
 
     /// <summary>
     ///     Writes tags idempotently, batched per tag partition.
     ///     See <see cref="CosmosTagWriteStage" /> — re-executing this for the same events is safe.
     /// </summary>
     private async Task<List<TagWriteResult>> WriteTagsWithBatchAsync(
-        List<Event> writtenEvents,
+        IEnumerable<(Guid Id, List<string> Tags, string SortableUniqueIdValue, string EventType)> writtenEvents,
         Container tagsContainer,
         CosmosDbEventStoreOptions options,
         string serviceId,
-        CosmosContainerSettings settings)
+        CancellationToken cancellationToken = default)
     {
         var sources = writtenEvents
             .SelectMany(ev => ev.Tags.Select(tagString => new CosmosTagRowSource(
@@ -768,41 +786,41 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
             new CosmosContainerTagRowStore(tagsContainer),
             options,
             serviceId,
-            TagWriteFaultInjector).ConfigureAwait(false);
+            TagWriteFaultInjector,
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     ///     Attempts to rollback (delete) written events after a failure.
     /// </summary>
     private async Task TryRollbackEventsAsync(
-        List<Event> writtenEvents,
+        List<Guid> eventIds,
         Container eventsContainer,
-        string serviceId,
-        CosmosContainerSettings _settings)
+        string serviceId)
     {
-        var deleteTasks = writtenEvents.Select(async ev =>
+        var deleteTasks = eventIds.Select(async id =>
         {
             try
             {
-                var eventId = ev.Id.ToString();
+                var eventId = id.ToString();
                 var eventPk = GetEventPartitionKey(eventId, serviceId);
                 await eventsContainer.DeleteItemAsync<CosmosEvent>(
                     eventId,
                     new PartitionKey(eventPk)).ConfigureAwait(false);
-                return (ev.Id, Success: true, Error: (Exception?)null);
+                return (Id: id, Success: true, Error: (Exception?)null);
             }
             catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
                 // Already deleted or never written - consider success
-                return (ev.Id, Success: true, Error: null);
+                return (Id: id, Success: true, Error: null);
             }
             catch (CosmosException ex)
             {
-                return (ev.Id, Success: false, Error: (Exception)ex);
+                return (Id: id, Success: false, Error: (Exception)ex);
             }
             catch (InvalidOperationException ex)
             {
-                return (ev.Id, Success: false, Error: (Exception)ex);
+                return (Id: id, Success: false, Error: (Exception)ex);
             }
         });
 
@@ -818,7 +836,7 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
         else
         {
             if (_logger != null)
-                LogRollbackSucceeded(_logger, writtenEvents.Count);
+                LogRollbackSucceeded(_logger, eventIds.Count);
         }
     }
 
@@ -1169,174 +1187,11 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
     ///     Writes pre-serialized events and associated tags, observing <paramref name="cancellationToken" />
     ///     while the tag write is being retried under <see cref="CosmosWriteFailurePolicy.RollForward" />.
     /// </summary>
-    public async Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
-        WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events, CancellationToken cancellationToken)
-    {
-        var options = _context.Options;
-        var serviceId = CurrentServiceId;
-
-        try
-        {
-            var eventsSettings = _containerResolver.ResolveEventsContainer(serviceId);
-            var tagsSettings = _containerResolver.ResolveTagsContainer(serviceId);
-            var eventsContainer = await _context.GetEventsContainerAsync(eventsSettings).ConfigureAwait(false);
-            var tagsContainer = await _context.GetTagsContainerAsync(tagsSettings).ConfigureAwait(false);
-
-            var eventsList = events.ToList();
-            if (eventsList.Count == 0)
-            {
-                return (Events: (IReadOnlyList<SerializableEvent>)Array.Empty<SerializableEvent>(),
-                        TagWrites: (IReadOnlyList<TagWriteResult>)Array.Empty<TagWriteResult>());
-            }
-
-            // Step 1: Write events in parallel with concurrency control
-            using var semaphore = new SemaphoreSlim(options.MaxConcurrentEventWrites);
-            var itemRequestOptions = new ItemRequestOptions
-            {
-                EnableContentResponseOnWrite = options.EnableContentResponseOnWrite
-            };
-
-            var eventTasks = eventsList.Select(async se =>
-            {
-                await semaphore.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    var cosmosEvent = CosmosEventDocumentMapper.FromSerializableEvent(
-                        se,
-                        serviceId,
-                        DateTime.UtcNow);
-                    var eventPk = GetEventPartitionKey(cosmosEvent.Id, serviceId);
-
-                    await eventsContainer.CreateItemAsync(
-                        cosmosEvent,
-                        new PartitionKey(eventPk),
-                        itemRequestOptions).ConfigureAwait(false);
-
-                    return (Event: se, Error: (Exception?)null);
-                }
-                catch (Exception ex) when (ex is CosmosException or InvalidOperationException or ArgumentException or JsonException)
-                {
-                    return (Event: se, Error: (Exception?)ex);
-                }
-                finally
-                {
-                    semaphore.Release();
-                }
-            });
-
-            var results = await Task.WhenAll(eventTasks).ConfigureAwait(false);
-            var eventFailures = results.Where(result => result.Error != null).ToList();
-
-            // A partially-failed event write leaves the created events durable and already visible to
-            // all-events readers. They are not deleted — the failure is reported with both sets instead.
-            if (eventFailures.Count > 0)
-            {
-                CosmosDbTelemetry.RecordPartialEventWrite();
-
-                throw new CosmosPartialEventWriteException(
-                    results.Where(result => result.Error == null).Select(result => result.Event.Id).ToList(),
-                    eventFailures.Select(result => result.Event.Id).ToList(),
-                    eventFailures[0].Error!);
-            }
-
-            var writtenEvents = results.Select(result => result.Event).ToList();
-
-            // Step 2: Write tags, batched per tag partition
-            var tagWriteResults = await ExecuteTagWritePhaseAsync(
-                () => WriteSerializableTagsWithBatchAsync(writtenEvents, tagsContainer, options, serviceId, tagsSettings),
-                writtenEvents.Select(se => se.Id).ToList(),
-                options,
-                () => TryRollbackSerializableEventsAsync(writtenEvents, eventsContainer, serviceId, eventsSettings),
-                cancellationToken).ConfigureAwait(false);
-
-            return (Events: (IReadOnlyList<SerializableEvent>)writtenEvents,
-                    TagWrites: (IReadOnlyList<TagWriteResult>)tagWriteResults);
-        }
-        catch (Exception ex) when (IsWriteFailure(ex))
-        {
-            LogWriteFailure(ex);
-            throw;
-        }
-    }
-
-    /// <summary>
-    ///     Writes tags for serializable events idempotently, batched per tag partition.
-    ///     See <see cref="CosmosTagWriteStage" /> — re-executing this for the same events is safe.
-    /// </summary>
-    private async Task<List<TagWriteResult>> WriteSerializableTagsWithBatchAsync(
-        List<SerializableEvent> writtenEvents,
-        Container tagsContainer,
-        CosmosDbEventStoreOptions options,
-        string serviceId,
-        CosmosContainerSettings settings,
-        CancellationToken cancellationToken = default)
-    {
-        var sources = writtenEvents
-            .SelectMany(se => se.Tags.Select(tagString => new CosmosTagRowSource(
-                tagString,
-                se.Id,
-                se.SortableUniqueIdValue,
-                se.EventPayloadName)))
-            .ToList();
-
-        return await CosmosTagWriteStage.WriteAsync(
-            sources,
-            new CosmosContainerTagRowStore(tagsContainer),
-            options,
-            serviceId,
-            TagWriteFaultInjector,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    ///     Attempts to rollback (delete) written serializable events after a failure.
-    /// </summary>
-    private async Task TryRollbackSerializableEventsAsync(
-        List<SerializableEvent> writtenEvents,
-        Container eventsContainer,
-        string serviceId,
-        CosmosContainerSettings _settings)
-    {
-        var deleteTasks = writtenEvents.Select(async se =>
-        {
-            try
-            {
-                var eventId = se.Id.ToString();
-                var eventPk = GetEventPartitionKey(eventId, serviceId);
-                await eventsContainer.DeleteItemAsync<CosmosEvent>(
-                    eventId,
-                    new PartitionKey(eventPk)).ConfigureAwait(false);
-                return (se.Id, Success: true, Error: (Exception?)null);
-            }
-            catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
-            {
-                return (se.Id, Success: true, Error: (Exception?)null);
-            }
-            catch (CosmosException ex)
-            {
-                return (se.Id, Success: false, Error: (Exception)ex);
-            }
-            catch (InvalidOperationException ex)
-            {
-                return (se.Id, Success: false, Error: (Exception)ex);
-            }
-        });
-
-        var results = await Task.WhenAll(deleteTasks).ConfigureAwait(false);
-        var failedDeletes = results.Where(r => !r.Success).ToList();
-
-        if (failedDeletes.Count > 0)
-        {
-            var orphanedIds = string.Join(", ", failedDeletes.Select(f => f.Id));
-            if (_logger != null)
-                LogRollbackFailed(_logger, failedDeletes.Count, orphanedIds);
-        }
-        else
-        {
-            if (_logger != null)
-                LogRollbackSucceeded(_logger, writtenEvents.Count);
-        }
-    }
+    public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)>
+        WriteSerializableEventsAsync(IEnumerable<SerializableEvent> events, CancellationToken cancellationToken) =>
+        WriteCoreAsync(events, cancellationToken,
+            (ev, serviceId) => CosmosEventDocumentMapper.FromSerializableEvent(ev, serviceId, DateTime.UtcNow),
+            TagSource);
 
     private string SerializeEventPayload(IEventPayload payload) =>
         _eventTypes.SerializeEventPayload(payload);

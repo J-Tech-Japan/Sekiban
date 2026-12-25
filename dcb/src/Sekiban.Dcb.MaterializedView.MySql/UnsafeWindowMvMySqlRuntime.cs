@@ -357,43 +357,34 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
         IDbTransaction transaction,
         Event ev, IExternalValueAccessor? values,
         CancellationToken ct) =>
-        processor.StreamAsync(connection, transaction, ev, values, ct, MirrorSafeIntoUnsafeForRebuildAsync, UpsertUnsafeAsync, UpsertDeletionAsync);
+        processor.StreamAsync(connection, transaction, ev, values, ct,
+            (db, tx, key, _, token) => MirrorSafeIntoUnsafeForRebuildAsync(db, tx, key, token),
+            UpsertUnsafeAsync, UpsertDeletionAsync);
 
     private async Task MirrorSafeIntoUnsafeForRebuildAsync(
         MySqlConnection connection,
         IDbTransaction transaction,
         string projectionKey,
-        IDictionary<string, object> safeDict,
         CancellationToken ct)
     {
-        var businessCols = _projector.Schema.Columns.Select(c => c.Name).ToList();
-        var businessValueParams = string.Join(", ", businessCols.Select(c => "@" + c));
+        var businessCols = string.Join(", ", _projector.Schema.Columns.Select(c => c.Name));
+        var columns = $"{UnsafeWindowMvReservedColumns.ProjectionKey}, {businessCols}, {UnsafeWindowMvReservedColumns.IsDeleted}, {UnsafeWindowMvReservedColumns.LastSortableUniqueId}, {UnsafeWindowMvReservedColumns.LastEventVersion}";
 
         var sql = $"""
             INSERT INTO {_resolver.UnsafeTable}
-                ({UnsafeWindowMvReservedColumns.ProjectionKey},
-                 {string.Join(", ", businessCols)},
-                 {UnsafeWindowMvReservedColumns.IsDeleted},
-                 {UnsafeWindowMvReservedColumns.LastSortableUniqueId},
-                 {UnsafeWindowMvReservedColumns.LastEventVersion},
+                ({columns},
                  {UnsafeWindowMvReservedColumns.LastAppliedAt},
                  {UnsafeWindowMvReservedColumns.UnsafeSince},
                  {UnsafeWindowMvReservedColumns.SafeDueAt},
                  {UnsafeWindowMvReservedColumns.NeedsRebuild})
-            VALUES (@__projectionKey, {businessValueParams}, @__isDeleted, @__suid, @__eventVersion, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), 1)
+            SELECT {columns}, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), 1
+            FROM {_resolver.SafeTable}
+            WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @projectionKey
             ON DUPLICATE KEY UPDATE
                 {UnsafeWindowMvReservedColumns.NeedsRebuild} = 1;
             """;
 
-        var parameters = new DynamicParameters();
-        parameters.Add("__projectionKey", projectionKey);
-        parameters.Add("__isDeleted", Convert.ToBoolean(safeDict[UnsafeWindowMvReservedColumns.IsDeleted]));
-        parameters.Add("__suid", safeDict[UnsafeWindowMvReservedColumns.LastSortableUniqueId]);
-        parameters.Add("__eventVersion", Convert.ToInt64(safeDict[UnsafeWindowMvReservedColumns.LastEventVersion]));
-        foreach (var column in _projector.Schema.Columns)
-        {
-            parameters.Add(column.Name, safeDict.TryGetValue(column.Name, out var v) ? v : null);
-        }
+        var parameters = new { projectionKey };
 
         await connection.ExecuteAsync(new CommandDefinition(sql, parameters, transaction: transaction, cancellationToken: ct))
             .ConfigureAwait(false);

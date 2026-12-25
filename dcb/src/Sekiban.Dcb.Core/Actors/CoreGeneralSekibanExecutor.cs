@@ -1005,18 +1005,20 @@ public class CoreGeneralSekibanExecutor
         }
     }
 
-    public async Task<TResult> QueryAsync<TResult>(IQueryCommon<TResult> queryCommon) where TResult : notnull
+    private IConditionalEventStore GetUniqueKeyStore()
     {
-        // Step 0: Validate query using DataAnnotations attributes
-        var validationErrors = SekibanValidator.Validate(queryCommon);
-        if (validationErrors.Count > 0)
+        var capability = Sekiban.Dcb.Capabilities.SekibanDcbCapabilityResolver.DescribeWriteConditions(_eventStore, "event store");
+        if (!capability.Supports(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey) ||
+            _eventStore is not IConditionalEventStore conditionalStore)
         {
-            throw new SekibanValidationException(validationErrors);
+            throw new ConditionNotSupportedException(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey, capability.ProviderName);
         }
 
-        // Get the multi-projector type for this query
-        var projectorType = _domainTypes.QueryTypes.GetMultiProjectorType(queryCommon);
+        return conditionalStore;
+    }
 
+    private Task<GeneralMultiProjectionActor> GetQueryActorAsync(Type projectorType)
+    {
         // Get the multi-projector name
         var projectorNameProperty = projectorType.GetProperty("MultiProjectorName");
         if (projectorNameProperty == null)
@@ -1033,7 +1035,22 @@ public class CoreGeneralSekibanExecutor
         }
 
         // Get the multi-projection actor
-        var actor = await _actorAccessor.GetActorAsync<GeneralMultiProjectionActor>(projectorName);
+        return _actorAccessor.GetActorAsync<GeneralMultiProjectionActor>(projectorName);
+    }
+
+    public async Task<TResult> QueryAsync<TResult>(IQueryCommon<TResult> queryCommon) where TResult : notnull
+    {
+        // Step 0: Validate query using DataAnnotations attributes
+        var validationErrors = SekibanValidator.Validate(queryCommon);
+        if (validationErrors.Count > 0)
+        {
+            throw new SekibanValidationException(validationErrors);
+        }
+
+        // Get the multi-projector type for this query
+        var projectorType = _domainTypes.QueryTypes.GetMultiProjectorType(queryCommon);
+
+        var actor = await GetQueryActorAsync(projectorType);
 
         await WaitForStrictSortableUniqueIdIfNeededAsync(
             actor,
@@ -1103,23 +1120,7 @@ public class CoreGeneralSekibanExecutor
         // Get the multi-projector type for this query
         var projectorType = _domainTypes.QueryTypes.GetMultiProjectorType(queryCommon);
 
-        // Get the multi-projector name
-        var projectorNameProperty = projectorType.GetProperty("MultiProjectorName");
-        if (projectorNameProperty == null)
-        {
-            throw new InvalidOperationException(
-                $"Projector type {projectorType.Name} does not have MultiProjectorName property");
-        }
-
-        var projectorName = projectorNameProperty.GetValue(null) as string;
-        if (string.IsNullOrEmpty(projectorName))
-        {
-            throw new InvalidOperationException(
-                $"Projector type {projectorType.Name} has invalid MultiProjectorName");
-        }
-
-        // Get the multi-projection actor
-        var actor = await _actorAccessor.GetActorAsync<GeneralMultiProjectionActor>(projectorName);
+        var actor = await GetQueryActorAsync(projectorType);
 
         await WaitForStrictSortableUniqueIdIfNeededAsync(
             actor,
@@ -1320,16 +1321,7 @@ public class CoreGeneralSekibanExecutor
         // Step 0.5: FAIL CLOSED before the handler runs — before any EventId allocation, serialization, or store
         // call. The decision is the runtime capability descriptor (never a type name); the cast is defensive (a store
         // that declares support must implement the interface — enforced by an architecture test).
-        var capability = Sekiban.Dcb.Capabilities.SekibanDcbCapabilityResolver.DescribeWriteConditions(_eventStore, "event store");
-        if (!capability.Supports(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey))
-        {
-            throw new ConditionNotSupportedException(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey, capability.ProviderName);
-        }
-
-        if (_eventStore is not IConditionalEventStore conditionalStore)
-        {
-            throw new ConditionNotSupportedException(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey, capability.ProviderName);
-        }
+        var conditionalStore = GetUniqueKeyStore();
 
         // Step 1-2: context + handler.
         var commandContext = new CoreCommandContext(_actorAccessor, _domainTypes);
@@ -1429,16 +1421,7 @@ public class CoreGeneralSekibanExecutor
                 SerializedConditionalCommitRequest.CurrentVersion);
         }
 
-        var capability = Sekiban.Dcb.Capabilities.SekibanDcbCapabilityResolver.DescribeWriteConditions(_eventStore, "event store");
-        if (!capability.Supports(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey))
-        {
-            throw new ConditionNotSupportedException(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey, capability.ProviderName);
-        }
-
-        if (_eventStore is not IConditionalEventStore conditionalStore)
-        {
-            throw new ConditionNotSupportedException(Sekiban.Dcb.Capabilities.WriteConditionKind.SingleEventUniqueKey, capability.ProviderName);
-        }
+        var conditionalStore = GetUniqueKeyStore();
 
         var candidate = request.EventCandidate;
         await EnsureSortableUniqueIdSeededAsync(cancellationToken);

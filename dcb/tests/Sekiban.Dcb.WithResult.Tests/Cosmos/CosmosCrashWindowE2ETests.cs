@@ -1,4 +1,5 @@
 using Dcb.Domain;
+using Dcb.Domain.Student;
 using Microsoft.Extensions.DependencyInjection;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.CosmosDb;
@@ -122,6 +123,32 @@ public class CosmosCrashWindowE2ETests
     {
         var repair = await lineage.RepairAsync();
         return await repair.RepairAsync(new CosmosTagRepairOptions { DryRun = dryRun });
+    }
+
+    [Fact]
+    public async Task TypedWriteParityFailurePolicies()
+    {
+        var ev = new Event(new StudentCreated(Guid.NewGuid(), "test", 1),
+            SortableUniqueId.GenerateNew(), "StudentCreated", Guid.NewGuid(),
+            new EventMetadata("c", "c", "test"), ["Student:1"]);
+        var retry = NewLineage();
+        retry.Options.TagWriteRetry.MaxAttempts = 2;
+        retry.Store.RetryScheduler = new NoWaitRetryScheduler();
+        retry.Store.TagWriteFaultInjector = new FailFirstAttempts(1);
+        Assert.Single((await retry.Store.WriteEventsAsync([ev])).TagWrites);
+        Assert.Single(retry.Tags.Items);
+
+        var rollback = NewLineage(options: new CosmosDbEventStoreOptions());
+        rollback.Store.TagWriteFaultInjector = new FailBeforeBatch(0);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rollback.Store.WriteEventsAsync([ev]));
+        Assert.Equal(1, rollback.Events.Deletes);
+        Assert.Empty(rollback.Events.Items);
+
+        var cancelled = NewLineage();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            cancelled.Store.WriteEventsAsync([ev], new CancellationToken(true)));
+        Assert.Single(cancelled.Events.Items);
+        Assert.Empty(cancelled.Tags.Items);
     }
 
     // ── Scenario 1: crash before any tag batch ──────────────────────────────────────────────────────

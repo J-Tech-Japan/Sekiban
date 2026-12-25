@@ -29,6 +29,53 @@ public sealed class RealStoreTests(CosmosEmulatorFixture fixture)
     }
 
     [SkippableFact]
+    public async Task CosmosWriteParity()
+    {
+        var id = Guid.NewGuid();
+        var tag = new TestTag(id.ToString());
+        var ev = new Event(new StudentCreated(id, "test", 1), SortableUniqueId.GenerateNew(),
+            nameof(StudentCreated), id, new EventMetadata("c", "c", "test"), [((ITag)tag).GetTag()]);
+        var serialized = ev.ToSerializableEvent(DomainType.GetDomainTypes().EventTypes);
+        var results = new List<(string Tag, long Version)>();
+        foreach (var typed in new[] { true, false })
+        {
+            await using var db = await TestDatabase.CreateAsync(fixture);
+            var options = new CosmosDbEventStoreOptions();
+            using var context = new CosmosDbContext(db.Client, db.Name, null, options);
+            var types = new SwitchingSerializer();
+            var store = new CosmosDbEventStore(context, types, types, new DefaultCosmosContainerResolver(options));
+            Assert.Empty((await store.WriteEventsAsync([])).Events);
+            Assert.Empty((await store.WriteSerializableEventsAsync([])).TagWrites);
+            if (typed)
+            {
+                var write = await store.WriteEventsAsync([ev]);
+                Assert.Same(ev, Assert.Single(write.Events));
+                results.AddRange(write.TagWrites.Select(t => (t.Tag, t.Version)));
+                Assert.Equal("changed", types.Service);
+                types.Service = "original";
+            }
+            else
+            {
+                var write = await store.WriteSerializableEventsAsync([serialized]);
+                Assert.Equal(results, write.TagWrites.Select(t => (t.Tag, t.Version)));
+            }
+            Assert.Equivalent(serialized, await store.ReadSerializableEventAsync(id));
+            Assert.Equal(id, Assert.Single(await store.ReadTagsAsync(tag)).EventId);
+            if (!typed) continue;
+
+            var good = ev with { Id = Guid.NewGuid(), SortableUniqueIdValue = SortableUniqueId.GenerateNew() };
+            var bad = ev with { Id = Guid.NewGuid(), Payload = new SwitchingSerializer.InvalidPayload() };
+            var error = await Assert.ThrowsAsync<CosmosPartialEventWriteException>(() => store.WriteEventsAsync([good, bad]));
+            Assert.IsType<System.Text.Json.JsonException>(error.InnerException);
+            Assert.Equal(good.Id, Assert.Single(error.WrittenEventIds));
+            Assert.Equal(bad.Id, Assert.Single(error.FailedEventIds));
+            types.Service = "original";
+            Assert.NotNull(await store.ReadSerializableEventAsync(good.Id));
+            Assert.Null(await store.ReadSerializableEventAsync(bad.Id));
+        }
+    }
+
+    [SkippableFact]
     public async Task SerializedReadPreservesUnknownPayload()
     {
         await using var db = await TestDatabase.CreateAsync(fixture);
