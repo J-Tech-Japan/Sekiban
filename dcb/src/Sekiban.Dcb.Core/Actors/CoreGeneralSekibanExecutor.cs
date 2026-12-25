@@ -976,8 +976,6 @@ public class CoreGeneralSekibanExecutor
             await TagReservationHelper.ConfirmReservationsAsync(_actorAccessor, reservations);
             reservationsConfirmed = true;
 
-            cancellationToken.ThrowIfCancellationRequested();
-
             // Step 6.1: Notify non-consistency tags
             await TagReservationHelper.NotifyNonConsistencyTagsAsync(_actorAccessor, allTags, reservations.Keys);
 
@@ -1384,6 +1382,7 @@ public class CoreGeneralSekibanExecutor
         var receipt = await conditionalStore.AppendIfUniqueAsync(
             new ConditionalAppendRequest(conditional.IdempotencyKey, serializable),
             cancellationToken);
+        await TagReservationHelper.NotifyNonConsistencyTagsAsync(_actorAccessor, single.Tags.ToHashSet(), []);
         var isNewlyAppended = receipt.Status == ConditionalAppendStatus.Appended;
         var writtenEvents = isNewlyAppended ? new List<Event> { domainEvent } : new List<Event>();
 
@@ -1500,6 +1499,8 @@ public class CoreGeneralSekibanExecutor
         var receipt = await conditionalStore.AppendIfUniqueAsync(
             new ConditionalAppendRequest(request.IdempotencyKey, serializable),
             cancellationToken);
+        var tags = serializable.Tags.Where(tag => tag != null).Select(tag => ParseTag(tag, false)).ToHashSet();
+        await TagReservationHelper.NotifyNonConsistencyTagsAsync(_actorAccessor, tags, []);
         var isNewlyAppended = receipt.Status == ConditionalAppendStatus.Appended;
         var written = isNewlyAppended
             ? (IReadOnlyList<SerializableEvent>)new[] { serializable }
