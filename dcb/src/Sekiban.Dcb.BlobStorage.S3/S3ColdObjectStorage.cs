@@ -119,8 +119,8 @@ public sealed class S3ColdObjectStorage : IColdObjectStorage
             await _s3Client.PutObjectAsync(request, ct).ConfigureAwait(false);
             return true;
         }
-        catch (AmazonS3Exception ex) when (ex.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict
-            || (ex.StatusCode == HttpStatusCode.NotFound && !string.IsNullOrWhiteSpace(expectedETag)))
+        catch (AmazonS3Exception ex) when (!string.IsNullOrWhiteSpace(expectedETag)
+            && ex.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict or HttpStatusCode.NotFound)
         {
             throw new InvalidOperationException($"Conditional write failed at {path}", ex);
         }

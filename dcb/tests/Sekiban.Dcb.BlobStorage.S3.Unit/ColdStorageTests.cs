@@ -77,11 +77,11 @@ public class ColdStorageTests(LocalStackFixture fixture)
 
 public class ConditionalPutTests
 {
-    private sealed class Client(HttpStatusCode status) : AmazonS3Client(new AnonymousAWSCredentials(), Amazon.RegionEndpoint.USEast1)
+    private sealed class Client(HttpStatusCode status, string? ifMatch = "\"old\"") : AmazonS3Client(new AnonymousAWSCredentials(), Amazon.RegionEndpoint.USEast1)
     {
         public override Task<PutObjectResponse> PutObjectAsync(PutObjectRequest request, CancellationToken cancellationToken)
         {
-            Assert.Equal("\"old\"", request.IfMatch);
+            Assert.Equal(ifMatch, request.IfMatch);
             throw new AmazonS3Exception("conditional", ErrorType.Sender, "error", "request", status);
         }
     }
@@ -97,5 +97,19 @@ public class ConditionalPutTests
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             storage.PutAsync("key", [1], "\"old\"", default));
         Assert.IsType<AmazonS3Exception>(failure.InnerException);
+    }
+
+    [Theory]
+    [InlineData(null, HttpStatusCode.PreconditionFailed)]
+    [InlineData(null, HttpStatusCode.Conflict)]
+    [InlineData(null, HttpStatusCode.NotFound)]
+    [InlineData(" ", HttpStatusCode.Conflict)]
+    public async Task UnconditionalFailureKeepsTheS3Exception(string? expectedETag, HttpStatusCode status)
+    {
+        using var client = new Client(status, ifMatch: null);
+        var storage = new S3ColdObjectStorage(client, "bucket");
+        var failure = await Assert.ThrowsAsync<AmazonS3Exception>(() =>
+            storage.PutAsync("key", [1], expectedETag, default));
+        Assert.Equal(status, failure.StatusCode);
     }
 }
