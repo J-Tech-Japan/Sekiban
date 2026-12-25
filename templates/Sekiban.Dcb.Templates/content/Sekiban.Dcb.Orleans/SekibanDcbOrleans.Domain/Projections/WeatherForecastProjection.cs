@@ -104,14 +104,6 @@ public record WeatherForecastProjection : IMultiProjector<WeatherForecastProject
                     created.Summary,
                     GetEventTimestamp(ev)),
 
-                WeatherForecastUpdated updated when current != null => current with
-                {
-                    Location = updated.Location,
-                    TemperatureC = updated.TemperatureC,
-                    Summary = updated.Summary,
-                    LastUpdated = GetEventTimestamp(ev)
-                },
-
                 LocationNameChanged locationChanged when current != null => current with
                 {
                     Location = locationChanged.NewLocationName,

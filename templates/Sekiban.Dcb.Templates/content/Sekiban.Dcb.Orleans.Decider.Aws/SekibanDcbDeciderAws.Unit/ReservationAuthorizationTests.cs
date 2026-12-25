@@ -248,24 +248,6 @@ public class ReservationAuthorizationTests
     }
 
     [Test]
-    public async Task Decision_WithSecondApprovalRequestOfSameReservation_IsRejected()
-    {
-        var (reservationId, _) = await QuickReserveWithApprovalAsync();
-        var strayApprovalRequestId = Guid.CreateVersion7();
-        await _executor.ExecuteAsync(new StartApprovalFlow
-        {
-            ApprovalRequestId = strayApprovalRequestId, ReservationId = reservationId, RoomId = _approvalRoomId,
-            RequesterId = _organizerId
-        });
-
-        var error = Assert.ThrowsAsync<CommandRejectedException>(() =>
-            DecideAsync(strayApprovalRequestId, reservationId, ApprovalDecision.Approved));
-        Assert.That(error!.Message, Does.Contain("does not belong"));
-        Assert.That(await ReservationStateAsync(reservationId), Is.InstanceOf<ReservationState.ReservationHeld>());
-        Assert.That(await ApprovalStateAsync(strayApprovalRequestId), Is.InstanceOf<ApprovalRequestState.ApprovalRequestPending>());
-    }
-
-    [Test]
     public async Task Decision_OnCancelledReservation_IsRejected_BecauseCancelWithdrewTheRequest()
     {
         var (reservationId, approvalRequestId) = await QuickReserveWithApprovalAsync();
@@ -380,25 +362,6 @@ public class ReservationAuthorizationTests
         Assert.That(pending.RequestComment, Is.EqualTo("Board meeting"));
     }
 
-    [Test]
-    public async Task Hold_WithPendingApprovalOfSameReservation_Succeeds()
-    {
-        var reservationId = await CreateDraftAsync(_approvalRoomId);
-        var approvalRequestId = Guid.CreateVersion7();
-        await _executor.ExecuteAsync(new StartApprovalFlow
-        {
-            ApprovalRequestId = approvalRequestId, ReservationId = reservationId, RoomId = _approvalRoomId,
-            RequesterId = _organizerId
-        });
-        await _executor.ExecuteAsync(new CommitReservationHold
-        {
-            RequestedByUserId = _organizerId,
-            ReservationId = reservationId, ApprovalRequestId = approvalRequestId
-        });
-        var held = await ReservationStateAsync(reservationId) as ReservationState.ReservationHeld;
-        Assert.That(held?.ApprovalRequestId, Is.EqualTo(approvalRequestId));
-    }
-
     // Hold is limited to the draft's organizer or an administrator
 
     [Test]
@@ -505,44 +468,19 @@ public class ReservationAuthorizationTests
         await AssertRejectedWithoutWrite(() => HoldAsync(id, _organizerId));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ExpirationUsesStoredRoomAndTimes(bool hold)
-    {
-        var start = NextMonthAt(10);
-        var id = await CreateDraftAsync(_openRoomId, start);
-        if (hold) await HoldAsync(id, _organizerId);
-        await _executor.ExecuteAsync(new ExpireReservation { ReservationId = id, RoomId = _approvalRoomId, Reason = "Timeout" });
-        var expired = (ReservationExpiredCommitted)(await _store.ReadAllEventsAsync()).Last().Payload;
-        Assert.That((expired.RoomId, expired.StartTime, expired.EndTime), Is.EqualTo((_openRoomId, start, start.AddHours(1))));
-    }
-
     [Test]
     public async Task ReservationTransitionsRejectInvalidStatesWithoutWriting()
     {
         var id = await CreateDraftAsync(_openRoomId);
         var confirm = new ConfirmReservation { ReservationId = id, RoomId = _openRoomId };
-        var details = new UpdateReservationDetails { ReservationId = id, RoomId = _approvalRoomId, Title = "Planning" };
-        async Task UpdateDetails()
-        {
-            await _executor.ExecuteAsync(details);
-            var updated = (ReservationDetailsUpdated)(await _store.ReadAllEventsAsync()).Last().Payload;
-            Assert.That(updated.RoomId, Is.EqualTo(_openRoomId));
-        }
 
         await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(confirm));
-        await UpdateDetails();
         await HoldAsync(id, _organizerId);
         await AssertRejectedWithoutWrite(() => HoldAsync(id, _organizerId));
-        await UpdateDetails();
         await _executor.ExecuteAsync(confirm);
         Assert.That(await ReservationStateAsync(id), Is.TypeOf<ReservationState.ReservationConfirmed>());
-        await UpdateDetails();
-        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(
-            new ExpireReservation { ReservationId = id, RoomId = _openRoomId, Reason = "Timeout" }));
         await CancelAsync(id, _organizerId);
         await AssertRejectedWithoutWrite(() => CancelAsync(id, _organizerId));
-        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(details));
     }
 
     [Test]

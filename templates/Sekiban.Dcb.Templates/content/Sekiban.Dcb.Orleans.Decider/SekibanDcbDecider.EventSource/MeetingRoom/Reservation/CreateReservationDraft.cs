@@ -78,7 +78,13 @@ public record CreateReservationDraft : ICommandWithHandler<CreateReservationDraf
 
         await ReservationCreationRules.ValidateAsync(context, command.OrganizerId, command.StartTime, command.ActingUserIsAdmin);
 
-        var selectedEquipment = NormalizeSelectedEquipment(command.SelectedEquipment, roomState.Equipment);
+        if (!roomState.IsActive)
+        {
+            throw new CommandRejectedException("Room is inactive");
+        }
+
+        var selectedEquipment = ReservationCreationRules.NormalizeSelectedEquipment(
+            command.SelectedEquipment, roomState.Equipment);
 
         return new ReservationDraftCreated(
             reservationId,
@@ -90,37 +96,5 @@ public record CreateReservationDraft : ICommandWithHandler<CreateReservationDraf
             command.Purpose,
             selectedEquipment)
             .GetEventWithTags();
-    }
-
-    private static List<string> NormalizeSelectedEquipment(List<string> selectedEquipment, List<string> roomEquipment)
-    {
-        if (selectedEquipment.Count == 0)
-        {
-            return [];
-        }
-
-        var trimmedSelections = selectedEquipment
-            .Where(item => !string.IsNullOrWhiteSpace(item))
-            .Select(item => item.Trim())
-            .ToList();
-
-        if (trimmedSelections.Count == 0)
-        {
-            return [];
-        }
-
-        var roomEquipmentSet = new HashSet<string>(roomEquipment, StringComparer.OrdinalIgnoreCase);
-        var invalidSelections = trimmedSelections
-            .Where(item => !roomEquipmentSet.Contains(item))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (invalidSelections.Count > 0)
-        {
-            throw new CommandRejectedException($"Selected equipment is not available in this room: {string.Join(", ", invalidSelections)}");
-        }
-
-        var selectionSet = new HashSet<string>(trimmedSelections, StringComparer.OrdinalIgnoreCase);
-        return roomEquipment.Where(item => selectionSet.Contains(item)).ToList();
     }
 }

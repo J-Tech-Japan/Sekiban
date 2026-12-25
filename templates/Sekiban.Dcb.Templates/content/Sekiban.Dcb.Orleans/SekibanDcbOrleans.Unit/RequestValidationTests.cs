@@ -63,4 +63,19 @@ public class RequestValidationTests
         Assert.That(KnownProjectorFilter.IsRegistered(domainTypes, registered[0]), Is.True);
         Assert.That(KnownProjectorFilter.IsRegistered(domainTypes, "NoSuchProjector"), Is.False);
     }
+
+    [TestCase(50, true)]
+    [TestCase(-50, true)]
+    [TestCase(99, false)]
+    public async Task Temperature_ValidatesPlainNumber(int value, bool valid)
+    {
+        var command = System.Text.Json.JsonSerializer.Deserialize<Dcb.Domain.Weather.CreateWeatherForecast>(
+            $"{{\"TemperatureC\":{value}}}")!;
+        var domain = DomainType.GetDomainTypes();
+        ISekibanExecutor executor = new InMemoryDcbExecutorForTesting(domain, new InMemoryEventStore(domain.EventTypes));
+        var result = await executor.ExecuteAsync(command with { Location = "Tokyo", Date = new DateOnly(2026, 1, 1) });
+        Assert.That(result.IsSuccess, Is.EqualTo(valid));
+        if (!valid)
+            Assert.That(result.GetException(), Is.TypeOf<SekibanValidationException>());
+    }
 }

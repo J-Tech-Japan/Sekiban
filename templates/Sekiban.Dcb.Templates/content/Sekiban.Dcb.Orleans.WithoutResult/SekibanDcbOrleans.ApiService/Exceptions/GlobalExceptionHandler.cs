@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Validation;
 
 namespace DcbOrleans.WithoutResult.ApiService.Exceptions;
@@ -60,6 +61,14 @@ public class GlobalExceptionHandler : IExceptionHandler
                 Status = StatusCodes.Status409Conflict,
                 Title = "Conflict",
                 Detail = conflict.Message,
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.5.8"
+            },
+
+            Exception concurrency when IsConcurrencyConflict(concurrency) => new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Conflict",
+                Detail = "The data was changed by someone else. Reload and try again.",
                 Type = "https://tools.ietf.org/html/rfc7231#section-6.5.8"
             },
 
@@ -127,6 +136,11 @@ public class GlobalExceptionHandler : IExceptionHandler
 
         return true; // Exception was handled
     }
+
+    internal static bool IsConcurrencyConflict(Exception exception) =>
+        exception is ExpectedTagPositionConflictException
+        || (exception is InvalidOperationException invalid
+            && invalid.Message.StartsWith("Failed to reserve tags:", StringComparison.Ordinal));
 
     private void LogException(Exception exception, int statusCode)
     {

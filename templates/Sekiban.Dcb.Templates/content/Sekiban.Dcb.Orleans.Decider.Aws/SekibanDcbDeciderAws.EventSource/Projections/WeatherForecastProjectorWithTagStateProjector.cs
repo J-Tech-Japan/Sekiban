@@ -50,7 +50,6 @@ public record WeatherForecastProjectorWithTagStateProjector :
         Func<Event, IEnumerable<Guid>> getAffectedItemIds = evt => evt.Payload switch
         {
             WeatherForecastCreated created => new[] { created.ForecastId },
-            WeatherForecastUpdated updated => new[] { updated.ForecastId },
             WeatherForecastDeleted deleted => new[] { deleted.ForecastId },
             LocationNameChanged changed => new[] { changed.ForecastId },
             _ => Enumerable.Empty<Guid>()
@@ -243,7 +242,6 @@ public record WeatherForecastProjectorWithTagStateProjector :
         Func<Event, IEnumerable<Guid>> getAffectedIds = evt => evt.Payload switch
         {
             WeatherForecastCreated created => new[] { created.ForecastId },
-            WeatherForecastUpdated updated => new[] { updated.ForecastId },
             WeatherForecastDeleted deleted => new[] { deleted.ForecastId },
             LocationNameChanged changed => new[] { changed.ForecastId },
             _ => Enumerable.Empty<Guid>()

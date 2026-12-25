@@ -10,20 +10,13 @@ public static class LocationNameChangedDecider
     ///     Validate preconditions for applying LocationNameChanged event
     /// </summary>
     /// <param name="state">Current state</param>
-    /// <param name="newLocationName">New location name to validate</param>
-    /// <exception cref="ApplicationException">When forecast is deleted or location is same</exception>
-    public static void Validate(this WeatherForecastState state, string newLocationName)
+    /// <exception cref="ApplicationException">When forecast is deleted</exception>
+    public static void Validate(this WeatherForecastState state)
     {
         if (state.IsDeleted)
         {
             throw new ApplicationException(
                 $"Cannot change location name for weather forecast {state.ForecastId} because it has been deleted");
-        }
-
-        if (state.Location == newLocationName)
-        {
-            throw new ApplicationException(
-                $"Location name is already '{newLocationName}'");
         }
     }
 

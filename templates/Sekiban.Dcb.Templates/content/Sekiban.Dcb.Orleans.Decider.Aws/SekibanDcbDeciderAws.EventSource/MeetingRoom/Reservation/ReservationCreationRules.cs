@@ -9,6 +9,25 @@ namespace Dcb.EventSource.MeetingRoom.Reservation;
 
 internal static class ReservationCreationRules
 {
+    internal static List<string> NormalizeSelectedEquipment(List<string> selectedEquipment, List<string> roomEquipment)
+    {
+        var catalog = roomEquipment
+            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .Select(item => item.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        foreach (var item in selectedEquipment.Where(item => !string.IsNullOrWhiteSpace(item))
+                     .Select(item => item.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!catalog.TryGetValue(item, out var spelling))
+            {
+                throw new CommandRejectedException($"Selected equipment is not available in this room: {item}");
+            }
+            result.Add(spelling);
+        }
+        return result;
+    }
+
     /// <param name="organizerIsAdmin">
     ///     Whether the organizer (the acting user) is an administrator, from the authenticated role.
     ///     Administrators are exempt from the booking window and the monthly limit.
@@ -23,7 +42,7 @@ internal static class ReservationCreationRules
             var monthTag = UserMonthlyReservationTag.FromStartTime(organizerId, startTime);
             var monthlyStateTyped = await context.GetStateAsync<UserMonthlyReservationProjector>(monthTag);
             var monthlyState = monthlyStateTyped.Payload as UserMonthlyReservationState ?? UserMonthlyReservationState.Empty;
-            if (monthlyState.ActiveRequestCount >= monthlyLimit)
+            if (monthlyState.RequestsCountedTowardLimit >= monthlyLimit)
             {
                 throw new CommandRejectedException($"Monthly reservation limit exceeded ({monthlyLimit}).");
             }

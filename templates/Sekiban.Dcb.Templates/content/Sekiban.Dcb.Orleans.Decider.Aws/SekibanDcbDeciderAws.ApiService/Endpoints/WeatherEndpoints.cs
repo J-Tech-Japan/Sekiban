@@ -20,18 +20,12 @@ public static class WeatherEndpoints
         group.MapGet("/", GetWeatherForecastListAsync)
             .WithName("GetWeatherForecast");
 
-        group.MapGet("/generic", GetWeatherForecastListGenericAsync)
-            .WithName("GetWeatherForecastGeneric");
-
         group.MapGet("/single", GetWeatherForecastListSingleAsync)
             .WithName("GetWeatherForecastSingle");
 
         // Count endpoints
         group.MapGet("/count", GetWeatherForecastCountAsync)
             .WithName("GetWeatherForecastCount");
-
-        group.MapGet("/generic/count", GetWeatherForecastCountGenericAsync)
-            .WithName("GetWeatherForecastCountGeneric");
 
         group.MapGet("/single/count", GetWeatherForecastCountSingleAsync)
             .WithName("GetWeatherForecastCountSingle");
@@ -40,18 +34,12 @@ public static class WeatherEndpoints
         group.MapGet("/status", GetWeatherForecastStatusAsync)
             .WithName("GetWeatherForecastStatus");
 
-        group.MapGet("/generic/status", GetWeatherForecastGenericStatusAsync)
-            .WithName("GetWeatherForecastGenericStatus");
-
         group.MapGet("/single/status", GetWeatherForecastSingleStatusAsync)
             .WithName("GetWeatherForecastSingleStatus");
 
         // Event statistics endpoints
         group.MapGet("/event-statistics", GetEventDeliveryStatisticsAsync)
             .WithName("GetEventDeliveryStatistics");
-
-        group.MapGet("/generic/event-statistics", GetEventDeliveryStatisticsGenericAsync)
-            .WithName("GetEventDeliveryStatisticsGeneric");
 
         group.MapGet("/single/event-statistics", GetEventDeliveryStatisticsSingleAsync)
             .WithName("GetEventDeliveryStatisticsSingle");
@@ -79,24 +67,6 @@ public static class WeatherEndpoints
         pageNumber ??= 1;
         pageSize ??= 100;
         var query = new GetWeatherForecastListQuery
-        {
-            WaitForSortableUniqueId = waitForSortableUniqueId,
-            PageNumber = pageNumber,
-            PageSize = pageSize
-        };
-        var result = await executor.QueryAsync(query);
-        return Results.Ok(result.Items);
-    }
-
-    private static async Task<IResult> GetWeatherForecastListGenericAsync(
-        [FromQuery] string? waitForSortableUniqueId,
-        [FromQuery] int? pageNumber,
-        [FromQuery] int? pageSize,
-        [FromServices] ISekibanExecutor executor)
-    {
-        pageNumber ??= 1;
-        pageSize ??= 100;
-        var query = new GetWeatherForecastListGenericQuery
         {
             WaitForSortableUniqueId = waitForSortableUniqueId,
             PageNumber = pageNumber,
@@ -141,24 +111,6 @@ public static class WeatherEndpoints
         });
     }
 
-    private static async Task<IResult> GetWeatherForecastCountGenericAsync(
-        [FromQuery] string? waitForSortableUniqueId,
-        [FromServices] ISekibanExecutor executor)
-    {
-        var query = new GetWeatherForecastCountGenericQuery
-        {
-            WaitForSortableUniqueId = waitForSortableUniqueId
-        };
-        var countResult = await executor.QueryAsync(query);
-        return Results.Ok(new
-        {
-            safeVersion = countResult.SafeVersion,
-            unsafeVersion = countResult.UnsafeVersion,
-            totalCount = countResult.TotalCount,
-            isGeneric = true
-        });
-    }
-
     private static async Task<IResult> GetWeatherForecastCountSingleAsync(
         [FromQuery] string? waitForSortableUniqueId,
         [FromServices] ISekibanExecutor executor)
@@ -186,15 +138,6 @@ public static class WeatherEndpoints
         return Results.Ok(status);
     }
 
-    private static async Task<IResult> GetWeatherForecastGenericStatusAsync(
-        [FromServices] IServiceIdProvider serviceIdProvider,
-        [FromServices] IClusterClient client)
-    {
-        var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceIdProvider.GetCurrentServiceId(), "WeatherForecastProjection"));
-        var status = await grain.GetStatusAsync();
-        return Results.Ok(status);
-    }
-
     private static async Task<IResult> GetWeatherForecastSingleStatusAsync(
         [FromServices] IServiceIdProvider serviceIdProvider,
         [FromServices] IClusterClient client)
@@ -205,15 +148,6 @@ public static class WeatherEndpoints
     }
 
     private static async Task<IResult> GetEventDeliveryStatisticsAsync(
-        [FromServices] IServiceIdProvider serviceIdProvider,
-        [FromServices] IClusterClient client)
-    {
-        var grain = client.GetGrain<IMultiProjectionGrain>(ServiceIdGrainKey.Build(serviceIdProvider.GetCurrentServiceId(), "WeatherForecastProjection"));
-        var stats = await grain.GetEventDeliveryStatisticsAsync();
-        return Results.Ok(stats);
-    }
-
-    private static async Task<IResult> GetEventDeliveryStatisticsGenericAsync(
         [FromServices] IServiceIdProvider serviceIdProvider,
         [FromServices] IClusterClient client)
     {

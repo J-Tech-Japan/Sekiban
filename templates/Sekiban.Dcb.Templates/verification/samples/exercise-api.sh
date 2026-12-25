@@ -5,15 +5,11 @@
 #   API_BASE   e.g. http://localhost:5141 (sekiban-dcb-orleans: http://localhost:5010)
 #   OUT_PREFIX file prefix for results (default ./api); writes <prefix>.log, <prefix>.tsv, <prefix>.ids
 #   MODE       full (default) | subset  (subset = create/enroll/read/projection/MV only, for other storage modes)
-# env TEMP_FORMAT=int (default) | object
-#   sekiban-dcb-orleans takes temperatureC as {"value":n} and clamps it to -50..50; the WithoutResult templates take a
-#   plain integer and reject values outside -50..50 with 400.
 # Exit code = number of failed expectations (0 on a correct app). Uses `curl -q` (ignores ~/.curlrc) and retries 503.
-B=${1:?api base}; P=${2:-./api}; MODE=${3:-full}; TF=${TEMP_FORMAT:-int}
+B=${1:?api base}; P=${2:-./api}; MODE=${3:-full}
 LOG=$P.log; TSV=$P.tsv; : > "$LOG"; : > "$TSV"
 FAILS=0
 u() { uuidgen | tr 'A-Z' 'a-z'; }
-t() { if [ "$TF" = object ]; then echo "{\"value\":$1}"; else echo "$1"; fi; }
 # req METHOD PATH [BODY] -> sets CODE, BODY_OUT (retries 503 up to 15 times)
 req() {
   local m=$1 p=$2 d=${3:-} i out args=(-q -s -m 60 -w '\n%{http_code}' -X "$1")
@@ -121,39 +117,28 @@ eventually "MV enrollments for C in Art (after drop / re-enroll)" "/api/mv/enrol
 fi
 
 # ---------- weather ----------
-check "create forecast Tokyo" 200 POST /api/inputweatherforecast "{\"forecastId\":\"$FID\",\"location\":\"Tokyo\",\"date\":\"2026-11-20\",\"temperatureC\":$(t 18),\"summary\":\"Mild\"}" '"success":true'
-if [ "$TF" = object ]; then
-  check "create forecast Osaka (no id, temp 99 clamps to 50)" 200 POST /api/inputweatherforecast "{\"location\":\"Osaka\",\"date\":\"2026-11-21\",\"temperatureC\":$(t 99),\"summary\":\"Hot\"}" '"success":true'
-  OSAKA_TEMP=50
-else
-  check "FAIL forecast temp 99 out of Range(-50,50)" 400 POST /api/inputweatherforecast "{\"location\":\"Osaka\",\"date\":\"2026-11-21\",\"temperatureC\":99,\"summary\":\"Hot\"}"
-  check "create forecast Osaka (no id, temp 35)" 200 POST /api/inputweatherforecast "{\"location\":\"Osaka\",\"date\":\"2026-11-21\",\"temperatureC\":35,\"summary\":\"Hot\"}" '"success":true'
-  OSAKA_TEMP=35
-fi
+check "create forecast Tokyo" 200 POST /api/inputweatherforecast "{\"forecastId\":\"$FID\",\"location\":\"Tokyo\",\"date\":\"2026-11-20\",\"temperatureC\":18,\"summary\":\"Mild\"}" '"success":true'
+check "FAIL forecast temp 99 out of Range(-50,50)" 400 POST /api/inputweatherforecast "{\"location\":\"Osaka\",\"date\":\"2026-11-21\",\"temperatureC\":99,\"summary\":\"Hot\"}"
+check "create forecast Osaka (no id, temp 35)" 200 POST /api/inputweatherforecast "{\"location\":\"Osaka\",\"date\":\"2026-11-21\",\"temperatureC\":35,\"summary\":\"Hot\"}" '"success":true'
 FID2=$(echo "$BODY_OUT" | sed -n 's/.*"aggregateId":"\([0-9a-f-]*\)".*/\1/p'); echo "FID2=$FID2" >> "$P.ids"
 check "change location Tokyo->Kyoto" 200 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"Kyoto\"}" '"success":true'
 W_SORT=$(sortable)
 eventually "weatherforecast list shows Kyoto" "/api/weatherforecast?waitForSortableUniqueId=$W_SORT" "Kyoto"
 eventually "weatherforecastgeneric list shows Kyoto" "/api/weatherforecastgeneric?waitForSortableUniqueId=$W_SORT" "Kyoto"
 eventually "weatherforecastsingle list shows Kyoto" "/api/weatherforecastsingle?waitForSortableUniqueId=$W_SORT" "Kyoto"
-check "Osaka temperature $OSAKA_TEMP listed" 200 GET "/api/weatherforecast?pageSize=500" "" "\"temperatureC\":$OSAKA_TEMP"
+check "Osaka temperature 35 listed" 200 GET "/api/weatherforecast?pageSize=500" "" "\"temperatureC\":35"
 check "weatherforecast count" 200 GET "/api/weatherforecast/count?waitForSortableUniqueId=$W_SORT" "" totalCount
 check "weatherforecastgeneric count" 200 GET /api/weatherforecastgeneric/count "" totalCount
 check "weatherforecastsingle count" 200 GET /api/weatherforecastsingle/count "" totalCount
 eventually "UWMV shows Kyoto" "/api/weatherforecast-uwmv" "Kyoto"
 check "UWMV diagnostics" 200 GET /api/weatherforecast-uwmv/diagnostics "" safeCount
 if [ "$MODE" = full ]; then
-check "FAIL dup forecast id" 400 POST /api/inputweatherforecast "{\"forecastId\":\"$FID\",\"location\":\"Tokyo\",\"date\":\"2026-11-20\",\"temperatureC\":$(t 18)}" "already exists"
-check "FAIL forecast empty location" 400 POST /api/inputweatherforecast "{\"location\":\"\",\"date\":\"2026-11-20\",\"temperatureC\":$(t 18)}"
-check "FAIL forecast summary >200" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":$(t 18),\"summary\":\"$(printf 'a%.0s' $(seq 1 210))\"}"
-check "FAIL forecast bad date" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-13-45\",\"temperatureC\":$(t 18)}"
-if [ "$TF" = object ]; then
-  check "FAIL plain-number temperatureC (contract is {value:n})" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":18}"
-  check "FAIL forecast temperature as string" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":{\"value\":\"hot\"}}"
-else
-  check "FAIL object temperatureC (contract is a plain integer)" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":{\"value\":18}}"
-  check "FAIL forecast temperature as string" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":\"hot\"}"
-fi
+check "FAIL dup forecast id" 400 POST /api/inputweatherforecast "{\"forecastId\":\"$FID\",\"location\":\"Tokyo\",\"date\":\"2026-11-20\",\"temperatureC\":18}" "already exists"
+check "FAIL forecast empty location" 400 POST /api/inputweatherforecast "{\"location\":\"\",\"date\":\"2026-11-20\",\"temperatureC\":18}"
+check "FAIL forecast summary >200" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":18,\"summary\":\"$(printf 'a%.0s' $(seq 1 210))\"}"
+check "FAIL forecast bad date" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-13-45\",\"temperatureC\":18}"
+check "FAIL object temperatureC (contract is a plain integer)" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":{\"value\":18}}"
+check "FAIL forecast temperature as string" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":\"hot\"}"
 check "change location to the same name" "200|400" POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"Kyoto\"}"
 check "FAIL change location missing forecast" 400 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$NOFID\",\"newLocationName\":\"Nowhere\"}" "does not exist"
 check "FAIL change location empty name" 400 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"\"}"
@@ -173,8 +158,8 @@ for x in weatherforecast weatherforecastgeneric weatherforecastsingle; do
   check "$x status" 200 GET "/api/$x/status"
 done
 # A forecast without the optional summary must not stop the UWMV catch-up (fixed in 11.0.1-preview02 / 10.25.1).
-check "create forecast without summary (optional field)" 200 POST /api/inputweatherforecast "{\"location\":\"NoSummaryTown\",\"date\":\"2026-11-23\",\"temperatureC\":$(t 7)}" '"success":true'
-check "create forecast after the null-summary one" 200 POST /api/inputweatherforecast "{\"location\":\"AfterNullTown\",\"date\":\"2026-11-24\",\"temperatureC\":$(t 8),\"summary\":\"Cool\"}" '"success":true'
+check "create forecast without summary (optional field)" 200 POST /api/inputweatherforecast "{\"location\":\"NoSummaryTown\",\"date\":\"2026-11-23\",\"temperatureC\":7}" '"success":true'
+check "create forecast after the null-summary one" 200 POST /api/inputweatherforecast "{\"location\":\"AfterNullTown\",\"date\":\"2026-11-24\",\"temperatureC\":8,\"summary\":\"Cool\"}" '"success":true'
 eventually "projection list shows NoSummaryTown" "/api/weatherforecast?pageSize=500" NoSummaryTown
 eventually "UWMV shows NoSummaryTown (null summary)" /api/weatherforecast-uwmv NoSummaryTown
 eventually "UWMV shows the forecast created after it" /api/weatherforecast-uwmv AfterNullTown

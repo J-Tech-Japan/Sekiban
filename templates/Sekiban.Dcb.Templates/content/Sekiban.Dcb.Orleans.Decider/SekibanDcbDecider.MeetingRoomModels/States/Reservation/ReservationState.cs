@@ -12,7 +12,6 @@ namespace Dcb.MeetingRoomModels.States.Reservation;
 [JsonDerivedType(typeof(ReservationConfirmed), nameof(ReservationConfirmed))]
 [JsonDerivedType(typeof(ReservationCancelled), nameof(ReservationCancelled))]
 [JsonDerivedType(typeof(ReservationRejected), nameof(ReservationRejected))]
-[JsonDerivedType(typeof(ReservationExpired), nameof(ReservationExpired))]
 public abstract record ReservationState : ITagStatePayload
 {
     public static ReservationState Empty => new ReservationEmpty();
@@ -114,17 +113,5 @@ public abstract record ReservationState : ITagStatePayload
         DateTime RejectedAt) : ReservationState
     {
         public ReservationRejected() : this(Guid.Empty, Guid.Empty, Guid.Empty, string.Empty, DateTime.MinValue, DateTime.MinValue, string.Empty, [], Guid.Empty, null, string.Empty, DateTime.MinValue) { }
-    }
-
-    /// <summary>
-    ///     Expired state - reservation hold or approval expired
-    /// </summary>
-    public record ReservationExpired(
-        Guid ReservationId,
-        Guid RoomId,
-        string ExpiredReason,
-        DateTime ExpiredAt) : ReservationState
-    {
-        public ReservationExpired() : this(Guid.Empty, Guid.Empty, string.Empty, DateTime.MinValue) { }
     }
 }
