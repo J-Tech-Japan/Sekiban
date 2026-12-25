@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -674,6 +675,9 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
                         await using var tagCmd = connection.CreateCommand();
                         tagCmd.Transaction = (SqliteTransaction)transaction;
                         tagCmd.CommandText = $"""
+                            DELETE FROM dcb_tags
+                            WHERE ServiceId = {ParamServiceId} AND Tag = @tag
+                              AND SortableUniqueId = @sortableUniqueId AND EventId = @eventId;
                             INSERT INTO dcb_tags (ServiceId, Tag, TagGroup, SortableUniqueId, EventId, EventType, CreatedAt)
                             VALUES ({ParamServiceId}, @tag, @tagGroup, @sortableUniqueId, @eventId, @eventType, @createdAt)
                             """;
@@ -1019,9 +1023,12 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
                 SchemaVersion = GetMetaValue(connection, SchemaVersionKey) ?? "",
                 TotalCountAtFetch = long.TryParse(GetMetaValue(connection, "totalCountAtFetch"), out var count) ? count : 0,
                 LastCachedSortableUniqueId = GetMetaValue(connection, "lastCachedSortableUniqueId"),
-                LastSafeWindowUtc = DateTime.TryParse(GetMetaValue(connection, "lastSafeWindowUtc"), out var dt) ? dt : null,
-                CreatedUtc = DateTime.TryParse(GetMetaValue(connection, "createdUtc"), out var created) ? created : DateTime.UtcNow,
-                UpdatedUtc = DateTime.TryParse(GetMetaValue(connection, "updatedUtc"), out var updated) ? updated : DateTime.UtcNow
+                LastSafeWindowUtc = DateTime.TryParse(GetMetaValue(connection, "lastSafeWindowUtc"),
+                    CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var dt) ? dt : null,
+                CreatedUtc = DateTime.TryParse(GetMetaValue(connection, "createdUtc"),
+                    CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var created) ? created : DateTime.UtcNow,
+                UpdatedUtc = DateTime.TryParse(GetMetaValue(connection, "updatedUtc"),
+                    CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var updated) ? updated : DateTime.UtcNow
             };
         }
         catch (Exception ex)
@@ -1362,8 +1369,27 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
         }
     }
 
-    public async Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
-        (await ReadEventAsync(eventId))?.ToSerializableEvent(_eventTypes);
+    public async Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId)
+    {
+        var serviceId = CurrentServiceId;
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT Id, SortableUniqueId, EventType, PayloadJson, TagsJson, Timestamp, CausationId, CorrelationId, ExecutedUser
+            FROM dcb_events
+            WHERE ServiceId = {ParamServiceId} AND Id = @id
+            """;
+        cmd.Parameters.AddWithValue(ParamServiceId, serviceId);
+        cmd.Parameters.AddWithValue("@id", eventId.ToString());
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            return null;
+        }
+
+        return ReadSerializableEvent(reader) ?? throw new KeyNotFoundException($"Event not found: {eventId}");
+    }
 
     public async Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
         IEnumerable<SerializableEvent> events)
@@ -1420,6 +1446,9 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
                         await using var tagCmd = connection.CreateCommand();
                         tagCmd.Transaction = (SqliteTransaction)transaction;
                         tagCmd.CommandText = $"""
+                            DELETE FROM dcb_tags
+                            WHERE ServiceId = {ParamServiceId} AND Tag = @tag
+                              AND SortableUniqueId = @sortableUniqueId AND EventId = @eventId;
                             INSERT INTO dcb_tags (ServiceId, Tag, TagGroup, SortableUniqueId, EventId, EventType, CreatedAt)
                             VALUES ({ParamServiceId}, @tag, @tagGroup, @sortableUniqueId, @eventId, @eventType, @createdAt)
                             """;

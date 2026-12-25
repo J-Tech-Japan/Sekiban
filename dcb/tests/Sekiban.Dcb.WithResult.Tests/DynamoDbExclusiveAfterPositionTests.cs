@@ -6,6 +6,7 @@ using Dcb.Domain.Student;
 using Microsoft.Extensions.Options;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.DynamoDB;
+using Sekiban.Dcb.DynamoDB.Models;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Storage;
@@ -44,6 +45,96 @@ public class DynamoDbExclusiveAfterPositionTests
         new EventMetadata(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "test"),
         new List<string>());
 
+    private static DynamoDbEventStore CreateStore(out FakeDynamoDb fake, int shards = 1)
+    {
+        var client = DispatchProxy.Create<IAmazonDynamoDB, FakeDynamoDb>();
+        fake = (FakeDynamoDb)client;
+        var options = new DynamoDbEventStoreOptions
+        {
+            AutoCreateTables = false, WriteShardCount = shards, QueryPageSize = 2,
+            ReadProgressCallback = fake.RecordProgress
+        };
+        return new DynamoDbEventStore(new DynamoDbContext(client, Options.Create(options)),
+            DomainType.GetDomainTypes().EventTypes, new FixedServiceIdProvider("svc"));
+    }
+
+    [Fact]
+    public async Task SerializedReadPreservesUnknownPayload()
+    {
+        var store = CreateStore(out _);
+        Assert.Null(await store.ReadSerializableEventAsync(Guid.NewGuid()));
+        var written = new SerializableEvent("""{ "extra": 42 }"""u8.ToArray(),
+            SortableUniqueId.Generate(DateTime.UtcNow, Guid.NewGuid()), Guid.NewGuid(),
+            new EventMetadata("c", "c", "test"), [], "FutureEvent");
+        await store.WriteSerializableEventsAsync([written]);
+        Assert.Equal(written.Payload, (await store.ReadSerializableEventAsync(written.Id))!.Payload);
+    }
+
+    [Theory]
+    [InlineData("Z")]
+    [InlineData("+00:00")]
+    public async Task TagTimesAreUtc(string suffix)
+    {
+        var store = CreateStore(out var fake);
+        fake.TagTime = "2026-01-01T00:00:00" + suffix;
+        var tag = Assert.Single(await store.GetAllTagsAsync("Student"));
+        foreach (var time in new[] { tag.FirstEventAt!.Value, tag.LastEventAt!.Value })
+        {
+            Assert.Equal(DateTimeKind.Utc, time.Kind);
+            Assert.Equal(BaseTime, time);
+        }
+    }
+
+    [Theory]
+    [InlineData("Z")]
+    [InlineData("+00:00")]
+    public async Task ProjectionTimesAreUtc(string suffix)
+    {
+        var client = DispatchProxy.Create<IAmazonDynamoDB, FakeDynamoDb>();
+        var context = new DynamoDbContext(client, Options.Create(new DynamoDbEventStoreOptions { AutoCreateTables = false }));
+        var store = new DynamoMultiProjectionStateStore(context, new FixedServiceIdProvider("svc"));
+        var timestamp = "2026-01-01T00:00:00" + suffix;
+        var state = new DynamoMultiProjectionState { CreatedAt = timestamp, UpdatedAt = timestamp };
+        ((FakeDynamoDb)client).State = state;
+        var record = state.ToRecord();
+        var info = Assert.Single(await store.ListAllAsync());
+        foreach (var time in new[] { record.CreatedAt, record.UpdatedAt, info.UpdatedAt })
+        {
+            Assert.Equal(DateTimeKind.Utc, time.Kind);
+            Assert.Equal(BaseTime, time);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    public async Task ShardLimits(int shards, bool serialized)
+    {
+        var store = CreateStore(out var fake, shards);
+        var events = Enumerable.Range(0, 20).Select(i =>
+            Ev(SortableUniqueId.Generate(BaseTime.AddSeconds(i), Guid.Empty))).ToList();
+        await store.WriteEventsAsync(events);
+        var ids = serialized
+            ? (await store.ReadAllSerializableEventsAsync(null, 3)).Select(e => e.Id)
+            : (await store.ReadAllEventsAsync(null, 3)).Select(e => e.Id);
+        Assert.Equal(events.Take(3).Select(e => e.Id), ids);
+        Assert.Equal(shards, fake.Limits.Count);
+        Assert.All(fake.Limits.Values, limits => Assert.Equal([2, 1], limits));
+        Assert.Equal(Enumerable.Repeat(new long[] { 2, 3 }, shards).SelectMany(x => x), fake.Progress);
+    }
+
+    [Fact]
+    public async Task NonPositiveLimitsReturnEmpty()
+    {
+        var store = CreateStore(out var fake);
+        await store.WriteEventsAsync([Ev(P1)]);
+        Assert.Empty(await store.ReadAllEventsAsync(null, 0));
+        Assert.Empty(await store.ReadAllSerializableEventsAsync(null, -1));
+        Assert.DoesNotContain(fake.Limits.Values.SelectMany(x => x), limit => limit <= 0);
+    }
+
     [Fact]
     public async Task ReadAllEventsAsync_AfterPosition_ExcludesTheEventAtThePosition()
     {
@@ -77,6 +168,12 @@ public class DynamoDbExclusiveAfterPositionTests
     {
         private readonly List<Dictionary<string, AttributeValue>> _items = new();
 
+        internal DynamoMultiProjectionState? State;
+        internal string? TagTime;
+        internal readonly Dictionary<string, List<int>> Limits = new();
+        internal readonly List<long> Progress = [];
+        internal void RecordProgress(long count, double consumed) => Progress.Add(count);
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var name = targetMethod?.Name ?? string.Empty;
@@ -107,6 +204,18 @@ public class DynamoDbExclusiveAfterPositionTests
                     }
                     return Task.FromResult(new BatchWriteItemResponse { UnprocessedItems = new() });
 
+                case ScanRequest:
+                    return Task.FromResult(new ScanResponse { Items = [State!.ToAttributeValues()] });
+                case GetItemRequest get:
+                    return Task.FromResult(new GetItemResponse
+                    {
+                        Item = _items.SingleOrDefault(item => get.Key.All(k => item[k.Key].S == k.Value.S))
+                    });
+                case QueryRequest when TagTime != null:
+                    return Task.FromResult(new QueryResponse
+                    {
+                        Items = [new() { ["eventId"] = new() { S = "id" }, ["createdAt"] = new() { S = TagTime }, ["tagString"] = new() { S = "Student:1" } }]
+                    });
                 case QueryRequest query when name == nameof(IAmazonDynamoDB.QueryAsync):
                     return Task.FromResult(ExecuteQuery(query));
             }
@@ -134,11 +243,18 @@ public class DynamoDbExclusiveAfterPositionTests
             }
 
             var ordered = rows.OrderBy(item => item["sortableUniqueId"].S, StringComparer.Ordinal).ToList();
+            var start = int.Parse(query.ExclusiveStartKey?["offset"].N ?? "0");
+            var limit = query.Limit!.Value;
+            if (!Limits.ContainsKey(pk)) Limits[pk] = [];
+            Limits[pk].Add(limit);
+            var page = ordered.Skip(start).Take(limit).ToList();
             return new QueryResponse
             {
-                Items = ordered,
-                Count = ordered.Count,
-                LastEvaluatedKey = new Dictionary<string, AttributeValue>()   // empty => single page
+                Items = page,
+                Count = page.Count,
+                LastEvaluatedKey = start + page.Count < ordered.Count
+                    ? new() { ["offset"] = new() { N = (start + page.Count).ToString() } }
+                    : new()
             };
         }
 

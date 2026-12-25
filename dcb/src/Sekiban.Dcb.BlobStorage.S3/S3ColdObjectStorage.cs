@@ -1,3 +1,4 @@
+using System.Net;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Logging;
@@ -88,15 +89,6 @@ public sealed class S3ColdObjectStorage : IColdObjectStorage
 
     public async Task<bool> PutAsync(string path, Stream data, string? expectedETag, CancellationToken ct)
     {
-        if (expectedETag is not null)
-        {
-            // S3 PutObject does not provide atomic destination If-Match semantics.
-            // Failing with NotSupported avoids false safety from non-atomic check-then-put.
-            throw new NotSupportedException(
-                "S3ColdObjectStorage does not support atomic expectedETag writes. " +
-                "Use AzureBlobColdObjectStorage for optimistic concurrency paths.");
-        }
-
         try
         {
             var key = BuildKey(path);
@@ -114,6 +106,11 @@ public sealed class S3ColdObjectStorage : IColdObjectStorage
                 ContentType = "application/octet-stream"
             };
 
+            if (!string.IsNullOrWhiteSpace(expectedETag))
+            {
+                request.IfMatch = expectedETag;
+            }
+
             if (_enableEncryption)
             {
                 request.ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256;
@@ -121,6 +118,11 @@ public sealed class S3ColdObjectStorage : IColdObjectStorage
 
             await _s3Client.PutObjectAsync(request, ct).ConfigureAwait(false);
             return true;
+        }
+        catch (AmazonS3Exception ex) when (!string.IsNullOrWhiteSpace(expectedETag)
+            && ex.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict or HttpStatusCode.NotFound)
+        {
+            throw new InvalidOperationException($"Conditional write failed at {path}", ex);
         }
         catch (Exception ex)
         {
@@ -169,6 +171,20 @@ public sealed class S3ColdObjectStorage : IColdObjectStorage
         try
         {
             var key = BuildKey(path);
+            // The existence check and delete are not atomic.
+            try
+            {
+                await _s3Client.GetObjectMetadataAsync(new GetObjectMetadataRequest
+                {
+                    BucketName = _bucketName,
+                    Key = key
+                }, ct).ConfigureAwait(false);
+            }
+            catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                return false;
+            }
+
             await _s3Client.DeleteObjectAsync(new DeleteObjectRequest
             {
                 BucketName = _bucketName,

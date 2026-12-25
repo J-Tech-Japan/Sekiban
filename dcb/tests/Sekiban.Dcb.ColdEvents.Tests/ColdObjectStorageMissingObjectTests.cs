@@ -19,6 +19,15 @@ public sealed class ColdObjectStorageMissingObjectTests : IDisposable
         _ => new JsonlColdObjectStorage(Path.Combine(_root, "jsonl"))
     };
 
+    [Fact]
+    public async Task DuckDbDeleteOnlySucceedsOnce()
+    {
+        var storage = Create("duckdb");
+        await storage.PutAsync("key", [1], null, default);
+        Assert.True(await storage.DeleteAsync("key", default));
+        Assert.False(await storage.DeleteAsync("key", default));
+    }
+
     [Theory]
     [MemberData(nameof(DatabaseStorages))]
     public async Task DatabaseStorage_MissingObject_IsNull_AndOpenReadThrowsKeyNotFound(string kind)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Sekiban.Dcb.DynamoDB.Models;
@@ -245,7 +246,8 @@ public partial class DynamoMultiProjectionStateStore :
                     doc.ProjectorName,
                     doc.ProjectorVersion,
                     doc.EventsProcessed,
-                    DateTime.TryParse(doc.UpdatedAt, out var updated) ? updated : DateTime.UtcNow,
+                    DateTime.TryParse(doc.UpdatedAt,
+                        CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var updated) ? updated : DateTime.UtcNow,
                     doc.OriginalSizeBytes,
                     doc.CompressedSizeBytes,
                     doc.LastSortableUniqueId));

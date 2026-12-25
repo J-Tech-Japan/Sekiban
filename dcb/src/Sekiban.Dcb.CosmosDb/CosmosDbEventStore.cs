@@ -483,6 +483,12 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
     /// <remarks>Returns <c>null</c> when no event with <paramref name="eventId" /> exists.</remarks>
     public async Task<Event?> ReadEventAsync(Guid eventId)
     {
+        var row = await ReadEventDocumentAsync(eventId).ConfigureAwait(false);
+        return row == null ? null : ToEvent(row);
+    }
+
+    private async Task<CosmosEvent?> ReadEventDocumentAsync(Guid eventId)
+    {
         try
         {
             var eventIdStr = eventId.ToString();
@@ -501,7 +507,7 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
                 throw new UnauthorizedAccessException($"Event {eventId} does not belong to service {serviceId}");
             }
 
-            return ToEvent(cosmosEvent);
+            return cosmosEvent;
         }
         catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
@@ -1144,8 +1150,11 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
     /// <summary>
     ///     Reads a single event as <see cref="SerializableEvent" /> without exposing typed payload conversion to callers.
     /// </summary>
-    public async Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
-        (await ReadEventAsync(eventId).ConfigureAwait(false))?.ToSerializableEvent(_eventTypes);
+    public async Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId)
+    {
+        var row = await ReadEventDocumentAsync(eventId).ConfigureAwait(false);
+        return row == null ? null : ToSerializableEvent(row);
+    }
 
     /// <summary>
     ///     Writes pre-serialized events and associated tags.
