@@ -402,7 +402,7 @@ public class MvProjectionStatusPublicationTests
     {
         var store = new InMemoryMultiProjectionStateStore(new FixedServiceIdProvider(ServiceId));
         var options = StatusOptions();
-        options.HeartbeatInterval = TimeSpan.FromMilliseconds(500);
+        options.HeartbeatInterval = TimeSpan.FromSeconds(3);
         var publisher = new MvProjectionStatusPublisher(store, options, NullLogger<MvProjectionStatusPublisher>.Instance);
         var executor = new ObservingExecutor(new MvProjectionStatusSnapshot(MvCheckpointTruth.KnownZero(), MvStatus.Active, 1));
         using var worker = new MvCatchUpWorker(new StubHostFactory(true), executor,
