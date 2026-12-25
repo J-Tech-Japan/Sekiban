@@ -125,7 +125,7 @@ public class NativeTagStateProjectionPrimitiveTests
         return accumulator.GetSerializedState();
     }
 
-    private static List<SerializableEvent> BuildSerializedEvents(params int[] increments)
+    internal static List<SerializableEvent> BuildSerializedEvents(params int[] increments)
     {
         var eventTypes = new SimpleEventTypes();
         eventTypes.RegisterEventType<CounterIncremented>();

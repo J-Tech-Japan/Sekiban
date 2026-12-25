@@ -43,7 +43,6 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     // bounded scalar receipt state so a burst cannot become an unbounded in-memory event queue.
     private int _pendingStreamHintCount;
     private string? _pendingStreamMaximumSortableUniqueId;
-    private DateTimeOffset? _lastStreamHintReceivedAt;
     private IAsyncStream<SerializableEvent>? _stream;
     private StreamSubscriptionHandle<SerializableEvent>? _streamHandle;
     private bool _subscriptionStarting;
@@ -371,11 +370,6 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _isCatchUpActive = true;
             _needsImmediateCatchUp = true;
             _consecutiveEmptyBatches = 0;
-            _consecutiveCatchUpFailures = 0;
-            _catchUpHalted = false;
-            _safeNoProgressSince = null;
-            _safeNoProgressPosition = null;
-            _needsLifecycleSettlement = true;
             _activeStatusRestoreAttempts = 0;
             _statusMarkedCatchingUp = false;
             _lastCatchUpStartedAt = UtcNow();
@@ -563,8 +557,13 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         // makes NeedsImmediateCatchUp effective on the very first cycle.
         _catchUpTimer = this.RegisterGrainTimer(
             _ => ProcessCatchUpTickAsync(),
-            TimeSpan.Zero,
-            _options.PollInterval);
+            new GrainTimerCreationOptions
+            {
+                DueTime = TimeSpan.Zero,
+                Period = _options.PollInterval,
+                KeepAlive = true,
+                Interleave = false
+            });
     }
 
     private void StartStatusTimer()
@@ -1044,7 +1043,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 }
                 catch (NotSupportedException ex) when (!_retirementObserved && !IsRetired)
                 {
-                    EndCatchUpAfterActiveStatusRestoreFailure(
+                    HaltCatchUp(
                         $"Serving materialized-view status restoration is unsupported: {ex.Message}");
                     return;
                 }
@@ -1069,7 +1068,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                             $"{error} Outer catch-up retry bound exhausted after {attempt} attempts.";
                     }
 
-                    EndCatchUpAfterActiveStatusRestoreFailure(error);
+                    HaltCatchUp(error);
                     return;
                 }
 
@@ -1142,11 +1141,6 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         restoration.FailureReason != MvActivationFailureReason.RetryExhausted &&
         (restoration.IsRetryableConcurrency ||
          restoration.FailureReason is MvActivationFailureReason.ExpectedActiveConflict or MvActivationFailureReason.ExpectedGenerationConflict);
-
-    private void EndCatchUpAfterActiveStatusRestoreFailure(string error)
-    {
-        HaltCatchUp(error);
-    }
 
     private bool RecordSafeNoProgress()
     {
@@ -1266,7 +1260,6 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
         {
             _pendingStreamMaximumSortableUniqueId = batchMaxSortableUniqueId;
         }
-        _lastStreamHintReceivedAt = UtcNow();
 
         var afterReceiptHook = Volatile.Read(ref s_afterStreamReceiptTestHook);
         if (afterReceiptHook?.Invoke(this) == true)
@@ -1313,7 +1306,6 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
 
         _pendingStreamHintCount = 0;
         _pendingStreamMaximumSortableUniqueId = null;
-        _lastStreamHintReceivedAt = null;
         return consumedMaximum;
     }
 

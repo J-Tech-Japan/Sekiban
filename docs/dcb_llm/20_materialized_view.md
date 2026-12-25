@@ -448,6 +448,12 @@ The hosted worker uses the same central initialization gate. In verify-only mode
 status and waits for the configured retry interval until verification succeeds; after success it stops instead of
 silently entering a mutating catch-up lifecycle. It never falls back to ensure mode.
 
+During catch-up, the hosted worker stops only the view that reaches `MaxConsecutiveFailuresBeforeStop` or throws
+`NotSupportedException` (immediate stop). That view stays stopped until the host restarts. Other views continue
+in the same cycle, and the worker publishes the stopped view's `Faulted` status at the next due heartbeat.
+The worker exits when at least one view has stopped and no running views remain. Retired views are removed
+and do not count as stopped.
+
 ### dcb-v10.15.0 migration note
 
 `VerifyOnly` command calls that previously appeared to succeed with zero work now fail typed. Hosts that need a
@@ -540,6 +546,9 @@ G58 extends this notification-driven baseline with periodic no-hint idle polling
 Historical repair, cursor rewind and automatic generation switching remain explicit operational actions.
 
 ### Classic Orleans idle recovery and settled epochs (SEK-G58)
+
+The catch-up timer keeps a running view active even when idle. Set `PollInterval` shorter than the Orleans
+collection age so the timer fires before collection. Orleans may collect halted, retired or verify-only views.
 
 After settlement, the grain continues to probe the durable event store without requiring a new stream notification.
 Idle probes run no faster than `max(PollInterval, max(0, SafeWindowMs))`; pending hints and active work use

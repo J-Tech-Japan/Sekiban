@@ -1,3 +1,5 @@
+using Sekiban.Dcb.Runtime.Native;
+using NativeTests = Sekiban.Dcb.Orleans.Tests.NativeTagStateProjectionPrimitiveTests;
 using Sekiban.Dcb.Domains;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Actors;
@@ -179,6 +181,37 @@ public class OrleansTagStatePersistentTests
         Assert.Equal(serializable.Payload, loaded.Payload);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyTagWritesOnlyNewStates(bool registered)
+    {
+        var events = new SimpleEventTypes();
+        events.RegisterEventType<NativeTests.CounterIncremented>();
+        var projectors = new SimpleTagProjectorTypes();
+        if (registered) projectors.RegisterProjector<NativeTests.CounterProjector>();
+        var payloads = new SimpleTagStatePayloadTypes();
+        payloads.RegisterPayloadType<NativeTests.CounterState>();
+        var domain = new DcbDomainTypes(events, new SimpleTagTypes(), projectors, payloads,
+            new SimpleMultiProjectorTypes(), new SimpleQueryTypes(), new JsonSerializerOptions());
+        var store = new EmptyEventStore();
+        var cache = new TestPersistentState<TagStateCacheState>(new());
+        var grain = new TagStateGrain(store, domain, new NativeTagStateProjectionPrimitive(events, projectors, payloads),
+            new MissingActorAccessor(), cache);
+        typeof(TagStateGrain)
+            .GetField("_tagStateId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(grain, TagStateId.Parse("Counter:sample:CounterProjector"));
+
+        await grain.GetStateAsync();
+        await grain.GetStateAsync();
+        Assert.Equal(registered ? 1 : 2, cache.Writes);
+        if (!registered) return;
+
+        store.Events = NativeTests.BuildSerializedEvents(1);
+        Assert.Equal(1, (await grain.GetStateAsync()).Version);
+        Assert.Equal(2, cache.Writes);
+    }
+
     [Fact]
     public async Task GetStateAsync_Should_Dispose_TagStateAccumulator()
     {
@@ -263,9 +296,10 @@ public class OrleansTagStatePersistentTests
 
         public Task ReadStateAsync() => Task.CompletedTask;
 
+        public int Writes { get; private set; }
         public Task WriteStateAsync()
         {
-            // Simulate write
+            Writes++;
             return Task.CompletedTask;
         }
     }
@@ -354,8 +388,9 @@ public class OrleansTagStatePersistentTests
         public Task<SerializableEvent?> ReadSerializableEventAsync(Guid eventId) =>
             Task.FromException<SerializableEvent?>(new NotImplementedException());
 
+        public IEnumerable<SerializableEvent> Events { get; set; } = [];
         public virtual Task<IEnumerable<SerializableEvent>> ReadSerializableEventsByTagAsync(ITag tag, SortableUniqueId? since = null) =>
-            Task.FromResult(Enumerable.Empty<SerializableEvent>());
+            Task.FromResult(Events);
 
         public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
             IEnumerable<SerializableEvent> events) =>

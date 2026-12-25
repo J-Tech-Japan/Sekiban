@@ -7,6 +7,7 @@ namespace Sekiban.Dcb.MaterializedView;
 
 public sealed class MvCatchUpWorker : BackgroundService
 {
+    private readonly HashSet<string> _stopped = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _failureCounts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MvProjectionStatusSnapshot> _publicationSnapshots = new(StringComparer.Ordinal);
     private readonly IMvExecutor _executor;
@@ -214,14 +215,17 @@ public sealed class MvCatchUpWorker : BackgroundService
             }
             if (projectorResult.ShouldStop)
             {
-                return projectorResult;
+                var key = GetProjectorKey(registration);
+                _stopped.Add(key);
+                _failureCounts.Remove(key);
             }
 
             appliedEvents += projectorResult.AppliedEvents;
             shouldDelay |= projectorResult.ShouldDelay;
         }
 
-        return new CatchUpCycleResult(appliedEvents, shouldDelay, ShouldStop: false, lastSnapshot);
+        var shouldStop = _stopped.Count > 0 && _stopped.Count == _registrations.Count;
+        return new CatchUpCycleResult(appliedEvents, shouldDelay, shouldStop, lastSnapshot);
     }
 
     private async Task<CatchUpCycleResult> ProcessProjectorAsync(
@@ -229,6 +233,8 @@ public sealed class MvCatchUpWorker : BackgroundService
         CancellationToken stoppingToken)
     {
         var key = GetProjectorKey(registration);
+        if (_stopped.Contains(key))
+            return new CatchUpCycleResult(0, false, false, GetSnapshot(registration));
         if (_retries.TryGetValue(key, out var retry) && UtcNow() < retry.RetryAt)
             return new CatchUpCycleResult(0, false, false, GetSnapshot(registration));
 
@@ -273,7 +279,7 @@ public sealed class MvCatchUpWorker : BackgroundService
             _retries.Remove(key);
             _logger.LogError(
                 ex,
-                "Materialized view worker stopped because the configured event store cannot stream all events for {ViewName}/{ViewVersion}.",
+                "Stopped materialized view {ViewName}/{ViewVersion} because catch-up encountered an unsupported operation.",
                 registration.ViewName,
                 registration.ViewVersion);
             var snapshot = GetSnapshot(registration) with { Status = MvStatus.Faulted };
@@ -288,7 +294,7 @@ public sealed class MvCatchUpWorker : BackgroundService
             {
                 _logger.LogError(
                     ex,
-                    "Materialized view worker halted on {ViewName}/{ViewVersion} after {FailureCount} consecutive failures.",
+                    "Halted materialized view {ViewName}/{ViewVersion} after {FailureCount} consecutive failures.",
                     registration.ViewName,
                     registration.ViewVersion,
                     failures);
