@@ -18,8 +18,5 @@ public class CreateClassRoomHandler : ICommandHandler<CreateClassRoom>
         return EventOrNone.From(
             new ClassRoomCreated(command.ClassRoomId, command.Name, command.MaxStudents),
             tag);
-        // return new EventPayloadWithTags(
-        //     new ClassRoomCreated(command.ClassRoomId, command.Name, command.MaxStudents),
-        //     tag);
     }
 }

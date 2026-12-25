@@ -17,7 +17,6 @@ public class WeatherForecastProjector : ITagProjector<WeatherForecastProjector>
         return ev.Payload switch
         {
             WeatherForecastCreated created => WeatherForecastCreatedDecider.Create(created),
-            WeatherForecastUpdated updated => state.Evolve(updated),
             WeatherForecastDeleted deleted => state.Evolve(deleted),
             LocationNameChanged changed => state.Evolve(changed),
             _ => state

@@ -20,17 +20,6 @@ public class WeatherEventTests
     }
 
     [Fact]
-    public void WeatherForecastUpdated_GetEventWithTags_ReturnsWeatherForecastTag()
-    {
-        var evt = new WeatherForecastUpdated(_forecastId, "Osaka", new DateOnly(2026, 3, 21), 20, "Cloudy");
-
-        var result = evt.GetEventWithTags();
-
-        var tag = Assert.Single(result.Tags);
-        Assert.IsType<WeatherForecastTag>(tag);
-    }
-
-    [Fact]
     public void WeatherForecastDeleted_GetEventWithTags_ReturnsWeatherForecastTag()
     {
         var evt = new WeatherForecastDeleted(_forecastId);

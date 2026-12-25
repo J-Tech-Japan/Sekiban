@@ -23,14 +23,6 @@ public class WeatherForecastProjector : ITagProjector<WeatherForecastProjector>
                 IsDeleted = false
             },
 
-            WeatherForecastUpdated updated => state with
-            {
-                Location = updated.Location,
-                Date = updated.Date,
-                TemperatureC = updated.TemperatureC,
-                Summary = updated.Summary
-            },
-
             WeatherForecastDeleted => state with
             {
                 IsDeleted = true

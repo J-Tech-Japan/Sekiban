@@ -71,42 +71,6 @@ public class TagTests
     }
 
     [Fact]
-    public void StudentCodeTag_CreatesWithStringId()
-    {
-        var tag = new StudentCodeTag("STU001");
-
-        Assert.Equal("STU001", tag.GetId());
-        Assert.Equal("StudentCode", StudentCodeTag.TagGroupName);
-        Assert.False(tag.IsConsistencyTag());
-    }
-
-    [Fact]
-    public void StudentCodeTag_FromContent_ParsesString()
-    {
-        var tag = StudentCodeTag.FromContent("STU002");
-
-        Assert.Equal("STU002", tag.StudentCode);
-    }
-
-    [Fact]
-    public void YearlyStudentsTag_CreatesWithIntId()
-    {
-        var tag = new YearlyStudentsTag(2026);
-
-        Assert.Equal(2026, tag.GetId());
-        Assert.Equal("YearlyStudents", YearlyStudentsTag.TagGroupName);
-        Assert.True(tag.IsConsistencyTag());
-    }
-
-    [Fact]
-    public void YearlyStudentsTag_FromContent_ParsesInt()
-    {
-        var tag = YearlyStudentsTag.FromContent("2026");
-
-        Assert.Equal(2026, tag.Year);
-    }
-
-    [Fact]
     public void Tags_Equality_SameId_AreEqual()
     {
         var id = Guid.CreateVersion7();

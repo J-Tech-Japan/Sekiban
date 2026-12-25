@@ -203,10 +203,8 @@ FID2=$(jget aggregateId); echo "FID2(server)=$FID2" >> "$P.ids"
 check "change location Tokyo->Kyoto" 200 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"Kyoto\"}" '"success":true'
 W_SORT=$(sortable)
 eventually "weatherforecast list shows Kyoto" "/api/weatherforecast?waitForSortableUniqueId=$W_SORT" "Kyoto"
-eventually "weatherforecast/generic list shows Kyoto" "/api/weatherforecast/generic?waitForSortableUniqueId=$W_SORT" "Kyoto"
 eventually "weatherforecast/single list shows Kyoto" "/api/weatherforecast/single?waitForSortableUniqueId=$W_SORT" "Kyoto"
 check "weatherforecast count" 200 GET "/api/weatherforecast/count?waitForSortableUniqueId=$W_SORT" "" totalCount
-check "weatherforecast/generic count" 200 GET "/api/weatherforecast/generic/count"
 check "weatherforecast/single count" 200 GET "/api/weatherforecast/single/count"
 eventually "UWMV shows Kyoto" "/api/weatherforecast-uwmv" "Kyoto"
 check "UWMV diagnostics" 200 GET /api/weatherforecast-uwmv/diagnostics "" safeCount
@@ -217,7 +215,7 @@ check "FAIL forecast empty location" 400 POST /api/inputweatherforecast "{\"loca
 check "FAIL forecast summary >200" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":18,\"summary\":\"$(printf 'a%.0s' $(seq 1 210))\"}"
 check "FAIL forecast bad date" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-13-45\",\"temperatureC\":18}"
 check "FAIL forecast temperature as string" 400 POST /api/inputweatherforecast "{\"location\":\"X\",\"date\":\"2026-11-20\",\"temperatureC\":\"hot\"}"
-check "change location to same name" "200|400" POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"Kyoto\"}"
+check "change location to same name" 200 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"Kyoto\"}"
 check "FAIL change location missing forecast" 400 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$NOFID\",\"newLocationName\":\"Nowhere\"}" "does not exist"
 check "FAIL change location empty name" 400 POST /api/updateweatherforecastlocation "{\"forecastId\":\"$FID\",\"newLocationName\":\"\"}"
 check "remove forecast Osaka" 200 POST /api/removeweatherforecast "{\"forecastId\":\"$FID2\"}" '"success":true'
@@ -231,7 +229,7 @@ eventually "UWMV includeDeleted shows Osaka tombstone" "/api/weatherforecast-uwm
 check "UWMV live view hides Osaka" 200 GET "/api/weatherforecast-uwmv"
 echo "$BODY_OUT" | grep -q "$FID2" && note FAIL "UWMV live view still shows deleted"
 check "weatherforecast pageSize=1 page=2" 200 GET "/api/weatherforecast?pageNumber=2&pageSize=1"
-for x in weatherforecast weatherforecast/generic weatherforecast/single; do
+for x in weatherforecast weatherforecast/single; do
   check "$x event-statistics" 200 GET /api/$x/event-statistics
   check "$x status" 200 GET /api/$x/status
 done

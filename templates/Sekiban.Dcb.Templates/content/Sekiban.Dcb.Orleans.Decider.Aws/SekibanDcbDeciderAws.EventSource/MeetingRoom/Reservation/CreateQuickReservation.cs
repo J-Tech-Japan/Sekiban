@@ -80,7 +80,13 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
             throw new CommandRejectedException($"Reservation {command.ReservationId} already exists");
         }
 
-        var selectedEquipment = NormalizeSelectedEquipment(command.SelectedEquipment, roomState.Equipment);
+        if (!roomState.IsActive)
+        {
+            throw new CommandRejectedException("Room is inactive");
+        }
+
+        var selectedEquipment = ReservationCreationRules.NormalizeSelectedEquipment(
+            command.SelectedEquipment, roomState.Equipment);
         var requiresApproval = roomState.RequiresApproval;
 
         var roomReservationsStateTyped = await context.GetStateAsync<RoomReservationsProjector>(
@@ -150,45 +156,5 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
             command.Purpose,
             DateTime.UtcNow,
             null).GetEventWithTags());
-    }
-
-    private static List<string> NormalizeSelectedEquipment(
-        List<string> selectedEquipment,
-        IReadOnlyCollection<string> roomEquipment)
-    {
-        if (selectedEquipment.Count == 0)
-        {
-            return [];
-        }
-
-        var trimmedSelections = selectedEquipment
-            .Where(item => !string.IsNullOrWhiteSpace(item))
-            .Select(item => item.Trim())
-            .ToList();
-
-        if (trimmedSelections.Count == 0)
-        {
-            return [];
-        }
-
-        var availableEquipment = roomEquipment
-            .Where(item => !string.IsNullOrWhiteSpace(item))
-            .Select(item => item.Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var invalidSelections = trimmedSelections
-            .Where(item => !availableEquipment.Contains(item))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (invalidSelections.Count > 0)
-        {
-            throw new CommandRejectedException(
-                $"Selected equipment is not available for this room: {string.Join(", ", invalidSelections)}");
-        }
-
-        return trimmedSelections
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
     }
 }

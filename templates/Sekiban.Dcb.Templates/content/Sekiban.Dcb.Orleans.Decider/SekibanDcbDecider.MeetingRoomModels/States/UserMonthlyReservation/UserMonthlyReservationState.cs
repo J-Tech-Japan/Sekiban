@@ -10,7 +10,8 @@ public record UserMonthlyReservationState : ITagStatePayload
     public int TotalRequests { get; init; }
     public int RejectedRequests { get; init; }
 
-    public int ActiveRequestCount => Math.Max(0, TotalRequests - RejectedRequests);
+    // Cancelled reservations still count toward the monthly limit.
+    public int RequestsCountedTowardLimit => Math.Max(0, TotalRequests - RejectedRequests);
 
     public UserMonthlyReservationState RegisterRequest(Guid userId, DateOnly month)
     {

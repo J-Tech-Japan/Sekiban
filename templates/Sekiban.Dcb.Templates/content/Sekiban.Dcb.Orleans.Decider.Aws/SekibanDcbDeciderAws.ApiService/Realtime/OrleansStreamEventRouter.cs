@@ -16,8 +16,6 @@ public sealed class OrleansStreamEventRouter : IHostedService, IDisposable
         "ReservationConfirmed",
         "ReservationCancelled",
         "ReservationRejected",
-        "ReservationExpiredCommitted",
-        "ReservationDetailsUpdated"
     };
 
     private static readonly HashSet<string> ApprovalEventTypes = new(StringComparer.Ordinal)

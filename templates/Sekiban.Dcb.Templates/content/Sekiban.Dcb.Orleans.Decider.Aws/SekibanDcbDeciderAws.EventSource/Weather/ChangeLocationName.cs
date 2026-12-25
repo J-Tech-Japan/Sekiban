@@ -29,14 +29,9 @@ public record ChangeLocationName : ICommandWithHandler<ChangeLocationName>
 
         var state = await context.GetStateAsync<WeatherForecastState, WeatherForecastProjector>(tag);
 
-        // Use Decider.Validate - handles both IsDeleted check and same-name check
-        try
+        LocationNameChangedDecider.Validate(state.Payload);
+        if (state.Payload.Location == command.NewLocationName)
         {
-            state.Payload.Validate(command.NewLocationName);
-        }
-        catch (ApplicationException ex) when (ex.Message.Contains("already"))
-        {
-            // Same location name - return empty (idempotent)
             return EventOrNone.Empty;
         }
 

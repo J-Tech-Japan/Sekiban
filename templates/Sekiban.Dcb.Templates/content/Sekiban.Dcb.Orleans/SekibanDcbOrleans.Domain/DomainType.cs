@@ -26,7 +26,6 @@ public static class DomainType
             types.EventTypes.RegisterEventType<StudentEnrolledInClassRoom>();
             types.EventTypes.RegisterEventType<StudentDroppedFromClassRoom>();
             types.EventTypes.RegisterEventType<WeatherForecastCreated>();
-            types.EventTypes.RegisterEventType<WeatherForecastUpdated>();
             types.EventTypes.RegisterEventType<WeatherForecastDeleted>();
             types.EventTypes.RegisterEventType<LocationNameChanged>();
 

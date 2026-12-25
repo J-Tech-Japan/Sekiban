@@ -15,8 +15,8 @@ public record CreateWeatherForecast : ICommandWithHandler<CreateWeatherForecast>
     [Required]
     public DateOnly Date { get; init; }
 
-    [Required]
-    public TemperatureCelsius TemperatureC { get; init; }
+    [Range(-50, 50)]
+    public int TemperatureC { get; init; }
 
     [StringLength(200)]
     public string? Summary { get; init; }
@@ -28,8 +28,7 @@ public record CreateWeatherForecast : ICommandWithHandler<CreateWeatherForecast>
             {
                 var forecastId = command.ForecastId != Guid.Empty ? command.ForecastId : Guid.CreateVersion7();
                 var tag = new WeatherForecastTag(forecastId);
-                var temperature = System.Math.Clamp(command.TemperatureC.ToInt(), -50, 50);
-                return (ForecastId: forecastId, Tag: tag, TemperatureC: temperature);
+                return (ForecastId: forecastId, Tag: tag);
             })
             .Combine(state => context.TagExistsAsync(state.Tag))
             .Verify((state, exists) =>
@@ -37,6 +36,6 @@ public record CreateWeatherForecast : ICommandWithHandler<CreateWeatherForecast>
                     ? ExceptionOrNone.FromException(new ApplicationException($"Weather forecast {state.ForecastId} already exists"))
                     : ExceptionOrNone.None)
             .Conveyor((state, _) => EventOrNone.EventWithTags(
-                new WeatherForecastCreated(state.ForecastId, command.Location, command.Date, state.TemperatureC, command.Summary),
+                new WeatherForecastCreated(state.ForecastId, command.Location, command.Date, command.TemperatureC, command.Summary),
                 state.Tag));
 }

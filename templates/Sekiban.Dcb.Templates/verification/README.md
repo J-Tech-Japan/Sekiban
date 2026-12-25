@@ -129,7 +129,7 @@ falls back to its profile or user secrets, which can point at a real database.
 
 | template | app dir | ApiService | Web (Blazor) | API script | CLI script | notes |
 |---|---|---|---|---|---|---|
-| `sekiban-dcb-orleans` | `VOrleans` | `http://localhost:5010` | 5234 | `TEMP_FORMAT=object samples/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID` | ResultBox flavour; `temperatureC` is `{"value":n}`, clamped to -50..50 |
+| `sekiban-dcb-orleans` | `VOrleans` | `http://localhost:5010` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID` | ResultBox flavour; `temperatureC` is a plain integer from -50 to 50 |
 | `sekiban-dcb-orleans-withoutresult` | `VWithoutResult` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | same as above | |
 | `sekiban-dcb-orleans-aws` | `VWithoutResultAws` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | DynamoDB + S3 on LocalStack; run `offload-check.sh` |
 | `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | auth, meeting rooms, WebNext on 3000 |

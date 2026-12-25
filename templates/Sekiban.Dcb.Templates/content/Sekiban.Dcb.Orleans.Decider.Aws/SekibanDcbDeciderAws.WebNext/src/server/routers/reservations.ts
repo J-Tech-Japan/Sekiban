@@ -10,7 +10,6 @@ const reservationStatusSchema = z.enum([
   "Confirmed",
   "Cancelled",
   "Rejected",
-  "Expired",
 ]);
 
 const reservationSchema = z.object({

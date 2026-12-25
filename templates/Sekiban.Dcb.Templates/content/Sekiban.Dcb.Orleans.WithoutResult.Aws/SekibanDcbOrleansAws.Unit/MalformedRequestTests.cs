@@ -18,4 +18,18 @@ public class MalformedRequestTests
             .TryHandleAsync(context, new BadHttpRequestException("Malformed JSON", status), default);
         Assert.That(context.Response.StatusCode, Is.EqualTo(status));
     }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task TagConflict_Returns409(bool storeConflict)
+    {
+        Exception conflict = storeConflict
+            ? new Sekiban.Dcb.Storage.ExpectedTagPositionConflictException([])
+            : new InvalidOperationException("Failed to reserve tags: room");
+        var context = new DefaultHttpContext
+        { RequestServices = new ServiceCollection().BuildServiceProvider(), Response = { Body = new MemoryStream() } };
+        await new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance)
+            .TryHandleAsync(context, conflict, default);
+        Assert.That(context.Response.StatusCode, Is.EqualTo(409));
+    }
 }

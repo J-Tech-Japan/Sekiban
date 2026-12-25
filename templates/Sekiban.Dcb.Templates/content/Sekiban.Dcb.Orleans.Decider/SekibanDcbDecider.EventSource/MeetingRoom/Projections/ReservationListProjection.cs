@@ -47,8 +47,6 @@ public record ReservationListProjection : IMultiProjector<ReservationListProject
                 ReservationConfirmed confirmed => currentState.Evolve(confirmed),
                 ReservationCancelled cancelled => currentState.Evolve(cancelled),
                 ReservationRejected rejected => currentState.Evolve(rejected),
-                ReservationDetailsUpdated updated => currentState.Evolve(updated),
-                ReservationExpiredCommitted expired => currentState.Evolve(expired),
                 _ => currentState
             };
 
@@ -111,7 +109,6 @@ public record ReservationListProjection : IMultiProjector<ReservationListProject
         ReservationState.ReservationConfirmed confirmed => confirmed.RoomId,
         ReservationState.ReservationCancelled cancelled => cancelled.RoomId,
         ReservationState.ReservationRejected rejected => rejected.RoomId,
-        ReservationState.ReservationExpired expired => expired.RoomId,
         _ => null
     };
 }

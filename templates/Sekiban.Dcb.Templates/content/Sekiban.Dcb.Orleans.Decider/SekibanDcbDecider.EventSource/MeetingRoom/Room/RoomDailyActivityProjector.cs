@@ -22,7 +22,6 @@ public class RoomDailyActivityProjector : ITagProjector<RoomDailyActivityProject
             ReservationConfirmed confirmed => ProjectConfirmed(state, confirmed, ev),
             ReservationCancelled cancelled => state.RemoveReservation(cancelled.ReservationId),
             ReservationRejected rejected => state.RemoveReservation(rejected.ReservationId),
-            ReservationExpiredCommitted expired => state.RemoveReservation(expired.ReservationId),
             _ => state
         };
     }

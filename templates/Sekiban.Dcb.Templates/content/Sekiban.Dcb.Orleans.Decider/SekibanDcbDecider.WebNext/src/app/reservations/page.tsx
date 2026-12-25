@@ -25,8 +25,8 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { RequireAuth } from "@/components/auth/require-auth";
 
-type ReservationStatus = "Draft" | "Held" | "Confirmed" | "Cancelled" | "Rejected" | "Expired";
-const inactiveStatuses: ReadonlySet<ReservationStatus> = new Set<ReservationStatus>(["Cancelled", "Rejected", "Expired"]);
+type ReservationStatus = "Draft" | "Held" | "Confirmed" | "Cancelled" | "Rejected";
+const inactiveStatuses: ReadonlySet<ReservationStatus> = new Set<ReservationStatus>(["Cancelled", "Rejected"]);
 type ReservationDetails = {
   reservationId: string;
   roomId: string;
@@ -53,7 +53,6 @@ const statusConfig: Record<ReservationStatus, { variant: "default" | "secondary"
   Confirmed: { variant: "success", label: "Confirmed" },
   Cancelled: { variant: "destructive", label: "Cancelled" },
   Rejected: { variant: "destructive", label: "Rejected" },
-  Expired: { variant: "default", label: "Expired" },
 };
 const SLOT_HEIGHT_PX = 60;
 const MAX_VISIBLE_RESERVATIONS = 2;
@@ -203,7 +202,7 @@ function ReservationsContent() {
   });
 
   // The calendar grids show only reservations that still occupy the room.
-  // Cancelled, rejected and expired ones stay visible in the lists below.
+  // Cancelled and rejected ones stay visible in the lists below.
   const gridReservations = useMemo(
     () => reservations?.filter((r) => !inactiveStatuses.has(r.status as ReservationStatus)),
     [reservations]

@@ -20,6 +20,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Sekiban.Dcb;
+using Sekiban.Dcb.Commands;
+using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using SekibanDcbDecider.ApiService.Endpoints;
@@ -252,11 +254,7 @@ public class ReservationAuthorizationTests
     {
         var (reservationId, _) = await QuickReserveWithApprovalAsync();
         var strayApprovalRequestId = Guid.CreateVersion7();
-        await _executor.ExecuteAsync(new StartApprovalFlow
-        {
-            ApprovalRequestId = strayApprovalRequestId, ReservationId = reservationId, RoomId = _approvalRoomId,
-            RequesterId = _organizerId
-        });
+        await _executor.ExecuteAsync(new SeedApproval(strayApprovalRequestId, reservationId, _approvalRoomId, _organizerId));
 
         var error = Assert.ThrowsAsync<CommandRejectedException>(() =>
             DecideAsync(strayApprovalRequestId, reservationId, ApprovalDecision.Approved));
@@ -385,11 +383,7 @@ public class ReservationAuthorizationTests
     {
         var reservationId = await CreateDraftAsync(_approvalRoomId);
         var approvalRequestId = Guid.CreateVersion7();
-        await _executor.ExecuteAsync(new StartApprovalFlow
-        {
-            ApprovalRequestId = approvalRequestId, ReservationId = reservationId, RoomId = _approvalRoomId,
-            RequesterId = _organizerId
-        });
+        await _executor.ExecuteAsync(new SeedApproval(approvalRequestId, reservationId, _approvalRoomId, _organizerId));
         await _executor.ExecuteAsync(new CommitReservationHold
         {
             RequestedByUserId = _organizerId,
@@ -505,44 +499,19 @@ public class ReservationAuthorizationTests
         await AssertRejectedWithoutWrite(() => HoldAsync(id, _organizerId));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ExpirationUsesStoredRoomAndTimes(bool hold)
-    {
-        var start = NextMonthAt(10);
-        var id = await CreateDraftAsync(_openRoomId, start);
-        if (hold) await HoldAsync(id, _organizerId);
-        await _executor.ExecuteAsync(new ExpireReservation { ReservationId = id, RoomId = _approvalRoomId, Reason = "Timeout" });
-        var expired = (ReservationExpiredCommitted)(await _store.ReadAllEventsAsync()).Last().Payload;
-        Assert.That((expired.RoomId, expired.StartTime, expired.EndTime), Is.EqualTo((_openRoomId, start, start.AddHours(1))));
-    }
-
     [Test]
     public async Task ReservationTransitionsRejectInvalidStatesWithoutWriting()
     {
         var id = await CreateDraftAsync(_openRoomId);
         var confirm = new ConfirmReservation { ReservationId = id, RoomId = _openRoomId };
-        var details = new UpdateReservationDetails { ReservationId = id, RoomId = _approvalRoomId, Title = "Planning" };
-        async Task UpdateDetails()
-        {
-            await _executor.ExecuteAsync(details);
-            var updated = (ReservationDetailsUpdated)(await _store.ReadAllEventsAsync()).Last().Payload;
-            Assert.That(updated.RoomId, Is.EqualTo(_openRoomId));
-        }
 
         await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(confirm));
-        await UpdateDetails();
         await HoldAsync(id, _organizerId);
         await AssertRejectedWithoutWrite(() => HoldAsync(id, _organizerId));
-        await UpdateDetails();
         await _executor.ExecuteAsync(confirm);
         Assert.That(await ReservationStateAsync(id), Is.TypeOf<ReservationState.ReservationConfirmed>());
-        await UpdateDetails();
-        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(
-            new ExpireReservation { ReservationId = id, RoomId = _openRoomId, Reason = "Timeout" }));
         await CancelAsync(id, _organizerId);
         await AssertRejectedWithoutWrite(() => CancelAsync(id, _organizerId));
-        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(details));
     }
 
     [Test]
@@ -714,5 +683,14 @@ public class ReservationAuthorizationTests
             .Select(data => data.Policy)
             .OfType<string>()
             .ToList();
+    }
+
+    /// <summary>Starts a second approval request, which no sample command does on its own.</summary>
+    private sealed record SeedApproval(Guid ApprovalRequestId, Guid ReservationId, Guid RoomId, Guid RequesterId)
+        : ICommandWithHandler<SeedApproval>
+    {
+        public static Task<EventOrNone> HandleAsync(SeedApproval command, ICommandContext context) =>
+            Task.FromResult<EventOrNone>(new ApprovalFlowStarted(command.ApprovalRequestId, command.ReservationId, command.RoomId,
+                command.RequesterId, [], DateTime.UtcNow, null).GetEventWithTags());
     }
 }

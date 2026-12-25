@@ -75,7 +75,7 @@ public record RoomDailyActivityState : ITagStatePayload
     }
 
     /// <summary>
-    ///     Removes a reservation from the state (cancelled or expired).
+    ///     Removes a reservation from the state (cancelled or rejected).
     /// </summary>
     public RoomDailyActivityState RemoveReservation(Guid reservationId)
     {

@@ -24,28 +24,6 @@ public class WeatherForecastDeciderTests
     }
 
     [Fact]
-    public void WeatherForecastUpdatedDecider_Evolve_UpdatesAllFields()
-    {
-        var state = new WeatherForecastState(_forecastId, "Tokyo", new DateOnly(2026, 3, 20), 25, "Sunny");
-        var updated = new WeatherForecastUpdated(_forecastId, "Osaka", new DateOnly(2026, 3, 21), 20, "Cloudy");
-
-        var newState = WeatherForecastUpdatedDecider.Evolve(state, updated);
-
-        Assert.Equal("Osaka", newState.Location);
-        Assert.Equal(new DateOnly(2026, 3, 21), newState.Date);
-        Assert.Equal(20, newState.TemperatureC);
-        Assert.Equal("Cloudy", newState.Summary);
-    }
-
-    [Fact]
-    public void WeatherForecastUpdatedDecider_Validate_ThrowsWhenDeleted()
-    {
-        var state = new WeatherForecastState(_forecastId, "Tokyo", new DateOnly(2026, 3, 20), 25, "Sunny", IsDeleted: true);
-
-        Assert.Throws<ApplicationException>(() => WeatherForecastUpdatedDecider.Validate(state));
-    }
-
-    [Fact]
     public void WeatherForecastDeletedDecider_Evolve_SetsIsDeletedTrue()
     {
         var state = new WeatherForecastState(_forecastId, "Tokyo", new DateOnly(2026, 3, 20), 25, "Sunny");
@@ -80,15 +58,7 @@ public class WeatherForecastDeciderTests
     {
         var state = new WeatherForecastState(_forecastId, "Tokyo", new DateOnly(2026, 3, 20), 25, "Sunny", IsDeleted: true);
 
-        Assert.Throws<ApplicationException>(() => LocationNameChangedDecider.Validate(state, "Osaka"));
-    }
-
-    [Fact]
-    public void LocationNameChangedDecider_Validate_ThrowsWhenSameName()
-    {
-        var state = new WeatherForecastState(_forecastId, "Tokyo", new DateOnly(2026, 3, 20), 25, "Sunny");
-
-        Assert.Throws<ApplicationException>(() => LocationNameChangedDecider.Validate(state, "Tokyo"));
+        Assert.Throws<ApplicationException>(() => LocationNameChangedDecider.Validate(state));
     }
 
     [Fact]

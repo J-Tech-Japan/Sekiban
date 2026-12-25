@@ -110,10 +110,6 @@ public static class ApprovalEndpoints
                         endTime = cancelled.EndTime;
                         reservationClosed = true;
                         break;
-                    case ReservationState.ReservationExpired expired:
-                        roomId = expired.RoomId;
-                        reservationClosed = true;
-                        break;
                 }
             }
 

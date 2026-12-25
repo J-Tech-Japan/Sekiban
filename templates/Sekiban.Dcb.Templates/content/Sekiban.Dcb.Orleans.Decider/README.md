@@ -39,7 +39,7 @@ Debug event inspection and projection persist, deactivate, refresh, snapshot and
 
 Sample users (including `admin@example.com`, password `Sekiban1234%`) and the fixed JWT signing key are Development-only. Identity tables and roles are initialized in every environment. Registration grants only User. The Blazor Web has no authentication client or login page; use WebNext for registration and login. The AppHost runs WebNext with `next dev`. Its server uses `NODE_ENV` to gate quick login and test-data controls and rejects test-data procedures outside development. Test-data API routes are Development-only and require the Admin role (they create rooms and sample users).
 
-Meeting-room rules: creating and updating rooms, confirming and rejecting reservations, and approval decisions require the Admin role. Only the organizer or an administrator can hold or cancel a reservation. "Administrator" always means the Admin role of the signed-in Identity user (from the token): the API copies it onto the command, so it also decides who is exempt from the booking window and monthly limit. The domain UserAccess roles are kept for display only and are not used for authorization. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
+Meeting-room rules: creating and updating rooms, confirming and rejecting reservations, and approval decisions require the Admin role. Only the organizer or an administrator can hold or cancel a reservation. "Administrator" always means the Admin role of the signed-in Identity user (from the token): the API copies it onto the command, so it also decides who is exempt from the booking window and monthly limit. Cancelled reservations still count toward the monthly limit. The domain UserAccess roles are kept for display only and are not used for authorization. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
 
 `Orleans:UseInMemoryStreams` selects memory streams locally. For deployed Azure Queue or Event Hub streams, supply the existing storage/queue configuration in the infrastructure guides; PubSubStore must be persistent.
 
@@ -61,8 +61,7 @@ Load the current state, narrow it with a type switch that rejects unexpected sha
 call the event decider’s `Validate` with the narrowed state, then create the event.
 MeetingRoom rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
 The framework does not call or enforce `Validate`. During projection, `Evolve`
-applies the event. Reservation detail updates feed other readers and leave the
-reservation state unchanged.
+applies the event.
 
 Concurrency checks cover only tags the command writes. Reading another tag for a
 business rule does not protect it against concurrent changes.

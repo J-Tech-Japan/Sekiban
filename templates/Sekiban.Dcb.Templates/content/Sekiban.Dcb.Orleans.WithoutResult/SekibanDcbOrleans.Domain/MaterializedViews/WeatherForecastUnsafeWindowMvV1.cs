@@ -48,7 +48,6 @@ public sealed class WeatherForecastUnsafeWindowMvV1 : IUnsafeWindowMvProjector<W
     public string? GetProjectionKey(Event ev) => ev.Payload switch
     {
         WeatherForecastCreated c => ProjectionKeyFor(c.ForecastId),
-        WeatherForecastUpdated u => ProjectionKeyFor(u.ForecastId),
         LocationNameChanged l => ProjectionKeyFor(l.ForecastId),
         WeatherForecastDeleted d => ProjectionKeyFor(d.ForecastId),
         _ => null
@@ -66,17 +65,6 @@ public sealed class WeatherForecastUnsafeWindowMvV1 : IUnsafeWindowMvProjector<W
                     ForecastDate = created.Date,
                     TemperatureC = created.TemperatureC,
                     Summary = created.Summary
-                }),
-
-            WeatherForecastUpdated updated => new UnsafeWindowMvApplyOutcome.Upsert(
-                ProjectionKeyFor(updated.ForecastId),
-                new WeatherForecastUnsafeRow
-                {
-                    ForecastId = updated.ForecastId,
-                    Location = updated.Location,
-                    ForecastDate = updated.Date,
-                    TemperatureC = updated.TemperatureC,
-                    Summary = updated.Summary
                 }),
 
             LocationNameChanged changed when current is not null => new UnsafeWindowMvApplyOutcome.Upsert(

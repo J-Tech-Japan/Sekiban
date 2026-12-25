@@ -35,7 +35,6 @@ public class RoomReservationsProjector : ITagProjector<RoomReservationsProjector
                 ReservationSlotStatus.Confirmed),
             ReservationCancelled cancelled => state.RemoveReservation(cancelled.ReservationId),
             ReservationRejected rejected => state.RemoveReservation(rejected.ReservationId),
-            ReservationExpiredCommitted expired => state.RemoveReservation(expired.ReservationId),
             _ => state
         };
     }
