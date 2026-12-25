@@ -294,7 +294,7 @@ public sealed class MvExternalValueTests : IDisposable
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(true, true, false)]
-    public async Task Native_worker_isolates_views_until_configuration_stop(bool filtered, bool missing, bool classify)
+    public async Task Native_worker_isolates_views_after_configuration_stop(bool filtered, bool missing, bool classify)
     {
         Plain healthy = filtered ? new View("Healthy", false) : new Plain("Healthy");
         var factory = Factory(_view, healthy);
@@ -318,7 +318,11 @@ public sealed class MvExternalValueTests : IDisposable
             Assert.Equal(events[2 * calls].SortableUniqueIdValue, await Position(healthy));
             if (missing)
             {
-                Assert.True((await worker.RunCatchUpCycleAsync(default)).ShouldStop);
+                Assert.False((await worker.RunCatchUpCycleAsync(default)).ShouldStop);
+                _source.Fault = null;
+                Assert.False((await worker.RunCatchUpCycleAsync(default)).ShouldStop);
+                Assert.Equal(events[2].SortableUniqueIdValue, await Position(healthy));
+                Assert.Null(await Position(_view));
                 Assert.Empty(_source.Reads);
                 return;
             }

@@ -443,6 +443,11 @@ multi-statement text の許可可否は host の allowlist が決めます。
 hosted worker も同じ中央 initialization gate を使います。verify-only では verification failure を faulted status として公開し、
 retry interval 後に再試行します。verification 成功後は mutating catch-up lifecycle に入らず停止します。ensure mode へ fallback しません。
 
+キャッチアップ中に連続失敗回数が `MaxConsecutiveFailuresBeforeStop` に達すると、ホストのワーカーはそのビューだけを停止します。
+`NotSupportedException` の場合は直ちにそのビューを停止します。ホストを再起動するまで停止は続きます。
+他のビューは同じサイクル内で処理を続け、ワーカーは次のハートビートで停止したビューの `Faulted` 状態を公開します。
+停止したビューが 1 つ以上あり、実行中のビューがなくなるとワーカーは終了します。退役したビューは登録から除外し、停止数には含めません。
+
 ### dcb-v10.15.0 migration note
 
 以前に zero work で成功したように見えた `VerifyOnly` の command call は、型付き failure になります。事前プロビジョニング済み
@@ -533,6 +538,10 @@ G58 はこの通知駆動 baseline に、通知なしの定期 idle polling と 
 historical repair、cursor rewind、generation の自動切り替えは行わず、明示的な運用操作として扱います。
 
 ### classic Orleans の idle recovery と settled epoch（SEK-G58）
+
+実行中のビューはアイドル時もキャッチアップタイマーによってアクティブな状態を維持します。
+回収前にタイマーが作動するように、`PollInterval` を Orleans の回収までの時間（collection age）より短く設定してください。
+停止中、退役済み、または検証専用（verify-only）のビューは回収されることがあります。
 
 settlement 後も、新しい stream 通知なしで耐久 event store を定期的に確認します。idle probe の間隔は
 `max(PollInterval, max(0, SafeWindowMs))` 以上で、pending hint または処理中の work がある間は `PollInterval` を使います。

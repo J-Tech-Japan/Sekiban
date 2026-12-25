@@ -10,8 +10,7 @@ using Sekiban.Dcb.Tags;
 namespace Sekiban.Dcb.Orleans.Grains;
 
 /// <summary>
-///     Orleans grain implementation for tag state management
-///     Delegates to GeneralTagStateActor for actual functionality
+///     Projects tagged events and persists the resulting tag state for subsequent reads.
 /// </summary>
 public class TagStateGrain : Grain, ITagStateGrain
 {
@@ -202,6 +201,11 @@ public class TagStateGrain : Grain, ITagStateGrain
         // Cache persistence itself is token-unaware. The two checks define the public boundary: a cancellation
         // observed before the write starts cannot publish the locally-folded state.
         cancellationToken.ThrowIfCancellationRequested();
+        if (ReferenceEquals(projectedState, cachedState))
+        {
+            return projectedState;
+        }
+
         _cache.State = new TagStateCacheState { CachedState = projectedState };
         cancellationToken.ThrowIfCancellationRequested();
         await _cache.WriteStateAsync();

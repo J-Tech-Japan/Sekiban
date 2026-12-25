@@ -395,15 +395,79 @@ public class MvProjectionStatusPublicationTests
             ServiceId,
             publisher);
 
-    private sealed class StubHostFactory : IMvApplyHostFactory
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StoppedViewPublishesFaultAtNextHeartbeat(bool unsupported)
     {
-        public IReadOnlyList<MvApplyHostRegistration> GetRegistrations() => [new(ViewName, ViewVersion)];
-        public IMvApplyHost Create(string viewName, int viewVersion) => new StubHost();
+        var store = new InMemoryMultiProjectionStateStore(new FixedServiceIdProvider(ServiceId));
+        var options = StatusOptions();
+        options.HeartbeatInterval = TimeSpan.FromSeconds(3);
+        var publisher = new MvProjectionStatusPublisher(store, options, NullLogger<MvProjectionStatusPublisher>.Instance);
+        var executor = new ObservingExecutor(new MvProjectionStatusSnapshot(MvCheckpointTruth.KnownZero(), MvStatus.Active, 1));
+        using var worker = new MvCatchUpWorker(new StubHostFactory(true), executor,
+            Options.Create(new MvOptions { ServiceId = ServiceId, MaxConsecutiveFailuresBeforeStop = 2 }),
+            NullLogger<MvCatchUpWorker>.Instance, publisher);
+        var identity = MvProjectionStatusIdentity.Create(ViewName, ViewVersion);
+        async Task<string> Phase() => Assert.Single((await store.ListAsync(identity.ProjectorName)
+            .AsResultBoxAsync()).GetValue()).Phase;
+
+        await worker.RunCatchUpCycleAsync(default);
+        var failures = 0;
+        executor.Process = host =>
+        {
+            if (host.ViewName != ViewName) return new MvCatchUpResult(1, false);
+            failures++;
+            if (unsupported) throw new MvStateReadingBatchNotSupportedException(2);
+            throw new InvalidOperationException();
+        };
+        var limit = unsupported ? 1 : 2;
+        for (var i = 0; i < limit; i++)
+        {
+            var cycle = await worker.RunCatchUpCycleAsync(default);
+            Assert.False(cycle.ShouldStop);
+            Assert.Equal(1, cycle.AppliedEvents);
+        }
+        Assert.Equal(ProjectionStatusPhases.Active, await Phase());
+        await Task.Delay(options.HeartbeatInterval);
+        var next = await worker.RunCatchUpCycleAsync(default);
+        Assert.False(next.ShouldStop);
+        Assert.Equal(1, next.AppliedEvents);
+        Assert.Equal(limit, failures);
+        Assert.Equal(ProjectionStatusPhases.Faulted, await Phase());
+
+        executor.Process = _ => throw new NotSupportedException();
+        Assert.True((await worker.RunCatchUpCycleAsync(default)).ShouldStop);
     }
 
-    private sealed class StubHost : IMvApplyHost
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AllViewsUnsupportedStopImmediatelyWhileAllRetiredStayIdle(bool unsupported)
     {
-        public string ViewName => MvProjectionStatusPublicationTests.ViewName;
+        var executor = new ObservingExecutor(MvProjectionStatusSnapshot.Unknown(MvStatus.Active))
+        {
+            Process = _ => unsupported ? throw new NotSupportedException()
+                : new MvCatchUpResult(0, false) { Outcome = MvCatchUpOutcome.Retired }
+        };
+        using var worker = new MvCatchUpWorker(new StubHostFactory(true), executor,
+            Options.Create(new MvOptions { ServiceId = ServiceId }), NullLogger<MvCatchUpWorker>.Instance);
+        Assert.Equal(unsupported, (await worker.RunCatchUpCycleAsync(default)).ShouldStop);
+        if (!unsupported) Assert.False((await worker.RunCatchUpCycleAsync(default)).ShouldStop);
+        Assert.Equal(2, executor.CatchUpCalls);
+    }
+
+    private sealed class StubHostFactory(bool twoViews = false) : IMvApplyHostFactory
+    {
+        public IReadOnlyList<MvApplyHostRegistration> GetRegistrations() => twoViews
+            ? [new(ViewName, ViewVersion), new("Healthy", ViewVersion)]
+            : [new(ViewName, ViewVersion)];
+        public IMvApplyHost Create(string viewName, int viewVersion) => new StubHost(viewName);
+    }
+
+    private sealed class StubHost(string viewName) : IMvApplyHost
+    {
+        public string ViewName => viewName;
         public int ViewVersion => MvProjectionStatusPublicationTests.ViewVersion;
         public IReadOnlyList<string> LogicalTables => ["main"];
         public Task<IReadOnlyList<MvSqlStatementDto>> InitializeAsync(IMvTableBindings tables, CancellationToken ct) =>
@@ -426,6 +490,7 @@ public class MvProjectionStatusPublicationTests
             _requiredCalls = requiredCalls;
             _blockFirstCall = blockFirstCall;
         }
+        public Func<IMvApplyHost, MvCatchUpResult>? Process { get; set; }
         public int CatchUpCalls { get; private set; }
         public int StatusWritesObservedInsideCatchUp { get; private set; }
         public Func<int>? StatusWriteCount { get; set; }
@@ -446,7 +511,7 @@ public class MvProjectionStatusPublicationTests
             {
                 RequiredCallsReached.TrySetResult();
             }
-            return new MvCatchUpResult(0, false) { ProjectionStatus = _snapshot };
+            return Process?.Invoke(host) ?? new MvCatchUpResult(0, false) { ProjectionStatus = _snapshot };
         }
         public Task<int> ApplySerializableEventsAsync(IMvApplyHost host, IReadOnlyList<SerializableEvent> events, string? serviceId = null, CancellationToken cancellationToken = default) => Task.FromResult(0);
     }

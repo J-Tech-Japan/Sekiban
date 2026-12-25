@@ -645,6 +645,18 @@ public class MaterializedViewGrainTests : IAsyncLifetime
         Assert.Equal(0, SharedExecutor.ApplySerializableEventsCalls);
     }
 
+    [Theory]
+    [InlineData(MvCatchUpOutcome.PermanentUnsupported, MvStatus.Faulted)]
+    [InlineData(MvCatchUpOutcome.Retired, MvStatus.Retired)]
+    public async Task StoppedViewIsCollected(MvCatchUpOutcome outcome, MvStatus expected)
+    {
+        SharedExecutor.ScriptedCatchUpResults.Enqueue(new MvCatchUpResult(0, false) { Outcome = outcome });
+        var grain = await StartServingGrainAsync();
+        await WaitUntilAsync(async () => (await grain.GetStatusAsync()).Status == expected);
+        var management = _cluster.Client.GetGrain<IManagementGrain>(0);
+        await WaitUntilAsync(async () => await CountMaterializedViewActivationsAsync(management) == 0);
+    }
+
     [Fact]
     public async Task IdleDurableProbe_RecoversAgedEventWithoutHint()
     {
@@ -652,6 +664,7 @@ public class MaterializedViewGrainTests : IAsyncLifetime
         var grain = await StartServingGrainAsync();
         await SharedRegistry.ActiveStatusRestoreCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        await Task.Delay(TimeSpan.FromSeconds(4));
         var durableEvent = CreateFixedAgedEvent(
             701,
             new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc));
@@ -1197,6 +1210,11 @@ public class MaterializedViewGrainTests : IAsyncLifetime
             siloBuilder
                 .ConfigureServices(services =>
                 {
+                    services.Configure<global::Orleans.Configuration.GrainCollectionOptions>(options =>
+                    {
+                        options.CollectionQuantum = TimeSpan.FromMilliseconds(200);
+                        options.CollectionAge = TimeSpan.FromSeconds(1);
+                    });
                     services.AddSekibanDcbMaterializedView();
                     services.AddTransient<IMvGenerationCoordinator>(sp => _useLegacyCoordinator
                         ? System.Reflection.DispatchProxy.Create<IMvGenerationCoordinator, LegacyCoordinator>()
