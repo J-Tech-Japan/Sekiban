@@ -42,4 +42,4 @@ Values that changed on the way through .NET are now copied unchanged, such as `2
 1. Update all DCB package references to `11.2.1`. Clusters with both 11.2.0 and 11.2.1 silos have not been tested.
 2. If you use S3-compatible storage other than Amazon S3, check that it supports `PutObject` with `If-Match`.
 3. If your code treated the DynamoDB or SQLite timestamps above as local time, change it to UTC.
-4. Watch for views with the `Faulted` status. The other views keep running, so the worker no longer exits when one fails.
+4. Watch for views with the `Faulted` status, and restart the host to resume them. The worker now exits only when every registered view has stopped, so its exit no longer signals a single failure.
