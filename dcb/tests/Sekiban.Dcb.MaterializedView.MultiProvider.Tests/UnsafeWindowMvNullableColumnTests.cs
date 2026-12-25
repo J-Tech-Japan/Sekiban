@@ -46,6 +46,11 @@ public sealed class UnsafeWindowMvSqlServerNullableColumnTests(SqlServerMvFixtur
 public sealed class UnsafeWindowMvMySqlNullableColumnTests(MySqlMvFixture fixture)
 {
     [SkippableFact]
+    public Task MirrorPreservesBusinessValues() =>
+        UnsafeWindowNullableColumnAssertions.AssertMirrorAsync(fixture,
+            () => new MySqlUnsafeWindowHarness(fixture.ConnectionStringForTests, fixture));
+
+    [SkippableFact]
     public Task NullableColumn_IsAppliedOnEveryWritePath() =>
         UnsafeWindowNullableColumnAssertions.AssertAsync(
             fixture,
@@ -56,6 +61,11 @@ public sealed class UnsafeWindowMvMySqlNullableColumnTests(MySqlMvFixture fixtur
 public sealed class UnsafeWindowMvSqliteNullableColumnTests(SqliteMvFixture fixture)
 {
     [SkippableFact]
+    public Task MirrorPreservesBusinessValues() =>
+        UnsafeWindowNullableColumnAssertions.AssertMirrorAsync(fixture,
+            () => new SqliteUnsafeWindowHarness(fixture.ConnectionStringForTests, fixture));
+
+    [SkippableFact]
     public Task NullableColumn_IsAppliedOnEveryWritePath() =>
         UnsafeWindowNullableColumnAssertions.AssertAsync(
             fixture,
@@ -65,6 +75,44 @@ public sealed class UnsafeWindowMvSqliteNullableColumnTests(SqliteMvFixture fixt
 internal static class UnsafeWindowNullableColumnAssertions
 {
     private static readonly TimeSpan PastSafeWindow = TimeSpan.FromMilliseconds(2200);
+
+    public static async Task AssertMirrorAsync(MultiProviderFixtureBase fixture, Func<IUnsafeWindowTestHarness> create)
+    {
+        Skip.IfNot(fixture.IsAvailable, fixture.AvailabilityMessage ?? "Provider unavailable.");
+        fixture.EventStore.Clear();
+        var executor = new GeneralSekibanExecutor(fixture.EventStore, fixture.ActorAccessor, fixture.DomainTypes);
+        await using var harness = create();
+        await harness.InitializeAsync(default);
+        await harness.ResetTablesAsync();
+        var id = Guid.CreateVersion7();
+        await executor.ExecuteAsync(new CreateWeatherForecast
+        {
+            ForecastId = id, Location = "A", Date = new DateOnly(2026, 1, 1), TemperatureC = 10
+        });
+        await executor.ExecuteAsync(new ChangeLocationName { ForecastId = id, NewLocationName = "B" });
+        Assert.Equal(2, await harness.CatchUpOnceAsync(default));
+        await Task.Delay(PastSafeWindow);
+        Assert.Equal(1, await harness.PromoteOnceAsync(default));
+        await using var db = await harness.OpenConnectionAsync();
+        if (fixture is MySqlMvFixture)
+        {
+            // MySqlConnector reads TINYINT(1) as bool.
+            foreach (var table in new[] { harness.SafeTable, harness.UnsafeTable })
+                await db.ExecuteAsync($"ALTER TABLE {table} MODIFY summary TINYINT(1) NULL");
+            await db.ExecuteAsync($"UPDATE {harness.SafeTable} SET summary = 2");
+        }
+        else
+        {
+            // Invalid UTF-8 is replaced when decoded as a .NET string.
+            await db.ExecuteAsync($"UPDATE {harness.SafeTable} SET summary = CAST(X'80' AS TEXT)");
+        }
+        await harness.ApplyEventDirectlyAsync(await FindCreatedEventAsync(fixture, id), default);
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>($"""
+            SELECT COUNT(*) FROM {harness.SafeTable} s JOIN {harness.UnsafeTable} u
+              ON s._projection_key = u._projection_key
+            WHERE HEX(s.summary) = HEX(u.summary) AND s.location = u.location AND u._needs_rebuild = 1
+            """));
+    }
 
     public static async Task AssertAsync(
         MultiProviderFixtureBase fixture,

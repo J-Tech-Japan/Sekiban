@@ -617,13 +617,22 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
         throw new KeyNotFoundException($"Event not found: {eventId}");
     }
 
-    public async Task<(IReadOnlyList<Event> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteEventsAsync(
-        IEnumerable<Event> events)
+    public Task<(IReadOnlyList<Event> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteEventsAsync(
+        IEnumerable<Event> events) =>
+        WriteCoreAsync(events, e =>
+            (_eventTypes.SerializeEventPayload(e.Payload), e.Id, e.SortableUniqueIdValue, e.EventType, e.Tags, e.EventMetadata),
+            "Error writing events to SQLite");
+
+    private async Task<(IReadOnlyList<T> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteCoreAsync<T>(
+        IEnumerable<T> events,
+        Func<T, (string Payload, Guid Id, string SortableUniqueIdValue, string EventType,
+            List<string> Tags, EventMetadata EventMetadata)> convert,
+        string errorMessage)
     {
         var eventList = events.ToList();
         if (eventList.Count == 0)
         {
-            return (Array.Empty<Event>(), Array.Empty<TagWriteResult>());
+            return (Array.Empty<T>(), Array.Empty<TagWriteResult>());
         }
 
         var serviceId = CurrentServiceId;
@@ -641,7 +650,7 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
 
             try
             {
-                foreach (var evt in eventList)
+                foreach (var item in eventList)
                 {
                     // Insert event
                     await using var eventCmd = connection.CreateCommand();
@@ -651,14 +660,14 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
                         VALUES ({ParamServiceId}, @id, @sortableUniqueId, @eventType, @payloadJson, @tagsJson, @timestamp, @causationId, @correlationId, @executedUser)
                         """;
 
-                    var payloadJson = _eventTypes.SerializeEventPayload(evt.Payload);
+                    var evt = convert(item);
                     var tagsJson = JsonSerializer.Serialize(evt.Tags);
 
                     eventCmd.Parameters.AddWithValue(ParamServiceId, serviceId);
                     eventCmd.Parameters.AddWithValue("@id", evt.Id.ToString());
                     eventCmd.Parameters.AddWithValue("@sortableUniqueId", evt.SortableUniqueIdValue);
                     eventCmd.Parameters.AddWithValue("@eventType", evt.EventType);
-                    eventCmd.Parameters.AddWithValue("@payloadJson", payloadJson);
+                    eventCmd.Parameters.AddWithValue("@payloadJson", evt.Payload);
                     eventCmd.Parameters.AddWithValue("@tagsJson", tagsJson);
                     eventCmd.Parameters.AddWithValue("@timestamp", new SortableUniqueId(evt.SortableUniqueIdValue).GetDateTime().ToString("O"));
                     eventCmd.Parameters.AddWithValue("@causationId", (object?)evt.EventMetadata.CausationId ?? DBNull.Value);
@@ -707,7 +716,7 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Error writing events to SQLite");
+            _logger?.LogError(ex, errorMessage);
             throw;
         }
         finally
@@ -1391,101 +1400,11 @@ public class SqliteEventStore : IHotEventStore, IStorageDurabilityDescriptorProv
         return ReadSerializableEvent(reader) ?? throw new KeyNotFoundException($"Event not found: {eventId}");
     }
 
-    public async Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
-        IEnumerable<SerializableEvent> events)
-    {
-        var eventList = events.ToList();
-        if (eventList.Count == 0)
-        {
-            return (Array.Empty<SerializableEvent>(), Array.Empty<TagWriteResult>());
-        }
-
-        var serviceId = CurrentServiceId;
-
-        await _writeLock.WaitAsync();
-        try
-        {
-            var tagWrites = new List<TagWriteResult>();
-
-            await using var connection = new SqliteConnection(_connectionString);
-            await connection.OpenAsync();
-
-            await using var transaction = await connection.BeginTransactionAsync();
-
-            try
-            {
-                foreach (var se in eventList)
-                {
-                    await using var eventCmd = connection.CreateCommand();
-                    eventCmd.Transaction = (SqliteTransaction)transaction;
-                    eventCmd.CommandText = $"""
-                        INSERT OR REPLACE INTO dcb_events (ServiceId, Id, SortableUniqueId, EventType, PayloadJson, TagsJson, Timestamp, CausationId, CorrelationId, ExecutedUser)
-                        VALUES ({ParamServiceId}, @id, @sortableUniqueId, @eventType, @payloadJson, @tagsJson, @timestamp, @causationId, @correlationId, @executedUser)
-                        """;
-
-                    var payloadJson = Encoding.UTF8.GetString(se.Payload);
-                    var tagsJson = JsonSerializer.Serialize(se.Tags);
-
-                    eventCmd.Parameters.AddWithValue(ParamServiceId, serviceId);
-                    eventCmd.Parameters.AddWithValue("@id", se.Id.ToString());
-                    eventCmd.Parameters.AddWithValue("@sortableUniqueId", se.SortableUniqueIdValue);
-                    eventCmd.Parameters.AddWithValue("@eventType", se.EventPayloadName);
-                    eventCmd.Parameters.AddWithValue("@payloadJson", payloadJson);
-                    eventCmd.Parameters.AddWithValue("@tagsJson", tagsJson);
-                    eventCmd.Parameters.AddWithValue("@timestamp", new SortableUniqueId(se.SortableUniqueIdValue).GetDateTime().ToString("O"));
-                    eventCmd.Parameters.AddWithValue("@causationId", (object?)se.EventMetadata.CausationId ?? DBNull.Value);
-                    eventCmd.Parameters.AddWithValue("@correlationId", (object?)se.EventMetadata.CorrelationId ?? DBNull.Value);
-                    eventCmd.Parameters.AddWithValue("@executedUser", (object?)se.EventMetadata.ExecutedUser ?? DBNull.Value);
-
-                    await eventCmd.ExecuteNonQueryAsync();
-
-                    foreach (var tagString in se.Tags)
-                    {
-                        var tagGroup = tagString.Contains(':') ? tagString.Split(':')[0] : tagString;
-
-                        await using var tagCmd = connection.CreateCommand();
-                        tagCmd.Transaction = (SqliteTransaction)transaction;
-                        tagCmd.CommandText = $"""
-                            DELETE FROM dcb_tags
-                            WHERE ServiceId = {ParamServiceId} AND Tag = @tag
-                              AND SortableUniqueId = @sortableUniqueId AND EventId = @eventId;
-                            INSERT INTO dcb_tags (ServiceId, Tag, TagGroup, SortableUniqueId, EventId, EventType, CreatedAt)
-                            VALUES ({ParamServiceId}, @tag, @tagGroup, @sortableUniqueId, @eventId, @eventType, @createdAt)
-                            """;
-                        tagCmd.Parameters.AddWithValue(ParamServiceId, serviceId);
-                        tagCmd.Parameters.AddWithValue("@tag", tagString);
-                        tagCmd.Parameters.AddWithValue("@tagGroup", tagGroup);
-                        tagCmd.Parameters.AddWithValue("@sortableUniqueId", se.SortableUniqueIdValue);
-                        tagCmd.Parameters.AddWithValue("@eventId", se.Id.ToString());
-                        tagCmd.Parameters.AddWithValue("@eventType", se.EventPayloadName);
-                        tagCmd.Parameters.AddWithValue("@createdAt", DateTime.UtcNow.ToString("O"));
-
-                        await tagCmd.ExecuteNonQueryAsync();
-
-                        tagWrites.Add(new TagWriteResult(tagString, 1, DateTimeOffset.UtcNow));
-                    }
-                }
-
-                await transaction.CommitAsync();
-
-                return (eventList, tagWrites);
-            }
-            catch
-            {
-                await transaction.RollbackAsync();
-                throw;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Error writing serializable events to SQLite");
-            throw;
-        }
-        finally
-        {
-            _writeLock.Release();
-        }
-    }
+    public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
+        IEnumerable<SerializableEvent> events) =>
+        WriteCoreAsync(events, e =>
+            (Encoding.UTF8.GetString(e.Payload), e.Id, e.SortableUniqueIdValue, e.EventPayloadName, e.Tags, e.EventMetadata),
+            "Error writing serializable events to SQLite");
 
     private SerializableEvent? ReadSerializableEvent(SqliteDataReader reader)
     {

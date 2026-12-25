@@ -363,11 +363,10 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
         MySqlConnection connection,
         IDbTransaction transaction,
         string projectionKey,
-        IDictionary<string, object> safeDict,
+        IDictionary<string, object> _,
         CancellationToken ct)
     {
         var businessCols = _projector.Schema.Columns.Select(c => c.Name).ToList();
-        var businessValueParams = string.Join(", ", businessCols.Select(c => "@" + c));
 
         var sql = $"""
             INSERT INTO {_resolver.UnsafeTable}
@@ -380,22 +379,19 @@ public sealed class UnsafeWindowMvMySqlStreamApplier<TRow> where TRow : class, n
                  {UnsafeWindowMvReservedColumns.UnsafeSince},
                  {UnsafeWindowMvReservedColumns.SafeDueAt},
                  {UnsafeWindowMvReservedColumns.NeedsRebuild})
-            VALUES (@__projectionKey, {businessValueParams}, @__isDeleted, @__suid, @__eventVersion, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), 1)
+            SELECT {UnsafeWindowMvReservedColumns.ProjectionKey},
+                   {string.Join(", ", businessCols)},
+                   {UnsafeWindowMvReservedColumns.IsDeleted},
+                   {UnsafeWindowMvReservedColumns.LastSortableUniqueId},
+                   {UnsafeWindowMvReservedColumns.LastEventVersion},
+                   CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), 1
+            FROM {_resolver.SafeTable}
+            WHERE {UnsafeWindowMvReservedColumns.ProjectionKey} = @projectionKey
             ON DUPLICATE KEY UPDATE
                 {UnsafeWindowMvReservedColumns.NeedsRebuild} = 1;
             """;
 
-        var parameters = new DynamicParameters();
-        parameters.Add("__projectionKey", projectionKey);
-        parameters.Add("__isDeleted", Convert.ToBoolean(safeDict[UnsafeWindowMvReservedColumns.IsDeleted]));
-        parameters.Add("__suid", safeDict[UnsafeWindowMvReservedColumns.LastSortableUniqueId]);
-        parameters.Add("__eventVersion", Convert.ToInt64(safeDict[UnsafeWindowMvReservedColumns.LastEventVersion]));
-        foreach (var column in _projector.Schema.Columns)
-        {
-            parameters.Add(column.Name, safeDict.TryGetValue(column.Name, out var v) ? v : null);
-        }
-
-        await connection.ExecuteAsync(new CommandDefinition(sql, parameters, transaction: transaction, cancellationToken: ct))
+        await connection.ExecuteAsync(new CommandDefinition(sql, new { projectionKey }, transaction: transaction, cancellationToken: ct))
             .ConfigureAwait(false);
     }
 

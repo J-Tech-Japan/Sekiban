@@ -90,70 +90,9 @@ public class EventStoreCacheSync
                 since?.Value ?? "(beginning)", until?.Value ?? "(now)");
 
             var batchSize = GetEffectiveBatchSize();
-            var totalEventsAdded = 0;
-            var currentSince = since;
-
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var (remoteRead, remoteReadError) =
-                    await CaptureAsync(_remoteStore.ReadAllSerializableEventsAsync(currentSince, batchSize));
-                if (remoteReadError is not null)
-                {
-                    return CacheSyncResult.Failed(
-                        $"Failed to read remote events: {remoteReadError.Message}",
-                        stopwatch.Elapsed);
-                }
-
-                var remoteEvents = remoteRead
-                    .OrderBy(e => e.SortableUniqueIdValue, StringComparer.Ordinal)
-                    .ToList();
-
-                if (remoteEvents.Count == 0)
-                {
-                    break;
-                }
-
-                var eventsToCache = until != null
-                    ? remoteEvents.Where(e => new SortableUniqueId(e.SortableUniqueIdValue).IsEarlierThanOrEqual(until)).ToList()
-                    : remoteEvents;
-
-                if (eventsToCache.Count > 0)
-                {
-                    _logger?.LogInformation("Caching batch of {Count} events...", eventsToCache.Count);
-
-                    var (_, writeError) = await CaptureAsync(_localStore.WriteSerializableEventsAsync(eventsToCache));
-                    if (writeError is not null)
-                    {
-                        return CacheSyncResult.Failed(
-                            $"Failed to write events to cache: {writeError.Message}",
-                            stopwatch.Elapsed);
-                    }
-
-                    totalEventsAdded += eventsToCache.Count;
-
-                    await _localStore.SetMetadataAsync(new CacheMetadata
-                    {
-                        RemoteEndpoint = _options.RemoteEndpoint,
-                        DatabaseName = _options.DatabaseName,
-                        SchemaVersion = _options.SchemaVersion,
-                        TotalCountAtFetch = remoteCount,
-                        LastCachedSortableUniqueId = eventsToCache.Last().SortableUniqueIdValue,
-                        LastSafeWindowUtc = until?.GetDateTime(),
-                        CreatedUtc = metadata?.CreatedUtc ?? DateTime.UtcNow,
-                        UpdatedUtc = DateTime.UtcNow
-                    });
-                }
-
-                var reachedSafeWindow = until != null && eventsToCache.Count < remoteEvents.Count;
-                if (reachedSafeWindow || remoteEvents.Count < batchSize)
-                {
-                    break;
-                }
-
-                currentSince = new SortableUniqueId(remoteEvents.Last().SortableUniqueIdValue);
-            }
+            var (totalEventsAdded, failure) = await CacheBatchesAsync(
+                since, metadata?.CreatedUtc, until, batchSize, remoteCount, stopwatch, cancellationToken);
+            if (failure != null) return failure;
 
             if (totalEventsAdded == 0)
             {
@@ -217,10 +156,37 @@ public class EventStoreCacheSync
     {
         var until = GetSafeWindowThreshold();
         var batchSize = GetEffectiveBatchSize();
-        SortableUniqueId? currentSince = null;
-        var totalEventsAdded = 0;
 
         _logger?.LogInformation("Rebuilding cache from scratch...");
+        var (totalEventsAdded, failure) = await CacheBatchesAsync(
+            null, null, until, batchSize, remoteCount, stopwatch, cancellationToken);
+        if (failure != null) return failure;
+
+        if (totalEventsAdded == 0)
+        {
+            _logger?.LogInformation("No events to cache (all within safe window)");
+            return CacheSyncResult.Success(0, 0, CacheSyncAction.RebuiltFromScratch, stopwatch.Elapsed);
+        }
+
+        _logger?.LogInformation("Cache rebuilt: {Count} events cached", totalEventsAdded);
+
+        return CacheSyncResult.Success(
+            totalEventsAdded,
+            totalEventsAdded,
+            CacheSyncAction.RebuiltFromScratch,
+            stopwatch.Elapsed);
+    }
+
+    private async Task<(int Added, CacheSyncResult? Failure)> CacheBatchesAsync(
+        SortableUniqueId? currentSince,
+        DateTime? createdUtc,
+        SortableUniqueId? until,
+        int batchSize,
+        long remoteCount,
+        Stopwatch stopwatch,
+        CancellationToken cancellationToken)
+    {
+        var totalEventsAdded = 0;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -229,9 +195,9 @@ public class EventStoreCacheSync
                 await CaptureAsync(_remoteStore.ReadAllSerializableEventsAsync(currentSince, batchSize));
             if (remoteReadError is not null)
             {
-                return CacheSyncResult.Failed(
+                return (totalEventsAdded, CacheSyncResult.Failed(
                     $"Failed to read remote events: {remoteReadError.Message}",
-                    stopwatch.Elapsed);
+                    stopwatch.Elapsed));
             }
 
             var remoteEvents = remoteRead
@@ -254,9 +220,9 @@ public class EventStoreCacheSync
                 var (_, writeError) = await CaptureAsync(_localStore.WriteSerializableEventsAsync(eventsToCache));
                 if (writeError is not null)
                 {
-                    return CacheSyncResult.Failed(
+                    return (totalEventsAdded, CacheSyncResult.Failed(
                         $"Failed to write events to cache: {writeError.Message}",
-                        stopwatch.Elapsed);
+                        stopwatch.Elapsed));
                 }
 
                 totalEventsAdded += eventsToCache.Count;
@@ -269,7 +235,7 @@ public class EventStoreCacheSync
                     TotalCountAtFetch = remoteCount,
                     LastCachedSortableUniqueId = eventsToCache.Last().SortableUniqueIdValue,
                     LastSafeWindowUtc = until?.GetDateTime(),
-                    CreatedUtc = DateTime.UtcNow,
+                    CreatedUtc = createdUtc ?? DateTime.UtcNow,
                     UpdatedUtc = DateTime.UtcNow
                 });
             }
@@ -283,19 +249,7 @@ public class EventStoreCacheSync
             currentSince = new SortableUniqueId(remoteEvents.Last().SortableUniqueIdValue);
         }
 
-        if (totalEventsAdded == 0)
-        {
-            _logger?.LogInformation("No events to cache (all within safe window)");
-            return CacheSyncResult.Success(0, 0, CacheSyncAction.RebuiltFromScratch, stopwatch.Elapsed);
-        }
-
-        _logger?.LogInformation("Cache rebuilt: {Count} events cached", totalEventsAdded);
-
-        return CacheSyncResult.Success(
-            totalEventsAdded,
-            totalEventsAdded,
-            CacheSyncAction.RebuiltFromScratch,
-            stopwatch.Elapsed);
+        return (totalEventsAdded, null);
     }
 
     /// <summary>

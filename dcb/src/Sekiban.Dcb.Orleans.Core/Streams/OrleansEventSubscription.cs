@@ -44,168 +44,70 @@ public class OrleansEventSubscription : IEventSubscription
     /// <summary>
     ///     Subscribe to all events from the beginning
     /// </summary>
-    public async Task<IEventSubscriptionHandle> SubscribeSerializableAsync(
+    public Task<IEventSubscriptionHandle> SubscribeSerializableAsync(
         Func<SerializableEvent, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
+        CancellationToken cancellationToken = default) =>
+        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(id, onEventReceived, _domainTypes));
 
-        subscriptionId ??= Guid.NewGuid().ToString();
-
-        var observer = new EventStreamObserver(subscriptionId, onEventReceived, _domainTypes);
-        var orleansHandle = await _stream.SubscribeAsync(observer, null);
-
-        var handle = new OrleansEventSubscriptionHandleSimple(
-            subscriptionId,
-            orleansHandle,
-            () => _subscriptions.TryRemove(subscriptionId, out _));
-
-        _subscriptions[subscriptionId] = handle;
-        return handle;
-    }
-
-    public async Task<IEventSubscriptionHandle> SubscribeAsync(
+    public Task<IEventSubscriptionHandle> SubscribeAsync(
         Func<Event, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
-
-        subscriptionId ??= Guid.NewGuid().ToString();
-
-        // Create an observer for the Orleans stream
-        var observer = new EventStreamObserver(subscriptionId, onEventReceived, _domainTypes);
-
-        // Subscribe to the Orleans stream
-        var orleansHandle = await _stream.SubscribeAsync(observer, null);
-
-        // Create our handle wrapper
-        var handle = new OrleansEventSubscriptionHandleSimple(
-            subscriptionId,
-            orleansHandle,
-            () => _subscriptions.TryRemove(subscriptionId, out _));
-
-        // Track the subscription
-        _subscriptions[subscriptionId] = handle;
-
-        return handle;
-    }
+        CancellationToken cancellationToken = default) =>
+        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(id, onEventReceived, _domainTypes));
 
     /// <summary>
     ///     Subscribe to events starting from a specific position
     /// </summary>
-    public async Task<IEventSubscriptionHandle> SubscribeSerializableFromAsync(
+    public Task<IEventSubscriptionHandle> SubscribeSerializableFromAsync(
         string fromPosition,
         Func<SerializableEvent, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
+        CancellationToken cancellationToken = default) =>
+        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(id, onEventReceived, _domainTypes), fromPosition);
 
-        subscriptionId ??= Guid.NewGuid().ToString();
-
-        var observer = new EventStreamObserver(subscriptionId, onEventReceived, _domainTypes);
-        var orleansHandle = await _stream.SubscribeAsync(observer, null);
-
-        var handle = new OrleansEventSubscriptionHandleSimple(
-            subscriptionId,
-            orleansHandle,
-            () => _subscriptions.TryRemove(subscriptionId, out _));
-
-        handle.UpdatePosition(fromPosition);
-        _subscriptions[subscriptionId] = handle;
-        return handle;
-    }
-
-    public async Task<IEventSubscriptionHandle> SubscribeFromAsync(
+    public Task<IEventSubscriptionHandle> SubscribeFromAsync(
         string fromPosition,
         Func<Event, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
-
-        subscriptionId ??= Guid.NewGuid().ToString();
-
-        // Create an observer for the Orleans stream
-        var observer = new EventStreamObserver(subscriptionId, onEventReceived, _domainTypes);
-
-        // Note: Orleans streams don't support replaying from a specific position by default
-        // This would require custom implementation with persistent checkpoints
-        // For now, subscribe from current position
-        var orleansHandle = await _stream.SubscribeAsync(observer, null);
-
-        // Create our handle wrapper
-        var handle = new OrleansEventSubscriptionHandleSimple(
-            subscriptionId,
-            orleansHandle,
-            () => _subscriptions.TryRemove(subscriptionId, out _));
-
-        handle.UpdatePosition(fromPosition); // Store the position even though we can't replay from it
-
-        // Track the subscription
-        _subscriptions[subscriptionId] = handle;
-
-        return handle;
-    }
+        CancellationToken cancellationToken = default) =>
+        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(id, onEventReceived, _domainTypes), fromPosition);
 
     /// <summary>
     ///     Subscribe to events with filtering
     /// </summary>
-    public async Task<IEventSubscriptionHandle> SubscribeSerializableWithFilterAsync(
+    public Task<IEventSubscriptionHandle> SubscribeSerializableWithFilterAsync(
         IEventFilter filter,
         Func<SerializableEvent, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
+        CancellationToken cancellationToken = default) =>
+        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(
+            id, onEventReceived, _domainTypes, filter ?? throw new ArgumentNullException(nameof(filter))));
 
-        if (filter == null)
-            throw new ArgumentNullException(nameof(filter));
-
-        subscriptionId ??= Guid.NewGuid().ToString();
-
-        var observer = new EventStreamObserver(subscriptionId, onEventReceived, _domainTypes, filter);
-        var orleansHandle = await _stream.SubscribeAsync(observer, null);
-
-        var handle = new OrleansEventSubscriptionHandleSimple(
-            subscriptionId,
-            orleansHandle,
-            () => _subscriptions.TryRemove(subscriptionId, out _));
-
-        _subscriptions[subscriptionId] = handle;
-        return handle;
-    }
-
-    public async Task<IEventSubscriptionHandle> SubscribeWithFilterAsync(
+    public Task<IEventSubscriptionHandle> SubscribeWithFilterAsync(
         IEventFilter filter,
         Func<Event, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(
+            id, onEventReceived, _domainTypes, filter ?? throw new ArgumentNullException(nameof(filter))));
+
+    private async Task<IEventSubscriptionHandle> SubscribeCoreAsync(
+        string? subscriptionId,
+        Func<string, EventStreamObserver> createObserver,
+        string? fromPosition = null)
     {
         ThrowIfDisposed();
-
-        if (filter == null)
-            throw new ArgumentNullException(nameof(filter));
-
         subscriptionId ??= Guid.NewGuid().ToString();
-
-        // Create an observer for the Orleans stream with filter
-        var observer = new EventStreamObserver(subscriptionId, onEventReceived, _domainTypes, filter);
-
-        // Subscribe to the Orleans stream
-        var orleansHandle = await _stream.SubscribeAsync(observer, null);
-
-        // Create our handle wrapper
+        var orleansHandle = await _stream.SubscribeAsync(createObserver(subscriptionId), null);
         var handle = new OrleansEventSubscriptionHandleSimple(
             subscriptionId,
             orleansHandle,
             () => _subscriptions.TryRemove(subscriptionId, out _));
 
-        // Track the subscription
+        // Orleans streams do not replay from a position.
+        if (fromPosition != null) handle.UpdatePosition(fromPosition);
         _subscriptions[subscriptionId] = handle;
-
         return handle;
     }
 

@@ -359,8 +359,16 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
     /// <summary>
     ///     Writes events and associated tag records.
     /// </summary>
-    public async Task<(IReadOnlyList<Event> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteEventsAsync(
-        IEnumerable<Event> events)
+    public Task<(IReadOnlyList<Event> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteEventsAsync(
+        IEnumerable<Event> events) =>
+        WriteCoreAsync(events, (ev, serviceId) => DynamoDbEventItemMapper.FromEvent(
+            ev, SerializeEventPayload(ev.Payload), serviceId, _options.WriteShardCount, DateTimeOffset.UtcNow),
+            sharedTagTimestamp: true);
+
+    private async Task<(IReadOnlyList<T> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteCoreAsync<T>(
+        IEnumerable<T> events,
+        Func<T, string, DynamoDbEventWriteItem> convert,
+        bool sharedTagTimestamp)
     {
         try
         {
@@ -370,18 +378,11 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
             var eventsList = events.ToList();
             if (eventsList.Count == 0)
             {
-                return (Events: (IReadOnlyList<Event>)Array.Empty<Event>(),
+                return (Events: (IReadOnlyList<T>)Array.Empty<T>(),
                         TagWrites: (IReadOnlyList<TagWriteResult>)Array.Empty<TagWriteResult>());
             }
 
-            var eventItems = eventsList
-                .Select(ev => DynamoDbEventItemMapper.FromEvent(
-                    ev,
-                    SerializeEventPayload(ev.Payload),
-                    serviceId,
-                    _options.WriteShardCount,
-                    DateTimeOffset.UtcNow))
-                .ToList();
+            var eventItems = eventsList.Select(ev => convert(ev, serviceId)).ToList();
 
             var batches = BuildTransactionBatches(eventItems);
             if (batches == null)
@@ -393,9 +394,14 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
                 await WriteEventsWithTransactionsAsync(batches).ConfigureAwait(false);
             }
 
-            var tagWrites = BuildTagWriteResults(eventsList);
+            DateTimeOffset? writtenAt = sharedTagTimestamp ? DateTimeOffset.UtcNow : null;
+            var tagWrites = eventItems
+                .SelectMany(item => item.Event.Tags)
+                .Distinct(StringComparer.Ordinal)
+                .Select(tag => new TagWriteResult(tag, 1, writtenAt ?? DateTimeOffset.UtcNow))
+                .ToList();
             return (
-                Events: (IReadOnlyList<Event>)eventsList,
+                Events: (IReadOnlyList<T>)eventsList,
                 TagWrites: (IReadOnlyList<TagWriteResult>)tagWrites);
         }
         catch (Exception ex)
@@ -1106,16 +1112,6 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
         };
     }
 
-    private static List<TagWriteResult> BuildTagWriteResults(IEnumerable<Event> events)
-    {
-        var now = DateTimeOffset.UtcNow;
-        return events
-            .SelectMany(e => e.Tags)
-            .Distinct(StringComparer.Ordinal)
-            .Select(tag => new TagWriteResult(tag, 1, now))
-            .ToList();
-    }
-
     private string SerializeEventPayload(IEventPayload payload) =>
         _eventTypes.SerializeEventPayload(payload);
 
@@ -1308,56 +1304,11 @@ public partial class DynamoDbEventStore : IHotEventStore, IStorageDurabilityDesc
     /// <summary>
     ///     Writes pre-serialized events and associated tag records.
     /// </summary>
-    public async Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
-        IEnumerable<SerializableEvent> events)
-    {
-        try
-        {
-            await _context.EnsureTablesAsync().ConfigureAwait(false);
-
-            var serviceId = CurrentServiceId;
-            var eventsList = events.ToList();
-            if (eventsList.Count == 0)
-            {
-                return (Events: (IReadOnlyList<SerializableEvent>)Array.Empty<SerializableEvent>(),
-                        TagWrites: (IReadOnlyList<TagWriteResult>)Array.Empty<TagWriteResult>());
-            }
-
-            var eventItems = eventsList
-                .Select(se => DynamoDbEventItemMapper.FromSerializableEvent(
-                    se,
-                    serviceId,
-                    _options.WriteShardCount,
-                    timestamp: DateTimeOffset.UtcNow))
-                .ToList();
-
-            var batches = BuildTransactionBatches(eventItems);
-            if (batches == null)
-            {
-                await WriteEventsWithBatchAsync(eventItems).ConfigureAwait(false);
-            }
-            else
-            {
-                await WriteEventsWithTransactionsAsync(batches).ConfigureAwait(false);
-            }
-
-            var tagWrites = eventsList
-                .SelectMany(e => e.Tags)
-                .Distinct(StringComparer.Ordinal)
-                .Select(tag => new TagWriteResult(tag, 1, DateTimeOffset.UtcNow))
-                .ToList();
-
-            return (
-                Events: (IReadOnlyList<SerializableEvent>)eventsList,
-                TagWrites: (IReadOnlyList<TagWriteResult>)tagWrites);
-        }
-        catch (Exception ex)
-        {
-            if (_logger != null)
-                LogWriteFailed(_logger, ex.Message, ex);
-            throw;
-        }
-    }
+    public Task<(IReadOnlyList<SerializableEvent> Events, IReadOnlyList<TagWriteResult> TagWrites)> WriteSerializableEventsAsync(
+        IEnumerable<SerializableEvent> events) =>
+        WriteCoreAsync(events, (ev, serviceId) => DynamoDbEventItemMapper.FromSerializableEvent(
+            ev, serviceId, _options.WriteShardCount, timestamp: DateTimeOffset.UtcNow),
+            sharedTagTimestamp: false);
 
     private async Task<List<SerializableEvent>> QuerySerializableEventsByShardAsync(string shardKey, SortableUniqueId? since, int? maxCount)
     {
