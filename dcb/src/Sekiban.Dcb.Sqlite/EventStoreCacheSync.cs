@@ -240,7 +240,7 @@ public class EventStoreCacheSync
                 });
             }
 
-            var reachedSafeWindow = until != null && eventsToCache.Count < remoteEvents.Count;
+            var reachedSafeWindow = eventsToCache.Count < remoteEvents.Count;
             if (reachedSafeWindow || remoteEvents.Count < batchSize)
             {
                 break;

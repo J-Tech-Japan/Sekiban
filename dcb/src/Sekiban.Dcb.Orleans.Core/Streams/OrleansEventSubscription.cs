@@ -76,21 +76,35 @@ public class OrleansEventSubscription : IEventSubscription
     /// <summary>
     ///     Subscribe to events with filtering
     /// </summary>
-    public Task<IEventSubscriptionHandle> SubscribeSerializableWithFilterAsync(
+    public async Task<IEventSubscriptionHandle> SubscribeSerializableWithFilterAsync(
         IEventFilter filter,
         Func<SerializableEvent, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default) =>
-        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(
-            id, onEventReceived, _domainTypes, filter ?? throw new ArgumentNullException(nameof(filter))));
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
 
-    public Task<IEventSubscriptionHandle> SubscribeWithFilterAsync(
+        if (filter == null)
+            throw new ArgumentNullException(nameof(filter));
+
+        return await SubscribeCoreAsync(
+            subscriptionId, id => new EventStreamObserver(id, onEventReceived, _domainTypes, filter));
+    }
+
+    public async Task<IEventSubscriptionHandle> SubscribeWithFilterAsync(
         IEventFilter filter,
         Func<Event, Task> onEventReceived,
         string? subscriptionId = null,
-        CancellationToken cancellationToken = default) =>
-        SubscribeCoreAsync(subscriptionId, id => new EventStreamObserver(
-            id, onEventReceived, _domainTypes, filter ?? throw new ArgumentNullException(nameof(filter))));
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+
+        if (filter == null)
+            throw new ArgumentNullException(nameof(filter));
+
+        return await SubscribeCoreAsync(
+            subscriptionId, id => new EventStreamObserver(id, onEventReceived, _domainTypes, filter));
+    }
 
     private async Task<IEventSubscriptionHandle> SubscribeCoreAsync(
         string? subscriptionId,

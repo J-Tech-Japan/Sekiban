@@ -87,8 +87,7 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
             new List<SerializableEvent> { claimSerializable },
             tagsContainer,
             options,
-            serviceId,
-            tagsSettings).ConfigureAwait(false);
+            serviceId).ConfigureAwait(false);
         // The event and all tag rows are now durable: a failure past this point is a LOST RESPONSE, signalled as the
         // post-commit ambiguity marker for the shared orchestrator to resolve authoritatively. (The seam is test-only.)
         if (AfterConditionalCommitHook is not null)
@@ -129,7 +128,6 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
                 tagsContainer,
                 options,
                 serviceId,
-                tagsSettings,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (CosmosTagIndexCorruptionException ex)
@@ -571,7 +569,8 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
             // Step 2: Write tags, batched per tag partition
             var eventIds = writtenEvents.Select(ev => tagSource(ev).Id).ToList();
             var tagWriteResults = await ExecuteTagWritePhaseAsync(
-                () => WriteTagsWithBatchAsync(writtenEvents.Select(tagSource), tagsContainer, options, serviceId),
+                () => WriteTagsWithBatchAsync(
+                    writtenEvents.Select(tagSource), tagsContainer, options, serviceId, CancellationToken.None),
                 eventIds,
                 options,
                 () => TryRollbackEventsAsync(eventIds, eventsContainer, serviceId),
@@ -760,7 +759,6 @@ public partial class CosmosDbEventStore : IHotEventStore, IStorageDurabilityDesc
         Container tagsContainer,
         CosmosDbEventStoreOptions options,
         string serviceId,
-        CosmosContainerSettings settings,
         CancellationToken cancellationToken = default) =>
         WriteTagsWithBatchAsync(events.Select(TagSource), tagsContainer, options, serviceId, cancellationToken);
 
