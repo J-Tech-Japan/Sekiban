@@ -429,7 +429,8 @@ public class MvProjectionStatusPublicationTests
             Assert.Equal(1, cycle.AppliedEvents);
         }
         Assert.Equal(ProjectionStatusPhases.Active, await Phase());
-        await Task.Delay(options.HeartbeatInterval);
+        // Task.Delay can return just before the wall clock reaches the publisher's due time.
+        await Task.Delay(options.HeartbeatInterval + TimeSpan.FromMilliseconds(500));
         var next = await worker.RunCatchUpCycleAsync(default);
         Assert.False(next.ShouldStop);
         Assert.Equal(1, next.AppliedEvents);
