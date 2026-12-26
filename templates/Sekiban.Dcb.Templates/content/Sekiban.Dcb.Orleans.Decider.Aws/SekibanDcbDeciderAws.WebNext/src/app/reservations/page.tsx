@@ -1131,7 +1131,7 @@ function ReservationsContent() {
                                     slotReservationDetails
                                   );
                                 }}
-                                className="absolute bottom-1 right-1 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/80"
+                                className="absolute bottom-1 right-1 z-20 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/80"
                               >
                                 +{overflowCount}
                               </button>
@@ -1255,7 +1255,7 @@ function ReservationsContent() {
                                         slotReservationDetails
                                       );
                                     }}
-                                    className="absolute bottom-1 right-1 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/80"
+                                    className="absolute bottom-1 right-1 z-20 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/80"
                                   >
                                     +{overflowCount}
                                   </button>
