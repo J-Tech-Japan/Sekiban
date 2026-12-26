@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <SekibanDcbVersion>11.2.0</SekibanDcbVersion>
+    <SekibanDcbVersion>11.2.1</SekibanDcbVersion>
     <MicrosoftOrleansVersion>10.4.2</MicrosoftOrleansVersion>
   </PropertyGroup>
 </Project>
