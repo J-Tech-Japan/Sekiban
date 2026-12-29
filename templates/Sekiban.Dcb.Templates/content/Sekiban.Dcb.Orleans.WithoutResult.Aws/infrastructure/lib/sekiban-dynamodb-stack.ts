@@ -107,6 +107,8 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       credentials: rds.Credentials.fromSecret(rdsSecret),
       databaseName: config.rds.databaseName,
       allocatedStorage: config.rds.allocatedStorage,
+      // Changing this on a deployed stack replaces the database. See README.md.
+      storageEncrypted: true,
       multiAz: config.rds.multiAz,
       deletionProtection: envName === 'prod',
       removalPolicy: envName === 'prod' ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
