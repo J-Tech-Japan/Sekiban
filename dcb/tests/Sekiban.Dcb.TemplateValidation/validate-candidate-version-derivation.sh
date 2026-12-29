@@ -50,7 +50,8 @@ done
 
 temp_root="$(cd -P "${TMPDIR:-/tmp}" && pwd)"
 work_root="$(mktemp -d "${temp_root%/}/sek-g80-version-derivation.XXXXXX")"
-cleanup() { rm -rf "$work_root"; }
+# A dotnet process may still be writing here. A leftover directory must not fail a finished validation.
+cleanup() { rm -rf "$work_root" || echo "Could not remove $work_root." >&2; }
 trap cleanup EXIT
 
 export DOTNET_CLI_HOME="$work_root/dotnet-home"

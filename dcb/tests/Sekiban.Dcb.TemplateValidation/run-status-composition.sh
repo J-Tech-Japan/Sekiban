@@ -34,7 +34,8 @@ dcb_package_ids=(
 
 temp_root="$(cd -P "${TMPDIR:-/tmp}" && pwd)"
 work_root="$(mktemp -d "${temp_root%/}/sek-g44-status-composition.XXXXXX")"
-trap 'rm -rf "$work_root"' EXIT
+# A dotnet process may still be writing here. A leftover directory must not fail a finished validation.
+trap 'rm -rf "$work_root" || echo "Could not remove $work_root." >&2' EXIT
 export NUGET_PACKAGES="$work_root/nuget-packages"
 export NUGET_HTTP_CACHE_PATH="$work_root/nuget-http-cache"
 export DOTNET_CLI_HOME="$work_root/dotnet-home"
