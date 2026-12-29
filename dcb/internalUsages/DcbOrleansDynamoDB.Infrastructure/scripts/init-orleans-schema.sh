@@ -50,9 +50,9 @@ echo "Downloading Orleans PostgreSQL scripts..."
 
 # Download Orleans SQL scripts from GitHub
 ORLEANS_SQL_BASE="https://raw.githubusercontent.com/dotnet/orleans/main/src/AdoNet/Shared/PostgreSQL"
-curl -sL "$ORLEANS_SQL_BASE/PostgreSQL-Main.sql" -o "$SCRIPT_DIR/1-Main.sql"
-curl -sL "$ORLEANS_SQL_BASE/PostgreSQL-Persistence.sql" -o "$SCRIPT_DIR/2-Persistence.sql"
-curl -sL "$ORLEANS_SQL_BASE/PostgreSQL-Reminders.sql" -o "$SCRIPT_DIR/3-Reminders.sql"
+curl --proto '=https' -sL "$ORLEANS_SQL_BASE/PostgreSQL-Main.sql" -o "$SCRIPT_DIR/1-Main.sql"
+curl --proto '=https' -sL "$ORLEANS_SQL_BASE/PostgreSQL-Persistence.sql" -o "$SCRIPT_DIR/2-Persistence.sql"
+curl --proto '=https' -sL "$ORLEANS_SQL_BASE/PostgreSQL-Reminders.sql" -o "$SCRIPT_DIR/3-Reminders.sql"
 
 echo "Downloaded SQL scripts to $SCRIPT_DIR"
 

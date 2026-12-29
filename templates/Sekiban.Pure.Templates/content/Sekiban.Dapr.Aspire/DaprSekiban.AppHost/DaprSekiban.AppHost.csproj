@@ -13,6 +13,8 @@
     <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="13.6.5" />
     <PackageReference Include="Aspire.Hosting.Redis" Version="13.6.5" />
     <PackageReference Include="CommunityToolkit.Aspire.Hosting.Dapr" Version="13.0.0" />
+    <!-- Aspire 13.6.5 brings YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h). Remove once Aspire brings 18.1.2 or later. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>

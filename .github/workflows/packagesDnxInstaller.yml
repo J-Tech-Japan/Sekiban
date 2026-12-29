@@ -33,8 +33,10 @@ jobs:
           dotnet pack tools/dotnettools/CreateSekibanDcbTemplate/CreateSekibanDcbTemplate.csproj -c Release -o out -p:PackageVersion=$VERSION
 
       - name: Push Tool
+        env:
+          NUGET_APIKEY: ${{ secrets.NUGET_APIKEY }}
         run: |
-          dotnet nuget push out/*.nupkg --api-key ${{ secrets.NUGET_APIKEY }} --source https://api.nuget.org/v3/index.json
+          dotnet nuget push out/*.nupkg --api-key "$NUGET_APIKEY" --source https://api.nuget.org/v3/index.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
