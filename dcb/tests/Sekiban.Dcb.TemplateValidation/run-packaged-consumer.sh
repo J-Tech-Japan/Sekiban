@@ -38,8 +38,9 @@ done
 
 temp_root="$(cd -P "${TMPDIR:-/tmp}" && pwd)"
 work_root="$(mktemp -d "${temp_root%/}/sek-g44-template-validation.XXXXXX")"
+# A dotnet process may still be writing here. A leftover directory must not fail a finished validation.
 cleanup() {
-  rm -rf "$work_root"
+  rm -rf "$work_root" || echo "Could not remove $work_root." >&2
 }
 trap cleanup EXIT
 

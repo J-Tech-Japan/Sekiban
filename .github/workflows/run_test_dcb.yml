@@ -54,9 +54,10 @@ on:
       - 'Sekiban.slnx'
       - '.github/workflows/run_test_dcb.yml'
 
+# A new push to a pull request replaces its older run. Other pull requests and manual runs are independent.
 concurrency:
-  group: DcbTestWorkflow
-  cancel-in-progress: false
+  group: dcb-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dcbTestsNet11:
@@ -64,31 +65,28 @@ jobs:
     env:
       SEKIBAN_TAG_STREAM_CONTROLLED_CEILING: '1'
       SEKIBAN_DYNAMODB_LOCAL_ENDPOINT: http://127.0.0.1:18000
-    concurrency:
-      group: dcb-tests-net11-${{ github.ref }}
-      cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 9.0.x
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
 
       - name: Setup .NET 11
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 11.0.1xx
 
       # SEK-G52: WithResult's frozen serialized-commit interop tests invoke the dependency-free Node runner.
       - name: Setup Node for serialized-commit interop runner
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20.x
 
@@ -164,31 +162,28 @@ jobs:
     env:
       SEKIBAN_TAG_STREAM_CONTROLLED_CEILING: '1'
       SEKIBAN_DYNAMODB_LOCAL_ENDPOINT: http://127.0.0.1:18000
-    concurrency:
-      group: dcb-tests-net10-${{ github.ref }}
-      cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 9.0.x
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
 
       - name: Setup .NET 11
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 11.0.1xx
 
       # SEK-G52: WithResult's frozen serialized-commit interop tests invoke the dependency-free Node runner.
       - name: Setup Node for serialized-commit interop runner
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20.x
 
@@ -286,13 +281,13 @@ jobs:
     env:
       SEKIBAN_COSMOS_EMULATOR_REQUIRED: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 9.0.x
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: |
             10.0.x
