@@ -47,6 +47,8 @@ RDS Postgres DynamoDB     S3
 | ECS Fargate (Web) | Blazor Server Frontend (external) |
 | Cloud Map | Internal Service Discovery (Web → API) |
 
+**RDS storage encryption:** the stack creates RDS storage encrypted. AWS cannot encrypt an existing DB instance in place, so adding `storageEncrypted: true` to a stack deployed without it replaces the database with an empty one. Before you deploy the change, take a manual snapshot and plan the restore, or leave the setting out for that stack.
+
 ## URL Routing
 
 | Path | Target |
