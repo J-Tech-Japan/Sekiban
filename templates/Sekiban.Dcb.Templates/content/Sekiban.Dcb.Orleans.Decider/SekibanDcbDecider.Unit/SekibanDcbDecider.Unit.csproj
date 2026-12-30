@@ -28,4 +28,7 @@
     <ProjectReference Include="..\SekibanDcbDecider.ApiService\SekibanDcbDecider.ApiService.csproj" />
     <ProjectReference Include="..\SekibanDcbDecider.EventSource\SekibanDcbDecider.EventSource.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\formal\transitions.json" Link="transitions.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

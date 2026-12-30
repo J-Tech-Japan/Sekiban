@@ -30,7 +30,8 @@
         ".template.config/**/*",
         ".idea",
         "**/bin/**",
-        "**/obj/**"
+        "**/obj/**",
+        "**/.lake/**"
       ],
       "modifiers": [
         {

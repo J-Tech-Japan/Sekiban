@@ -21,43 +21,13 @@ using System.Text.Json;
 namespace SekibanDcbDecider.Unit;
 
 /// <summary>
-///     The complete state tables of reservations and approval requests.
-///     Each test runs every cell, and fails when a state, event or command has no row or column.
+///     Runs every entry of <c>formal/transitions.json</c> through the real handlers and projectors.
+///     The table is generated from the Lean model, which proves that it is complete and has no dead ends.
+///     A state, event or command that exists only on one side fails a test.
 /// </summary>
 public class ReservationStateMachineTests
 {
-    // "-" : the event is ignored and the state stays the same.
-    private const string ReservationEvents = """
-        State                | DraftCreated | HoldCommitted | Confirmed | Cancelled | Rejected
-        Empty                | Draft        | -             | -         | -         | -
-        Draft                | -            | Held          | -         | Cancelled | -
-        Held                 | -            | -             | Confirmed | Cancelled | -
-        HeldAwaitingApproval | -            | -             | Confirmed | Cancelled | Rejected
-        Confirmed            | -            | -             | -         | Cancelled | -
-        Cancelled            | -            | -             | -         | -         | -
-        Rejected             | -            | -             | -         | -         | -
-        """;
-
-    private const string ApprovalEvents = """
-        State     | FlowStarted | DecisionRecorded:Approved | DecisionRecorded:Rejected | RequestWithdrawn
-        Empty     | Pending     | -                         | -                         | -
-        Pending   | -           | Approved                  | Rejected                  | Withdrawn
-        Approved  | -           | -                         | -                         | -
-        Rejected  | -           | -                         | -                         | -
-        Withdrawn | -           | -                         | -                         | -
-        """;
-
-    // "x" : the command is rejected and nothing is written.
-    private const string ReservationCommands = """
-        State                | CreateReservationDraft | CreateQuickReservation | CommitReservationHold | ConfirmReservation | CancelReservation | RejectReservation | RecordApprovalDecision:Approved | RecordApprovalDecision:Rejected
-        Empty                | Draft                  | Confirmed              | x                     | x                  | x                 | x                 | x                               | x
-        Draft                | x                      | x                      | Held                  | x                  | Cancelled         | x                 | x                               | x
-        Held                 | x                      | x                      | x                     | Confirmed          | Cancelled         | x                 | x                               | x
-        HeldAwaitingApproval | x                      | x                      | x                     | x                  | Cancelled         | Rejected          | Confirmed                       | Rejected
-        Confirmed            | x                      | x                      | x                     | x                  | Cancelled         | x                 | x                               | x
-        Cancelled            | x                      | x                      | x                     | x                  | x                 | x                 | x                               | x
-        Rejected             | x                      | x                      | x                     | x                  | x                 | x                 | x                               | x
-        """;
+    private const string ApprovalRoom = ":ApprovalRoom";
 
     private static readonly DateTime Start = NextMonthAt(9);
     private static readonly Guid ReservationId = Guid.CreateVersion7();
@@ -65,53 +35,42 @@ public class ReservationStateMachineTests
     private static readonly Guid RoomId = Guid.CreateVersion7();
     private static readonly Guid UserId = Guid.CreateVersion7();
 
-    private static readonly IReadOnlyDictionary<string, ReservationState> ReservationStates =
-        new Dictionary<string, ReservationState>
-        {
-            ["Empty"] = new ReservationState.ReservationEmpty(),
-            ["Draft"] = new ReservationState.ReservationDraft(),
-            ["Held"] = new ReservationState.ReservationHeld(),
-            ["HeldAwaitingApproval"] = new ReservationState.ReservationHeld
-                { RequiresApproval = true, ApprovalRequestId = ApprovalId },
-            ["Confirmed"] = new ReservationState.ReservationConfirmed(),
-            ["Cancelled"] = new ReservationState.ReservationCancelled(),
-            ["Rejected"] = new ReservationState.ReservationRejected()
-        };
+    private static readonly JsonElement Table = JsonDocument.Parse(
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "transitions.json"))).RootElement;
 
-    private static readonly IReadOnlyDictionary<string, IEventPayload> ReservationEventSamples =
-        new Dictionary<string, IEventPayload>
-        {
-            ["DraftCreated"] = new ReservationDraftCreated(
-                ReservationId, RoomId, UserId, "Alice", Start, Start.AddHours(1), "Sync"),
-            ["HoldCommitted"] = new ReservationHoldCommitted(
-                ReservationId, RoomId, UserId, "Alice", Start, Start.AddHours(1), "Sync", false, null, null),
-            ["Confirmed"] = new ReservationConfirmed(
-                ReservationId, RoomId, UserId, Start, Start.AddHours(1), "Sync", Start, null),
-            ["Cancelled"] = new ReservationCancelled(
-                ReservationId, RoomId, Start, Start.AddHours(1), "No longer needed", Start),
-            ["Rejected"] = new ReservationRejected(ReservationId, RoomId, ApprovalId, "Not available", Start)
-        };
+    private static readonly ReservationState[] ReservationStates =
+    [
+        new ReservationState.ReservationEmpty(),
+        new ReservationState.ReservationDraft(),
+        new ReservationState.ReservationHeld(),
+        new ReservationState.ReservationHeld { RequiresApproval = true, ApprovalRequestId = ApprovalId },
+        new ReservationState.ReservationConfirmed(),
+        new ReservationState.ReservationCancelled(),
+        new ReservationState.ReservationRejected()
+    ];
 
-    private static readonly IReadOnlyDictionary<string, ApprovalRequestState> ApprovalStates =
-        new Dictionary<string, ApprovalRequestState>
-        {
-            ["Empty"] = new ApprovalRequestState.ApprovalRequestEmpty(),
-            ["Pending"] = new ApprovalRequestState.ApprovalRequestPending(),
-            ["Approved"] = new ApprovalRequestState.ApprovalRequestApproved(),
-            ["Rejected"] = new ApprovalRequestState.ApprovalRequestRejected(),
-            ["Withdrawn"] = new ApprovalRequestState.ApprovalRequestWithdrawn()
-        };
+    private static readonly ApprovalRequestState[] ApprovalStates =
+    [
+        new ApprovalRequestState.ApprovalRequestEmpty(),
+        new ApprovalRequestState.ApprovalRequestPending(),
+        new ApprovalRequestState.ApprovalRequestApproved(),
+        new ApprovalRequestState.ApprovalRequestRejected(),
+        new ApprovalRequestState.ApprovalRequestWithdrawn()
+    ];
 
-    private static readonly IReadOnlyDictionary<string, IEventPayload> ApprovalEventSamples =
-        new Dictionary<string, IEventPayload>
-        {
-            ["FlowStarted"] = new ApprovalFlowStarted(ApprovalId, ReservationId, RoomId, UserId, [], Start, null),
-            ["DecisionRecorded:Approved"] = new ApprovalDecisionRecorded(
-                ApprovalId, ReservationId, UserId, ApprovalDecision.Approved, null, Start),
-            ["DecisionRecorded:Rejected"] = new ApprovalDecisionRecorded(
-                ApprovalId, ReservationId, UserId, ApprovalDecision.Rejected, null, Start),
-            ["RequestWithdrawn"] = new ApprovalRequestWithdrawn(ApprovalId, ReservationId, "No longer needed", Start)
-        };
+    private static readonly IEventPayload[] Events =
+    [
+        new ReservationDraftCreated(ReservationId, RoomId, UserId, "Alice", Start, Start.AddHours(1), "Sync"),
+        Hold(requiresApproval: false),
+        Hold(requiresApproval: true),
+        new ReservationConfirmed(ReservationId, RoomId, UserId, Start, Start.AddHours(1), "Sync", Start, null),
+        new ReservationCancelled(ReservationId, RoomId, Start, Start.AddHours(1), "No longer needed", Start),
+        new ReservationRejected(ReservationId, RoomId, ApprovalId, "Not available", Start),
+        new ApprovalFlowStarted(ApprovalId, ReservationId, RoomId, UserId, [], Start, null),
+        new ApprovalDecisionRecorded(ApprovalId, ReservationId, UserId, ApprovalDecision.Approved, null, Start),
+        new ApprovalDecisionRecorded(ApprovalId, ReservationId, UserId, ApprovalDecision.Rejected, null, Start),
+        new ApprovalRequestWithdrawn(ApprovalId, ReservationId, "No longer needed", Start)
+    ];
 
     private static readonly IReadOnlyDictionary<string, Func<ISekibanExecutor, Guid, Task>> Commands =
         new Dictionary<string, Func<ISekibanExecutor, Guid, Task>>
@@ -121,9 +80,10 @@ public class ReservationStateMachineTests
                 ReservationId = ReservationId, RoomId = RoomId, OrganizerId = UserId, OrganizerName = "Alice",
                 StartTime = Start, EndTime = Start.AddHours(1), Purpose = "Sync"
             }),
-            [nameof(CreateQuickReservation)] = (executor, _) => executor.ExecuteAsync(QuickReservation(RoomId, null)),
-            [nameof(CommitReservationHold)] = (executor, _) => executor.ExecuteAsync(new CommitReservationHold
-                { ReservationId = ReservationId, RequestedByUserId = UserId }),
+            [nameof(CreateQuickReservation)] = QuickReserveAsync,
+            [nameof(CreateQuickReservation) + ApprovalRoom] = QuickReserveAsync,
+            [nameof(CommitReservationHold)] = HoldAsync,
+            [nameof(CommitReservationHold) + ApprovalRoom] = HoldAsync,
             [nameof(ConfirmReservation)] = (executor, _) => executor.ExecuteAsync(new ConfirmReservation
                 { ReservationId = ReservationId, RoomId = RoomId }),
             [nameof(CancelReservation)] = (executor, _) => executor.ExecuteAsync(new CancelReservation
@@ -134,57 +94,73 @@ public class ReservationStateMachineTests
                 RejectedByUserId = UserId
             }),
             [$"{nameof(RecordApprovalDecision)}:Approved"] = (executor, approvalId) =>
-                executor.ExecuteAsync(Decision(approvalId, ApprovalDecision.Approved)),
+                DecideAsync(executor, approvalId, ApprovalDecision.Approved),
             [$"{nameof(RecordApprovalDecision)}:Rejected"] = (executor, approvalId) =>
-                executor.ExecuteAsync(Decision(approvalId, ApprovalDecision.Rejected))
+                DecideAsync(executor, approvalId, ApprovalDecision.Rejected)
         };
 
     [Test]
-    public void EveryReservationEventInEveryState() => AssertEventTable(
-        ReservationEvents, ReservationStates, ReservationEventSamples, ReservationProjector.Project, NameOf);
+    public void EveryReservationEventInEveryState() =>
+        AssertEvents("reservationEvents", ReservationStates, ReservationProjector.Project);
 
     [Test]
-    public void EveryApprovalEventInEveryState() => AssertEventTable(
-        ApprovalEvents, ApprovalStates, ApprovalEventSamples, ApprovalRequestProjector.Project, NameOf);
+    public void EveryApprovalEventInEveryState() =>
+        AssertEvents("approvalEvents", ApprovalStates, ApprovalRequestProjector.Project);
 
     [TestCaseSource(nameof(CommandCells))]
-    public async Task EveryReservationCommandInEveryState(string state, string command, string expected)
+    public async Task EveryReservationCommandInEveryState(string state, string command)
     {
+        var entry = Table.GetProperty("commands").GetProperty(state);
+        var path = entry.GetProperty("path").EnumerateArray().Select(step => step.GetString()!).ToList();
+        var expected = entry.GetProperty("results").GetProperty(command);
+
         var domain = DomainType.GetDomainTypes();
         var store = new InMemoryEventStore(domain.EventTypes);
         ISekibanExecutor executor = new InMemoryDcbExecutorForTesting(domain, store);
-        await BringToAsync(executor, state);
-        Assert.That(NameOf(await StateAsync(executor)), Is.EqualTo(state), "arranged state");
+        await executor.ExecuteAsync(new CreateRoom { RoomId = RoomId, Name = "Room", Location = "1F", Capacity = 4 });
+        foreach (var step in path)
+        {
+            await SetRoomForAsync(executor, step);
+            await Commands[step](executor, await ApprovalIdAsync(store));
+        }
+        Assert.That(await StateNameAsync(executor, store), Is.EqualTo(state), "arranged state");
 
-        // Give every state a pending request, so that a refused decision is refused because of the reservation.
-        var approvalId = ApprovalId;
-        if (state != "HeldAwaitingApproval" && IsDecision(command))
+        // Without a pending request, give a decision its own, so that it is refused because of the reservation.
+        var approvalId = await ApprovalIdAsync(store);
+        if (!state.EndsWith("/Pending", StringComparison.Ordinal))
         {
             approvalId = Guid.CreateVersion7();
-            await executor.ExecuteAsync(new SeedApproval(approvalId));
+            if (command.StartsWith(nameof(RecordApprovalDecision), StringComparison.Ordinal)
+                || command == nameof(RejectReservation))
+            {
+                await executor.ExecuteAsync(new SeedApproval(approvalId));
+            }
         }
 
-        var before = await store.GetEventCountAsync();
-        if (expected == "x")
+        await SetRoomForAsync(executor, command);
+        var before = (await store.ReadAllEventsAsync()).Count();
+        if (expected.ValueKind == JsonValueKind.Null)
         {
             Assert.ThrowsAsync<CommandRejectedException>(() => Commands[command](executor, approvalId));
-            Assert.That(await store.GetEventCountAsync(), Is.EqualTo(before), "a rejected command writes nothing");
-            Assert.That(NameOf(await StateAsync(executor)), Is.EqualTo(state));
+            Assert.That((await store.ReadAllEventsAsync()).Count(), Is.EqualTo(before), "a rejected command writes nothing");
+            return;
         }
-        else
-        {
-            await Commands[command](executor, approvalId);
-            Assert.That(NameOf(await StateAsync(executor)), Is.EqualTo(expected));
-        }
+
+        await Commands[command](executor, approvalId);
+        Assert.That(
+            (await store.ReadAllEventsAsync()).Skip(before).Select(ev => NameOf(ev.Payload)),
+            Is.EqualTo(expected.GetProperty("events").EnumerateArray().Select(ev => ev.GetString())));
+        Assert.That(await StateNameAsync(executor, store), Is.EqualTo(expected.GetProperty("next").GetString()));
     }
 
     [Test]
-    public void TablesCoverEveryStateEventAndCommand()
+    public void TableCoversEveryStateEventAndCommand()
     {
-        AssertCovers(typeof(ReservationState).GetNestedTypes(), ReservationStates.Values);
-        AssertCovers(typeof(ApprovalRequestState).GetNestedTypes(), ApprovalStates.Values);
-        AssertCovers(EventTypesNextTo(typeof(ReservationDraftCreated)), ReservationEventSamples.Values);
-        AssertCovers(EventTypesNextTo(typeof(ApprovalFlowStarted)), ApprovalEventSamples.Values);
+        AssertCovers(typeof(ReservationState).GetNestedTypes(), ReservationStates);
+        AssertCovers(typeof(ApprovalRequestState).GetNestedTypes(), ApprovalStates);
+        AssertCovers(
+            EventTypesNextTo(typeof(ReservationDraftCreated)).Concat(EventTypesNextTo(typeof(ApprovalFlowStarted))),
+            Events);
 
         var commandTypes = typeof(CreateReservationDraft).Assembly.GetTypes()
             .Where(type => type.Namespace == typeof(CreateReservationDraft).Namespace
@@ -193,17 +169,17 @@ public class ReservationStateMachineTests
                 && i.GetGenericTypeDefinition() == typeof(ICommandWithHandler<>)))
             .Select(type => type.Name);
         Assert.That(Commands.Keys.Select(name => name.Split(':')[0]).Distinct(), Is.EquivalentTo(commandTypes));
-
-        AssertAxes(ReservationEvents, ReservationStates.Keys, ReservationEventSamples.Keys);
-        AssertAxes(ApprovalEvents, ApprovalStates.Keys, ApprovalEventSamples.Keys);
-        AssertAxes(ReservationCommands, ReservationStates.Keys, Commands.Keys);
+        foreach (var state in Table.GetProperty("commands").EnumerateObject())
+        {
+            Assert.That(NamesIn(state.Value.GetProperty("results")), Is.EquivalentTo(Commands.Keys), state.Name);
+        }
     }
 
     [Test]
     public void EveryStateSurvivesJson()
     {
         var options = DomainType.GetDomainTypes().JsonSerializerOptions;
-        foreach (ITagStatePayload state in ReservationStates.Values.Concat<ITagStatePayload>(ApprovalStates.Values))
+        foreach (ITagStatePayload state in ReservationStates.Concat<ITagStatePayload>(ApprovalStates))
         {
             var json = JsonSerializer.Serialize(state, state.GetType(), options);
             var restored = JsonSerializer.Deserialize(json, state.GetType(), options);
@@ -212,50 +188,39 @@ public class ReservationStateMachineTests
     }
 
     private static IEnumerable<TestCaseData> CommandCells() =>
-        Cells(ReservationCommands).Select(cell => new TestCaseData(cell.State, cell.Column, cell.Expected));
+        from state in Table.GetProperty("commands").EnumerateObject()
+        from command in state.Value.GetProperty("results").EnumerateObject()
+        select new TestCaseData(state.Name, command.Name);
 
-    private static async Task BringToAsync(ISekibanExecutor executor, string state)
+    private static void AssertEvents(
+        string section, IReadOnlyList<ITagStatePayload> states, Func<ITagStatePayload, Event, ITagStatePayload> project)
     {
-        var approvalRoomId = Guid.CreateVersion7();
-        await executor.ExecuteAsync(new CreateRoom { RoomId = RoomId, Name = "Open room", Location = "1F", Capacity = 4 });
-        await executor.ExecuteAsync(new CreateRoom
-            { RoomId = approvalRoomId, Name = "Board room", Location = "2F", Capacity = 9, RequiresApproval = true });
-        if (state is "HeldAwaitingApproval" or "Rejected")
+        var table = Table.GetProperty(section);
+        Assert.That(NamesIn(table), Is.EquivalentTo(states.Select(NameOf)));
+        Assert.Multiple(() =>
         {
-            await executor.ExecuteAsync(QuickReservation(approvalRoomId, ApprovalId));
-        }
-
-        string[] commands = state switch
-        {
-            "Empty" or "HeldAwaitingApproval" => [],
-            "Draft" => [nameof(CreateReservationDraft)],
-            "Held" => [nameof(CreateReservationDraft), nameof(CommitReservationHold)],
-            "Confirmed" => [nameof(CreateQuickReservation)],
-            "Cancelled" => [nameof(CreateReservationDraft), nameof(CancelReservation)],
-            "Rejected" => [nameof(RejectReservation)],
-            _ => throw new ArgumentOutOfRangeException(nameof(state), state, "No way to reach this state is defined")
-        };
-        foreach (var command in commands)
-        {
-            await Commands[command](executor, ApprovalId);
-        }
+            foreach (var state in states)
+            {
+                var row = table.GetProperty(NameOf(state));
+                Assert.That(NamesIn(row), Is.EquivalentTo(Events.Select(NameOf)));
+                foreach (var payload in Events)
+                {
+                    var next = project(state, Wrap(payload));
+                    var expected = row.GetProperty(NameOf(payload)).GetString();
+                    if (expected is null)
+                    {
+                        Assert.That(next, Is.SameAs(state), $"{NameOf(state)} ignores {NameOf(payload)}");
+                    }
+                    else
+                    {
+                        Assert.That(NameOf(next), Is.EqualTo(expected), $"{NameOf(state)} + {NameOf(payload)}");
+                    }
+                }
+            }
+        });
     }
 
-    private static CreateQuickReservation QuickReservation(Guid roomId, Guid? approvalId) => new()
-    {
-        ReservationId = ReservationId, RoomId = roomId, OrganizerId = UserId, OrganizerName = "Alice",
-        StartTime = Start, EndTime = Start.AddHours(1), Purpose = "Sync", ApprovalRequestId = approvalId
-    };
-
-    private static RecordApprovalDecision Decision(Guid approvalId, ApprovalDecision decision) => new()
-        { ApprovalRequestId = approvalId, ReservationId = ReservationId, ApproverId = UserId, Decision = decision };
-
-    private static bool IsDecision(string command) =>
-        command.StartsWith(nameof(RecordApprovalDecision), StringComparison.Ordinal) || command == nameof(RejectReservation);
-
-    private static async Task<ITagStatePayload> StateAsync(ISekibanExecutor executor) =>
-        (await executor.GetTagStateAsync(
-            new TagStateId(new ReservationTag(ReservationId), nameof(ReservationProjector)))).Payload;
+    // The names that the Lean model uses
 
     private static string NameOf(ITagStatePayload state) => state switch
     {
@@ -266,33 +231,60 @@ public class ReservationStateMachineTests
         _ => state.GetType().Name
     };
 
-    private static void AssertEventTable<TState>(
-        string table,
-        IReadOnlyDictionary<string, TState> states,
-        IReadOnlyDictionary<string, IEventPayload> events,
-        Func<ITagStatePayload, Event, ITagStatePayload> project,
-        Func<ITagStatePayload, string> nameOf) where TState : ITagStatePayload
+    private static string NameOf(IEventPayload payload) => payload switch
     {
-        Assert.Multiple(() =>
+        ReservationHoldCommitted { RequiresApproval: true } => $"{nameof(ReservationHoldCommitted)}:RequiresApproval",
+        ApprovalDecisionRecorded recorded => $"{nameof(ApprovalDecisionRecorded)}:{recorded.Decision}",
+        _ => payload.GetType().Name
+    };
+
+    private static async Task<string> StateNameAsync(ISekibanExecutor executor, InMemoryEventStore store) =>
+        $"{NameOf(await ReservationAsync(executor))}/{NameOf(await ApprovalAsync(executor, store))}";
+
+    private static async Task<ITagStatePayload> ReservationAsync(ISekibanExecutor executor) =>
+        (await executor.GetTagStateAsync(
+            new TagStateId(new ReservationTag(ReservationId), nameof(ReservationProjector)))).Payload;
+
+    private static async Task<ITagStatePayload> ApprovalAsync(ISekibanExecutor executor, InMemoryEventStore store) =>
+        (await executor.GetTagStateAsync(new TagStateId(
+            new ApprovalRequestTag(await ApprovalIdAsync(store)), nameof(ApprovalRequestProjector)))).Payload;
+
+    // CommitReservationHold chooses the request ID itself, so read it from the event.
+    private static async Task<Guid> ApprovalIdAsync(InMemoryEventStore store) =>
+        (await store.ReadAllEventsAsync()).Select(ev => ev.Payload).OfType<ApprovalFlowStarted>()
+        .FirstOrDefault()?.ApprovalRequestId ?? ApprovalId;
+
+    // Whether a room requires approval can change at any time. Set it to what the command name says.
+    private static Task SetRoomForAsync(ISekibanExecutor executor, string command) =>
+        executor.ExecuteAsync(new UpdateRoom
         {
-            foreach (var (state, column, expected) in Cells(table))
-            {
-                var next = project(states[state], Wrap(events[column]));
-                if (expected == "-")
-                {
-                    Assert.That(next, Is.SameAs(states[state]), $"{state} ignores {column}");
-                }
-                else
-                {
-                    Assert.That(nameOf(next), Is.EqualTo(expected), $"{state} + {column}");
-                }
-            }
+            RoomId = RoomId, Name = "Room", Location = "1F", Capacity = 4,
+            RequiresApproval = command.EndsWith(ApprovalRoom, StringComparison.Ordinal)
         });
-    }
+
+    private static Task QuickReserveAsync(ISekibanExecutor executor, Guid approvalId) =>
+        executor.ExecuteAsync(new CreateQuickReservation
+        {
+            ReservationId = ReservationId, RoomId = RoomId, OrganizerId = UserId, OrganizerName = "Alice",
+            StartTime = Start, EndTime = Start.AddHours(1), Purpose = "Sync", ApprovalRequestId = approvalId
+        });
+
+    private static Task HoldAsync(ISekibanExecutor executor, Guid approvalId) =>
+        executor.ExecuteAsync(new CommitReservationHold { ReservationId = ReservationId, RequestedByUserId = UserId });
+
+    private static Task DecideAsync(ISekibanExecutor executor, Guid approvalId, ApprovalDecision decision) =>
+        executor.ExecuteAsync(new RecordApprovalDecision
+            { ApprovalRequestId = approvalId, ReservationId = ReservationId, ApproverId = UserId, Decision = decision });
+
+    private static ReservationHoldCommitted Hold(bool requiresApproval) => new(
+        ReservationId, RoomId, UserId, "Alice", Start, Start.AddHours(1), "Sync", requiresApproval,
+        requiresApproval ? ApprovalId : null, null);
 
     private static Event Wrap(IEventPayload payload) =>
         new(payload, SortableUniqueId.GenerateNew(), payload.GetType().Name, Guid.CreateVersion7(),
             new EventMetadata("test", "test", "test"), []);
+
+    private static IEnumerable<string> NamesIn(JsonElement json) => json.EnumerateObject().Select(entry => entry.Name);
 
     private static IEnumerable<Type> EventTypesNextTo(Type sample) =>
         sample.Assembly.GetTypes().Where(type => type.Namespace == sample.Namespace
@@ -300,19 +292,6 @@ public class ReservationStateMachineTests
 
     private static void AssertCovers(IEnumerable<Type> types, IEnumerable<object> samples) =>
         Assert.That(samples.Select(sample => sample.GetType()).Distinct(), Is.EquivalentTo(types));
-
-    private static void AssertAxes(string table, IEnumerable<string> states, IEnumerable<string> columns)
-    {
-        var cells = Cells(table).ToList();
-        Assert.That(cells.Select(cell => cell.State).Distinct(), Is.EquivalentTo(states));
-        Assert.That(cells.Select(cell => cell.Column).Distinct(), Is.EquivalentTo(columns));
-    }
-
-    private static IEnumerable<(string State, string Column, string Expected)> Cells(string table)
-    {
-        var rows = table.Split('\n').Select(line => line.Split('|', StringSplitOptions.TrimEntries)).ToList();
-        return rows.Skip(1).SelectMany(row => rows[0].Skip(1).Select((column, i) => (row[0], column, row[i + 1])));
-    }
 
     private static DateTime NextMonthAt(int hour)
     {
