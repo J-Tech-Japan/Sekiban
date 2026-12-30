@@ -543,9 +543,22 @@ historical repair、cursor rewind、generation の自動切り替えは行わず
 回収前にタイマーが作動するように、`PollInterval` を Orleans の回収までの時間（collection age）より短く設定してください。
 停止中、退役済み、または検証専用（verify-only）のビューは回収されることがあります。
 
-settlement 後も、新しい stream 通知なしで耐久 event store を定期的に確認します。idle probe の間隔は
-`max(PollInterval, max(0, SafeWindowMs))` 以上で、pending hint または処理中の work がある間は `PollInterval` を使います。
-`SafeWindowMs` の既定値は 5000 のままです。idle 中の provider read が増えますが、絶対的な latency は保証しません。
+settlement 後も、新しい stream 通知なしで耐久 event store を定期的に確認します（idle probe）。ビューは stream の通知で更新され、
+idle probe は通知が失われたイベントを見つけるためだけのものです。間隔は `MvOptions.IdleProbeInterval`（既定 60 秒）で、
+`max(PollInterval, max(0, SafeWindowMs))` より短くはなりません。pending hint または処理中の work がある間は `PollInterval` を使うので、
+通知が届いたイベントの反映の速さは変わりません。safe window 内のイベントを見つけた probe の次は、この短いほうの間隔で確認します。
+11.2.1 までは常に短いほうの間隔（既定で 5 秒）でした。
+
+- probe はビューごとに event store を 1 回読みます。読み取りごとに課金される store（Cosmos DB、DynamoDB）では、
+  間隔が短いと、誰も使っていない間も費用がかかります。
+- 間隔を長くすると、通知が失われたイベントの反映が遅れます。ほかの場所で行われた active version、generation、target の変更にも、
+  idle の grain は次の probe、通知、または `RefreshAsync` で気づきます。
+- `IdleProbeInterval = TimeSpan.Zero` にすると 11.2.1 と同じ間隔になります。
+- この設定を使うのは Orleans の grain だけです。hosted worker は通知を受けないので、`PollInterval` ごとに読みます。
+- unsafe-window のビューも通知を受けず、idle 中は 1 秒ごとに読みます。読み取りごとに課金される store では、
+  登録時（`AddSekibanDcbUnsafeWindowMvSqlServer` など）の `idleDelay` を長くしてください。その分、新しいイベントの反映は遅くなります。
+
+`SafeWindowMs` の既定値は 5000 のままです。probe は絶対的な latency を保証しません。
 各 tick は G57 の `BatchSize` 上限、scalar hint 状態、single-flight guard、process semaphore を維持します。
 failed read、unsafe-window 待ち、permanent failure、再試行上限到達は既存の異なる outcome と halt 診断を維持し、
 idle probe が成功した completion を捏造することはありません。

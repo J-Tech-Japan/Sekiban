@@ -68,6 +68,7 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
     internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
     private readonly MvExternalRetry _externalRetry = new();
     private DateTimeOffset? _lastCatchUpAttemptAt;
+    private bool _eventsWaitInSafeWindow;
     private int _consecutiveEmptyBatches;
     private string? _lastProgressSortableUniqueId;
     private long _catchUpBatchSkipCount;
@@ -639,6 +640,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 _isCatchUpActive = true;
                 _needsImmediateCatchUp = true;
                 _needsLifecycleSettlement = false;
+                // The idle time before this cycle is not a stall, also when the concurrency limit defers the batch.
+                _lastCatchUpAttemptAt = UtcNow();
                 await RunCatchUpTickAsync(ignoreImmediateFlag: true, CancellationToken.None);
             }
         }
@@ -679,6 +682,12 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             ? TimeSpan.FromMilliseconds(_options.SafeWindowMs)
             : TimeSpan.Zero;
         var minimumInterval = pollInterval > safeWindow ? pollInterval : safeWindow;
+        // An event seen inside the safe window needs no notification to be known, so it does not wait for the idle interval.
+        if (!_eventsWaitInSafeWindow && _options.IdleProbeInterval > minimumInterval)
+        {
+            minimumInterval = _options.IdleProbeInterval;
+        }
+
         return _lastCatchUpAttemptAt is null || UtcNow() - _lastCatchUpAttemptAt >= minimumInterval;
     }
 
@@ -852,6 +861,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
                 return TickResult.NoProgress;
             }
 
+            _eventsWaitInSafeWindow =
+                result.ReachedUnsafeWindow || result.Outcome == MvCatchUpOutcome.UnsafeWindow;
             _consecutiveCatchUpFailures = 0;
             if (result.Outcome == MvCatchUpOutcome.Superseded)
             {
@@ -1292,6 +1303,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _consecutiveEmptyBatches = 0;
             _activeStatusRestoreAttempts = 0;
             _lastCatchUpStartedAt ??= UtcNow();
+            // The idle time before the notification is not a stall.
+            _lastCatchUpAttemptAt = UtcNow();
             StartCatchUpTimer();
         }
     }

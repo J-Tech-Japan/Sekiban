@@ -247,6 +247,134 @@ public class MaterializedViewGrainTests : IAsyncLifetime
             await _grain.ProcessCatchUpTickAsync();
             Assert.True((await _grain.GetStatusAsync()).CatchUpHalted);
         }
+
+        private static MvCatchUpResult Nothing => new(0, false) { Outcome = MvCatchUpOutcome.Empty };
+        private static MvCatchUpResult TooRecent => new(0, true) { Outcome = MvCatchUpOutcome.UnsafeWindow };
+
+        /// <summary>A started grain whose first cycle has found nothing to do.</summary>
+        private async Task<MaterializedViewGrain> SettledGrainAsync(MvOptions options)
+        {
+            var host = new NativeMvApplyHost(new TestMaterializedViewProjector(), new SimpleEventTypes());
+            var grain = new MaterializedViewGrain(new Hosts(host), _executor, _registry, null!, Options.Create(options),
+                _log, MvGrainKey.Build("orders", host.ViewName, host.ViewVersion))
+            {
+                UtcNow = () => _now,
+                SubscriptionTestHook = () => Task.CompletedTask
+            };
+            grain.SetTestTimers(new TestTimer(), new TestTimer());
+            await grain.EnsureStartedAsync();
+            await grain.ProcessCatchUpTickAsync();
+            var status = await grain.GetStatusAsync();
+            Assert.True(status.Started);
+            Assert.False(status.IsCatchUpActive);
+            return grain;
+        }
+
+        /// <summary>The next read happens after exactly this time, and returns the given result.</summary>
+        private async Task AssertNextReadAsync(MaterializedViewGrain grain, TimeSpan after, MvCatchUpResult result)
+        {
+            var calls = _executor.CatchUpCalls;
+            var start = _now;
+            _now = start + after - TimeSpan.FromTicks(1);
+            await grain.ProcessCatchUpTickAsync();
+            Assert.Equal(calls, _executor.CatchUpCalls);
+            _now = start + after;
+            _executor.ScriptedCatchUpResults.Enqueue(result);
+            await grain.ProcessCatchUpTickAsync();
+            Assert.Equal(calls + 1, _executor.CatchUpCalls);
+        }
+
+        [Fact]
+        public async Task Idle_grain_reads_the_store_every_60_seconds_by_default()
+        {
+            var grain = await SettledGrainAsync(new MvOptions());
+            await AssertNextReadAsync(grain, TimeSpan.FromSeconds(60), Nothing);
+            await AssertNextReadAsync(grain, TimeSpan.FromSeconds(60), Nothing);
+        }
+
+        [Theory]
+        [InlineData(0, 1, 5000, 5)]
+        [InlineData(-1, 1, 5000, 5)]
+        [InlineData(2, 1, 5000, 5)]
+        [InlineData(2, 9, 5000, 9)]
+        [InlineData(20, 1, 5000, 20)]
+        public async Task Idle_interval_is_never_shorter_than_poll_interval_and_safe_window(
+            int idleSeconds, int pollSeconds, int safeWindowMs, int expectedSeconds)
+        {
+            var grain = await SettledGrainAsync(new MvOptions
+            {
+                IdleProbeInterval = TimeSpan.FromSeconds(idleSeconds),
+                PollInterval = TimeSpan.FromSeconds(pollSeconds),
+                SafeWindowMs = safeWindowMs
+            });
+            await AssertNextReadAsync(grain, TimeSpan.FromSeconds(expectedSeconds), Nothing);
+        }
+
+        [Fact]
+        public async Task Notified_event_in_the_safe_window_is_retried_on_every_tick()
+        {
+            var grain = await SettledGrainAsync(new MvOptions());
+            var recent = CreateFixedAgedEvent(1, _now.UtcDateTime);
+            await grain.OnStreamBatchAsync([recent]);
+            for (var second = 0; second < 5; second++)
+            {
+                var calls = _executor.CatchUpCalls;
+                _executor.ScriptedCatchUpResults.Enqueue(TooRecent);
+                await grain.ProcessCatchUpTickAsync();
+                Assert.Equal(calls + 1, _executor.CatchUpCalls);
+                _now = _now.AddSeconds(1);
+            }
+
+            _executor.ScriptedCatchUpResults.Enqueue(new(1, false, recent.SortableUniqueIdValue));
+            await grain.ProcessCatchUpTickAsync();
+            Assert.Equal(recent.SortableUniqueIdValue, (await grain.GetStatusAsync()).CurrentPosition);
+        }
+
+        [Fact]
+        public async Task Event_seen_in_the_safe_window_without_a_notification_does_not_wait_for_the_idle_interval()
+        {
+            var grain = await SettledGrainAsync(new MvOptions());
+            await AssertNextReadAsync(grain, TimeSpan.FromSeconds(60), TooRecent);
+            await AssertNextReadAsync(grain, TimeSpan.FromSeconds(5), Nothing);
+            await AssertNextReadAsync(grain, TimeSpan.FromSeconds(60), Nothing);
+        }
+
+        [Fact]
+        public async Task Idle_time_before_a_notification_is_not_reported_as_a_stall()
+        {
+            var grain = await SettledGrainAsync(new MvOptions());
+            _now = _now.AddSeconds(40);
+            var notified = CreateFixedAgedEvent(1, _now.UtcDateTime.AddSeconds(-10));
+            await grain.OnStreamBatchAsync([notified]);
+            _executor.ScriptedCatchUpResults.Enqueue(new(1, false, notified.SortableUniqueIdValue));
+            await grain.ProcessCatchUpTickAsync();
+            Assert.Equal(notified.SortableUniqueIdValue, (await grain.GetStatusAsync()).CurrentPosition);
+            Assert.DoesNotContain(_log.Messages, message => message.Contains("Recovering stale"));
+        }
+
+        [Fact]
+        public async Task Idle_time_is_not_reported_as_a_stall_when_the_probe_is_deferred()
+        {
+            var grain = await SettledGrainAsync(new MvOptions());
+            var other = CreateGrain(new TestMaterializedViewProjector(), _executor);
+            _executor.BlockNextCatchUp();
+            var running = other.ProcessCatchUpTickAsync();
+            try
+            {
+                await _executor.CatchUpEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                _now = _now.AddSeconds(60);
+                await grain.ProcessCatchUpTickAsync();
+                _now = _now.AddSeconds(1);
+                await grain.ProcessCatchUpTickAsync();
+                Assert.Contains(_log.Messages, message => message.Contains("skipped due to global concurrency limit"));
+                Assert.DoesNotContain(_log.Messages, message => message.Contains("Recovering stale"));
+            }
+            finally
+            {
+                _executor.ReleaseBlockedCatchUp();
+                await running;
+            }
+        }
     }
 
     private static readonly FakeMvRegistryStore SharedRegistry = new();
@@ -1225,6 +1353,7 @@ public class MaterializedViewGrainTests : IAsyncLifetime
                         options.AllowDefaultServiceId = true;
                         options.PollInterval = TimeSpan.FromMilliseconds(20);
                         options.SafeWindowMs = 100;
+                        options.IdleProbeInterval = TimeSpan.Zero;
                         options.StreamReorderWindow = TimeSpan.FromMilliseconds(10);
                         options.CatchUpStallThreshold = TimeSpan.FromMilliseconds(150);
                     });

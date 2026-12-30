@@ -513,13 +513,51 @@ public abstract class WindowEraseTests(MultiProviderFixtureBase fixture) : IAsyn
         public TaskCompletionSource Read { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        async Task<IEnumerable<SerializableEvent>> IEventStore.ReadAllSerializableEventsAsync(SortableUniqueId? since)
+        async Task<IEnumerable<SerializableEvent>> IEventStore.ReadAllSerializableEventsAsync(
+            SortableUniqueId? since, int? maxCount)
         {
-            var batch = (await source.EventStore.ReadAllSerializableEventsAsync(since)).ToArray();
+            var batch = (await source.EventStore.ReadAllSerializableEventsAsync(since, maxCount)).ToArray();
             Read.TrySetResult();
             await Release.Task.WaitAsync(Timeout);
             return batch;
         }
+    }
+
+    private sealed class CountingStore(MultiProviderFixtureBase source)
+        : Testing.InMemoryEventStore(source.DomainTypes.EventTypes), IEventStore
+    {
+        public List<(int? MaxCount, int Returned)> Reads { get; } = [];
+
+        Task<IEnumerable<SerializableEvent>> IEventStore.ReadAllSerializableEventsAsync(SortableUniqueId? since) =>
+            ReadAsync(since, null);
+
+        Task<IEnumerable<SerializableEvent>> IEventStore.ReadAllSerializableEventsAsync(
+            SortableUniqueId? since, int? maxCount) => ReadAsync(since, maxCount);
+
+        private async Task<IEnumerable<SerializableEvent>> ReadAsync(SortableUniqueId? since, int? maxCount)
+        {
+            var batch = (await source.EventStore.ReadAllSerializableEventsAsync(since, maxCount)).ToArray();
+            Reads.Add((maxCount, batch.Length));
+            return batch;
+        }
+    }
+
+    [SkippableFact]
+    public async Task CatchUpReadsOnlyOneBatchFromTheStore()
+    {
+        var store = new CountingStore(fixture);
+        await using var view = Create(limit: 2, store: store);
+        var facts = Enumerable.Range(1, 5).Select(i => Fact(i % 2 == 0 ? _a : _b, $"fact {i}")).ToArray();
+        foreach (var fact in facts) await Append(fact);
+
+        foreach (var (applied, last) in new[] { (2, 1), (2, 3), (1, 4) })
+        {
+            Assert.Equal(applied, await view.CatchUpOnceAsync(default));
+            Assert.Equal(facts[last].SortableUniqueIdValue, await Resume());
+        }
+
+        Assert.Equal(0, await view.CatchUpOnceAsync(default));
+        Assert.Equal([(2, 2), (2, 2), (2, 1), (2, 0)], store.Reads);
     }
 
     [SkippableFact]
