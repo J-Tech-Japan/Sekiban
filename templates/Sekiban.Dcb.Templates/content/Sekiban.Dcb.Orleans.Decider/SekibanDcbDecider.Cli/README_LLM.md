@@ -106,7 +106,7 @@ dotnet run -- status
 dotnet run -- build
 
 # Build a specific projector
-dotnet run -- build -p "ReservationListProjection"
+dotnet run -- build -p "WeatherForecastProjection"
 
 # Export tag events
 dotnet run -- tag-events -t "Reservation:00000000-0000-0000-0000-000000000001"
@@ -118,7 +118,7 @@ dotnet run -- tag-state -t "Reservation:00000000-0000-0000-0000-000000000001"
 dotnet run -- tag-state -t "Reservation:00000000-0000-0000-0000-000000000001" -p "ReservationProjector"
 
 # Delete one projector's states without a prompt (scripts / CI)
-dotnet run -- delete -p "ReservationListProjection" --yes
+dotnet run -- delete -p "WeatherForecastProjection" --yes
 
 # Read the SQLite event store of a locally running ApiService
 dotnet run -- status -d sqlite --sqlite-path "../SekibanDcbDecider.ApiService/events.db"

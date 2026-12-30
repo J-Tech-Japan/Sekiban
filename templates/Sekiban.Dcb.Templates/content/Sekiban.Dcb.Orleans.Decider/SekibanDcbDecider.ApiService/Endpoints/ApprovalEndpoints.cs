@@ -1,17 +1,14 @@
-using System.Security.Claims;
 using System.Text.Json.Serialization;
+using Dcb.EventSource.MaterializedViews;
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
-using Dcb.EventSource.MeetingRoom.Queries;
-using Dcb.EventSource.MeetingRoom.Reservation;
-using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
-using Dcb.MeetingRoomModels.States.Reservation;
-using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.Tags;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
 using Sekiban.Dcb.Tags;
+using SekibanDcbDecider.ApiService.Users;
+using SekibanDcbDecider.ApiService.Views;
 
 namespace SekibanDcbDecider.ApiService.Endpoints;
 
@@ -20,8 +17,7 @@ public static class ApprovalEndpoints
     public static void MapApprovalEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/approvals")
-            .WithTags("MeetingRoom - Approvals")
-            .RequireAuthorization("AdminOnly");
+            .WithTags("MeetingRoom - Approvals");
 
         group.MapGet("/", GetApprovalInboxAsync)
             .WithName("GetApprovalInbox");
@@ -35,139 +31,20 @@ public static class ApprovalEndpoints
         [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromServices] ISekibanExecutor executor)
+        [FromServices] ViewReader views,
+        [FromServices] MeetingRoomMvV1 projector,
+        CancellationToken cancellationToken)
     {
-        var pendingOnlyValue = pendingOnly ?? true;
-        var query = new GetApprovalInboxQuery
-        {
-            WaitForSortableUniqueId = waitForSortableUniqueId,
-            PageNumber = pageNumber ?? 1,
-            PageSize = pageSize ?? 100,
-            PendingOnly = pendingOnlyValue
-        };
-        var result = await executor.QueryAsync(query);
-        var items = new List<ApprovalInboxViewItem>();
-
-        foreach (var item in result.Items)
-        {
-            var roomId = item.RoomId;
-            string? roomName = null;
-            Guid? organizerId = null;
-            string? organizerName = null;
-            string? purpose = null;
-            DateTime? startTime = null;
-            DateTime? endTime = null;
-            var status = item.Status;
-            var reservationClosed = false;
-
-            if (item.ReservationId != Guid.Empty)
-            {
-                var reservationTag = new ReservationTag(item.ReservationId);
-                var reservationState = await executor.GetTagStateAsync(
-                    new TagStateId(reservationTag, nameof(ReservationProjector)));
-
-                switch (reservationState.Payload)
-                {
-                    case ReservationState.ReservationDraft draft:
-                        roomId = draft.RoomId;
-                        organizerId = draft.OrganizerId;
-                        organizerName = draft.OrganizerName;
-                        purpose = draft.Purpose;
-                        startTime = draft.StartTime;
-                        endTime = draft.EndTime;
-                        break;
-                    case ReservationState.ReservationHeld held:
-                        roomId = held.RoomId;
-                        organizerId = held.OrganizerId;
-                        organizerName = held.OrganizerName;
-                        purpose = held.Purpose;
-                        startTime = held.StartTime;
-                        endTime = held.EndTime;
-                        break;
-                    case ReservationState.ReservationConfirmed confirmed:
-                        roomId = confirmed.RoomId;
-                        organizerId = confirmed.OrganizerId;
-                        organizerName = confirmed.OrganizerName;
-                        purpose = confirmed.Purpose;
-                        startTime = confirmed.StartTime;
-                        endTime = confirmed.EndTime;
-                        break;
-                    case ReservationState.ReservationRejected rejected:
-                        roomId = rejected.RoomId;
-                        organizerId = rejected.OrganizerId;
-                        organizerName = rejected.OrganizerName;
-                        purpose = rejected.Purpose;
-                        startTime = rejected.StartTime;
-                        endTime = rejected.EndTime;
-                        reservationClosed = true;
-                        break;
-                    case ReservationState.ReservationCancelled cancelled:
-                        roomId = cancelled.RoomId;
-                        organizerId = cancelled.OrganizerId;
-                        organizerName = cancelled.OrganizerName;
-                        purpose = cancelled.Purpose;
-                        startTime = cancelled.StartTime;
-                        endTime = cancelled.EndTime;
-                        reservationClosed = true;
-                        break;
-                }
-            }
-
-            if (reservationClosed && status == "Pending")
-            {
-                status = "Cancelled";
-            }
-
-            if (pendingOnlyValue && status != "Pending")
-            {
-                continue;
-            }
-
-            if (roomId != Guid.Empty)
-            {
-                var roomTag = new RoomTag(roomId);
-                var roomState = await executor.GetTagStateAsync(
-                    new TagStateId(roomTag, nameof(RoomProjector)));
-                if (roomState.Payload is RoomState room)
-                {
-                    roomName = room.Name;
-                }
-            }
-
-            items.Add(new ApprovalInboxViewItem(
-                item.ApprovalRequestId,
-                item.ReservationId,
-                roomId,
-                roomName,
-                item.RequesterId,
-                item.RequestComment,
-                organizerId,
-                organizerName,
-                purpose,
-                startTime,
-                endTime,
-                item.ApproverIds,
-                item.RequestedAt,
-                status,
-                item.DecidedAt,
-                item.DecisionComment));
-        }
-
-        return Results.Ok(items);
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListApprovalRequestsAsync(pendingOnly ?? true, Paging.From(pageNumber, pageSize), cancellationToken));
     }
 
     private static async Task<IResult> RecordApprovalDecisionAsync(
         Guid approvalRequestId,
         [FromBody] ApprovalDecisionRequest request,
-        HttpContext httpContext,
+        Administrator administrator,
         [FromServices] ISekibanExecutor executor)
     {
-        var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (userId == null || !Guid.TryParse(userId, out var approverId))
-        {
-            return Results.BadRequest("Approver identity is invalid");
-        }
-
         // Only used to find the reservation; the command re-checks the approval request and the
         // reservation inside its own consistency boundary.
         var tag = new ApprovalRequestTag(approvalRequestId);
@@ -182,7 +59,7 @@ public static class ApprovalEndpoints
         {
             ApprovalRequestId = approvalRequestId,
             ReservationId = pending.ReservationId,
-            ApproverId = approverId,
+            ApproverId = administrator.UserId,
             Decision = request.Decision,
             Comment = request.Comment
         }, CancellationToken.None);
@@ -199,24 +76,6 @@ public static class ApprovalEndpoints
         });
     }
 }
-
-public record ApprovalInboxViewItem(
-    Guid ApprovalRequestId,
-    Guid ReservationId,
-    Guid RoomId,
-    string? RoomName,
-    Guid RequesterId,
-    string? RequestComment,
-    Guid? OrganizerId,
-    string? OrganizerName,
-    string? Purpose,
-    DateTime? StartTime,
-    DateTime? EndTime,
-    List<Guid> ApproverIds,
-    DateTime RequestedAt,
-    string Status,
-    DateTime? DecidedAt,
-    string? DecisionComment);
 
 public record ApprovalDecisionRequest(
     [property: JsonConverter(typeof(JsonStringEnumConverter))] ApprovalDecision Decision,

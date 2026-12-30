@@ -7,11 +7,58 @@ dotnet build SekibanDcbDecider.slnx
 dotnet run --project SekibanDcbDecider.AppHost --launch-profile http
 ```
 
-Use the Aspire dashboard for the API, Blazor Web and database endpoints. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost configures the event store and the separate PostgreSQL MV target; `/api/mv/status`, `/api/mv/students`, `/api/mv/classrooms` and `/api/mv/enrollments` demonstrate the read model. `waitForSortableUniqueId` can wait for a command's position. `/api/weatherforecast-uwmv` demonstrates unsafe-window reads.
+Use the Aspire dashboard for the API, Blazor Web and database endpoints. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store and a PostgreSQL database for the materialized views.
 
 [DCB 11.2.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.en.md) fixes bugs in commits, storage providers and materialized views ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.ja.md)).
 
 [DCB 11.2.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.en.md) adds projection status counters and replay from event history ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.ja.md)).
+
+## Who acts: there is no login
+
+This template has no authentication. The Next.js pages (WebNext) have a selector "Acting as". WebNext keeps the
+choice in a cookie and sends it to the API in the header `X-Acting-User`. The API takes the organizer, the approver
+and the administrator from this user:
+
+- A command answers 400 when the header is missing, or names a user who is unknown or deactivated.
+- Only administrators can create and change rooms, confirm and reject reservations, decide on approval requests,
+  change a monthly limit and create test data. Others get 403.
+- Reading, and the samples for students, classrooms, enrollments and weather, need no acting user. The Blazor pages
+  show only these samples, so they have no selector.
+
+**The selector protects nothing.** Everybody who reaches the application can act as every user. Before you deploy it,
+add a login or restrict who can reach it. To add a login, change two places: `ActingUser.BindAsync` in the API takes
+the ID from the authenticated principal instead of the header, and `acting-user.ts` in WebNext sends the token of the
+session instead of the cookie.
+
+In Development the application registers three sample users, one of them an administrator. In other environments
+register the first administrator on the page "Users", or with
+`POST /api/users {"displayName": "...", "email": "...", "isAdmin": true}`. Nothing changes `isAdmin` later.
+
+## Reading: materialized views
+
+Commands decide on tag states. Lists come from PostgreSQL tables that are built from the events:
+
+| View | Tables | Lists |
+|---|---|---|
+| `MeetingRoomMvV1` | rooms, reservations, approval requests | `/api/rooms`, `/api/reservations`, `/api/reservations/by-room/{roomId}`, `/api/approvals` |
+| `UserDirectoryMvV1` | users | `/api/users` |
+| `ClassRoomEnrollmentMvV1` | classrooms, students, enrollments | `/api/classrooms`, `/api/students`, `/api/enrollments` |
+
+- **Reading your own change.** Every command returns a `sortableUniqueId`. Pass it as `waitForSortableUniqueId`, and
+  the list answers when the view contains the change. An event enters a view when it is older than
+  `MaterializedView:SafeWindowMs` (1000), so this takes a little more than a second. Without the parameter a list
+  answers at once and may be a moment behind. After 10 seconds the API answers 504.
+- **Paging.** `pageNumber` and `pageSize` (default 100, at most 1000) run in SQL, like the filters and the sorting.
+- **Changing a view.** The tables can always be built again. When you change what an event does to a row, raise
+  `ViewVersion`: the new version builds its own tables from the first event.
+- `/api/views/status` shows how far each view is.
+
+The connection string is `DcbMaterializedViewPostgres`. Without it, the API uses a database of this name on the PostgreSQL server
+of the event store, and creates it when it does not exist. Without any PostgreSQL server the API does not start.
+
+Weather shows two other ways to read: `/api/weatherforecast` comes from an in-memory projection, and
+`/api/weatherforecast-uwmv` from an unsafe window view. That view shows a new event at once, but it can miss an event
+that is committed after a later one, so the lists above do not use it.
 
 ## Missed Orleans stream events
 
@@ -37,9 +84,9 @@ and [unsafe-window `Erase`](https://github.com/J-Tech-Japan/Sekiban/blob/main/do
 
 Debug event inspection and projection persist, deactivate, refresh, snapshot and overwrite-version routes exist only in Development. Any-origin CORS is limited to Development. Local streams use memory; they do not guarantee durable delivery on restart.
 
-Sample users (including `admin@example.com`, password `Sekiban1234%`) and the fixed JWT signing key are Development-only. Identity tables and roles are initialized in every environment. Registration grants only User. The Blazor Web has no authentication client or login page; use WebNext for registration and login. The AppHost runs WebNext with `next dev`. Its server uses `NODE_ENV` to gate quick login and test-data controls and rejects test-data procedures outside development. Test-data API routes are Development-only and require the Admin role (they create rooms and sample users).
+The AppHost runs WebNext with `next dev`. Its server uses `NODE_ENV` to gate the test-data controls and rejects test-data procedures outside development. The test-data API routes exist only in Development.
 
-Meeting-room rules: creating and updating rooms, confirming and rejecting reservations, and approval decisions require the Admin role. Only the organizer or an administrator can hold or cancel a reservation. "Administrator" always means the Admin role of the signed-in Identity user (from the token): the API copies it onto the command, so it also decides who is exempt from the booking window and monthly limit. Cancelled reservations still count toward the monthly limit. The domain UserAccess roles are kept for display only and are not used for authorization. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
+Meeting-room rules: only the organizer or an administrator can hold, cancel or reschedule a reservation. An administrator is exempt from the booking window and the monthly limit. Cancelled reservations still count toward the monthly limit. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
 
 `Orleans:UseInMemoryStreams` selects memory streams locally. For deployed Azure Queue or Event Hub streams, supply the existing storage/queue configuration in the infrastructure guides; PubSubStore must be persistent.
 
@@ -47,14 +94,15 @@ Meeting-room rules: creating and updating rooms, confirming and rejecting reserv
 
 > **Azure:** the files in `infrastructure/azure_*` still configure a .NET 10 runtime. Change it to .NET 11 before you use them, or this application does not start there.
 
-If the auth database cannot be initialized, `/health` stays unhealthy and the instance must be restarted. The shipped Azure Container Apps definition restarts it through its startup probe; the shipped App Service definitions configure no health probe, and a local run is not restarted.
+`/health` answers 503 until the first build of the materialized views is finished.
 
+- Add a login, or restrict who can reach the application (see "Who acts").
 - Set and keep `Sekiban:ServiceId` stable. Its default is `sekiban-app`; it partitions events, projections, streams and materialized views. Use a distinct identity when applications share a backend. `Orleans:ServiceId` is a separate cluster setting. For a project generated earlier with data under `default`, retain its existing identity.
 - Configure durable storage, clustering, stream delivery, snapshot access and allowed CORS origins for your deployment. Test restart recovery and your multi-silo topology.
 - Keep debug and maintenance routes disabled. If operators need them, explicitly map them behind your own authenticated operator policy, for example `.RequireAuthorization("Operators")`; define the policy and its permissions before exposing routes.
 - Grant only the database and blob permissions required by the configured stores, bootstrap schemas with an appropriate deployment identity, then review runtime schema permissions.
-- Supply `Jwt__SecretKey` (at least 32 characters) from a secret store before deployment. Docker images use Production; Azure defaults to Production and AWS uses Staging/Production, so the development key is not loaded. The shipped infrastructure does not wire this secret: use an App Service Key Vault reference, a Container Apps secret reference or an ECS task definition `secrets` entry backed by Secrets Manager. Startup fails without a valid key.
-- To create the first administrator outside Development, supply `Auth__InitialAdmin__Email` and `Auth__InitialAdmin__Password` from secrets when no administrator exists. An existing registered account is never promoted. Omit these settings after bootstrap. Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
+- The files in `infrastructure` create no PostgreSQL server for the materialized views. Set the connection string `DcbMaterializedViewPostgres` by hand (see [infrastructure](infrastructure/README.md)).
+- Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
 - Configure the bundled CLI with the same `Sekiban:ServiceId` (environment variable `Sekiban__ServiceId` or CLI user secrets) and store connection as the API. Its SQLite cache path includes the service identity and a keyed hash of the connection settings (connection string, database and PG* environment variables; the key lives in `.cache-key` in the cache root), so a cache is only reused for exactly the connection it was synced from; a password change starts a new cache. The CLI user secrets ID is unique to each generated application. Commands exit with code 1 and write the error to stderr on failure; `delete` and `cache-clear` need `--yes` when stdin is not interactive. The CLI can also read the SQLite event store (`-d sqlite --sqlite-path <ApiService>/events.db`).
 
 ## State machines
@@ -92,24 +140,17 @@ What each command does in each state (`x` = rejected, nothing is written):
 `RescheduleReservation` is the correction for a wrong time. Cancelling and booking again would count twice
 toward the monthly limit. When you add an event, ask what a user does when it was a mistake.
 
-A user has two states: the directory entry and the access.
+A user is registered, and is active or deactivated:
 
-| Directory / access | Register | Change limit | Deactivate | Reactivate | Grant access | Grant role | Revoke role |
-|---|---|---|---|---|---|---|---|
-| Empty / Empty | Active | x | x | x | x | x | x |
-| Active / Empty | x | Active | Deactivated | x | Active access | x | x |
-| Active / Active | x | Active | both Deactivated | x | x | role added | role removed |
-| Deactivated / Empty | x | x | x | Active | x | x | x |
-| Deactivated / Deactivated | x | x | x | both Active | x | x | x |
+| State | Register | Change limit | Deactivate | Reactivate |
+|---|---|---|---|---|
+| Empty | Active | x | x | x |
+| Active | x | Active | Deactivated | x |
+| Deactivated | x | x | x | Active |
 
-`DeactivateUser` and `ReactivateUser` write the events of both in one command, and a reactivated user has the
-same roles as before. Granting a role that the user has, or revoking one that the user does not have, writes
-nothing. The template has no API route or page for `DeactivateUser`, `ReactivateUser` and `RevokeUserRole`.
-Decide these before you add one:
-
-- A deactivated user cannot make new reservations, but can still sign in, because the sign-in belongs to
-  ASP.NET Core Identity.
-- The reservations that the user already has stay as they are.
+A reactivated user has the same profile as before. The template has no API route or page for `DeactivateUser` and
+`ReactivateUser`. Decide this before you add one: a deactivated user cannot act any more, but the reservations that
+the user already has stay as they are.
 
 The tables are not written by hand. [formal/Reservation.lean](formal/README.md) models the reservations in
 [Lean](https://lean-lang.org/) and proves that every combination has an answer, that no reservation gets
@@ -117,7 +158,8 @@ stuck, that nothing is confirmed without a required approval, and that every eve
 this was a mistake?". `formal/User.lean` does the same for users, and `formal/Enrollment.lean` proves that a
 student and a classroom never disagree about an enrollment. The models generate `formal/transitions.json`, and
 `ReservationStateMachineTests`, `UserStateMachineTests` and `EnrollmentStateTests` run every entry through the
-real handlers and projectors. `EveryEventIsWrittenByACommand` finds an event without a command. When you add a
+real handlers and projectors. `MeetingRoomViewTests` and `UserDirectoryViewTests` compare the rows of the views with
+these states (they start PostgreSQL in Docker). `EveryEventIsWrittenByACommand` finds an event without a command. When you add a
 state, an event or a command, the tests fail until the table covers it. You need Lean only to change a model.
 
 ## Command validation
@@ -127,9 +169,8 @@ then create the event. The framework does not call or enforce `Validate` or the 
 MeetingRoom rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
 
 Concurrency checks cover only tags the command writes. Reading another tag for a
-business rule does not protect it against concurrent changes. For example, `GrantUserAccess` reads the user
-and writes only the access. When it runs at the same moment as the `DeactivateUser` of a user without access,
-the deactivated user ends up with active access. Reactivate and deactivate the user again to repair this.
+business rule does not protect it against concurrent changes. For example, a reservation reads the settings of the
+room and does not write them. When it runs at the same moment as a change of the room, it may follow the old settings.
 
 ## Design guidance
 

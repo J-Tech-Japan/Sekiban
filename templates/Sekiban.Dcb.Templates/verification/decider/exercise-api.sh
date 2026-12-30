@@ -3,39 +3,26 @@
 # usage: exercise-api.sh <API_BASE> [OUT_PREFIX] [MODE]
 #   API_BASE   e.g. http://localhost:5141
 #   OUT_PREFIX file prefix for results (default ./api); writes <prefix>.log, <prefix>.tsv, <prefix>.ids, <prefix>-sse-*.txt
-#   MODE       full (default) | subset  (subset = create/enroll/read/projection/MV + rooms/quick reservation/approval)
-# Exit code = number of failed expectations (0 on a correct app). Needs the Development seed users
-# (user1/user2/admin@example.com, password Sekiban1234%). A full run takes about 25 minutes.
+#   MODE       full (default) | subset  (subset = create/enroll/read + rooms/quick reservation/approval)
+# Exit code = number of failed expectations (0 on a correct app). Needs the sample users of Development
+# (admin, user1 and user2; the IDs below are those in SampleUsers.cs).
 # Uses `curl -q` (ignores ~/.curlrc) and retries 503 (Retry-After) itself.
 B=${1:?api base}; P=${2:-./api}; MODE=${3:-full}
 LOG=$P.log; TSV=$P.tsv; : > "$LOG"; : > "$TSV"
 FAILS=0
-PW='Sekiban1234%'
-JU1=$P.jar-user1; JU2=$P.jar-user2; JAD=$P.jar-admin; rm -f "$JU1" "$JU2" "$JAD"
-JAR=""      # current cookie jar ("" = anonymous)
-HDR=""      # extra header (e.g. Authorization: Bearer ...)
+ADID=0193f000-0000-7000-8000-000000000001
+U1ID=0193f000-0000-7000-8000-000000000002
+U2ID=$(uuidgen | tr 'A-Z' 'a-z')   # replaced by the user that this script registers
+ACT=""      # ID of the acting user ("" = none)
 u() { uuidgen | tr 'A-Z' 'a-z'; }
-as() { case $1 in anon) JAR="";; user1) JAR=$JU1;; user2) JAR=$JU2;; admin) JAR=$JAD;; esac; HDR=""; }
-# Harness guard: in long runs the admin cookie has occasionally disappeared from the curl cookie jar although no
-# response cleared it. Log in again before the request so admin-only checks still run; the count is printed at the end
-# as ADMIN_RELOGINS (informational, not a failure).
-guard_admin() {
-  if [ "$JAR" = "$JAD" ] && [ -f "$JAD" ] && ! grep -q SekibanAuth "$JAD"; then
-    echo "    !! admin jar lost its cookie; re-login" >> "$LOG"; RELOGINS=$((RELOGINS+1))
-    curl -q -s -c "$JAD" -H 'Content-Type: application/json' -d "{\"email\":\"admin@example.com\",\"password\":\"$PW\"}" "$B/auth/login" -o /dev/null
-  fi; }
-RELOGINS=0
+as() { case $1 in anon) ACT="";; user1) ACT=$U1ID;; user2) ACT=$U2ID;; admin) ACT=$ADID;; *) ACT=$1;; esac; }
 # req METHOD PATH [BODY] -> sets CODE, BODY_OUT (retries 503 up to 15x)
 req() {
   local m=$1 p=$2 d=${3:-} i out args=(-q -s -m 60 -w '\n%{http_code}' -X "$1")
-  [ -n "$JAR" ] && args+=(-b "$JAR" -c "$JAR")
-  [ -n "$HDR" ] && args+=(-H "$HDR")
+  [[ -n "$ACT" ]] && args+=(-H "X-Acting-User: $ACT")
   [ -n "$d" ] && args+=(-H 'Content-Type: application/json' --data-binary "$d")
   for i in $(seq 1 15); do
-    guard_admin
-    out=$(curl "${args[@]}" -D "$P.lasthdr" "$B$p")
-    grep -qi '^set-cookie: SekibanAuth=;' "$P.lasthdr" && echo "    !! server cleared SekibanAuth cookie on $m $p" >> "$LOG"
-    [ -n "$JAR" ] && echo "    (jar $(basename "$JAR") cookie lines=$(grep -c SekibanAuth "$JAR") set-cookie=$(grep -ci '^set-cookie' "$P.lasthdr"))" >> "$LOG"
+    out=$(curl "${args[@]}" "$B$p")
     CODE=$(echo "$out" | tail -1); BODY_OUT=$(echo "$out" | sed '$d')
     [ "$CODE" = "503" ] && { echo "    (503 retry $i: $(echo "$BODY_OUT" | cut -c1-160))" >> "$LOG"; sleep 2; continue; }
     break
@@ -48,9 +35,8 @@ check() {
   [[ "$CODE" =~ ^($exp)$ ]] || res=FAIL
   if [ -n "$g" ] && ! echo "$BODY_OUT" | grep -Eq -- "$g"; then res=FAIL; fi
   [ $res = FAIL ] && FAILS=$((FAILS+1))
-  [ "$CODE" = 401 ] && [ -n "$JAR" ] && [[ ! "401" =~ ^($exp)$ ]] && echo "    !! unexpected 401 with jar $(basename "$JAR"): cookie lines=$(grep -c SekibanAuth "$JAR")" >> "$LOG"
   printf '%s\t%s\t%s %s\texpect=%s got=%s\t%s\n' "$res" "$name" "$m" "$p" "$exp" "$CODE" "$(echo "$BODY_OUT" | tr '\n' ' ' | cut -c1-220)" >> "$TSV"
-  { echo ">>> [$res] $name : $m $p ${d:+body=$d} ${JAR:+(jar=$(basename "$JAR"))}"; echo "    HTTP $CODE expect=$exp ${g:+grep=$g}"; echo "    $(echo "$BODY_OUT" | cut -c1-900)"; } >> "$LOG"
+  { echo ">>> [$res] $name : $m $p ${d:+body=$d} ${ACT:+(as $ACT)}"; echo "    HTTP $CODE expect=$exp ${g:+grep=$g}"; echo "    $(echo "$BODY_OUT" | cut -c1-900)"; } >> "$LOG"
 }
 # eventually NAME PATH GREP  — poll a GET until 200 and body matches (projection catch-up), max ~60s
 eventually() {
@@ -81,53 +67,25 @@ check "alive" 200 GET /alive "" Healthy
 check "openapi" 200 GET /openapi/v1.json "" '"/api/reservations/quick"'
 check "scalar UI" 200 GET /scalar/v1
 
-# ---------- auth ----------
-check "auth status anonymous" 200 GET /auth/status "" '"isAuthenticated":false'
-check "auth me anonymous -> 401" 401 GET /auth/me
-check "rooms anonymous -> 401" 401 GET /api/rooms
-as user1; check "login user1 (cookie)" 200 POST /auth/login "{\"email\":\"user1@example.com\",\"password\":\"$PW\"}" '"isAuthenticated":true'
-U1ID=$(jget id)
-as anon; check "login seed user2 (cookie)" 200 POST /auth/login "{\"email\":\"user2@example.com\",\"password\":\"$PW\"}" '"User"'
-as admin; check "login admin (cookie)" 200 POST /auth/login "{\"email\":\"admin@example.com\",\"password\":\"$PW\"}" '"Admin"'
-ADID=$(jget id)
-echo "U1ID=$U1ID ADID=$ADID" >> "$P.ids"
-check "admin raises user1 monthly limit to 1000 (script makes many reservations)" 200 POST /api/users/$U1ID/monthly-limit '{"monthlyReservationLimit":1000}' '"success":true' 
-as user1; check "auth me user1" 200 GET /auth/me "" user1@example.com
-check "auth status user1" 200 GET /auth/status "" '"isAuthenticated":true'
-as anon
-check "FAIL login wrong password" 401 POST /auth/login "{\"email\":\"user3@example.com\",\"password\":\"wrong-password\"}"
-check "FAIL login unknown email" 401 POST /auth/login "{\"email\":\"nobody-$TAG@example.com\",\"password\":\"$PW\"}"
-check "FAIL login malformed body" 400 POST /auth/login '{"email":'
+# ---------- users and the acting user ----------
+eventually "sample users are registered" /api/users "$ADID"
+check "user directory lists the administrator" 200 GET /api/users "" "$ADID\"[^}]*\"isAdmin\":true"
+check "user directory lists user1 (not an administrator)" 200 GET /api/users "" "$U1ID\"[^}]*\"isAdmin\":false"
 NEWMAIL="fullpass-$TAG-$RANDOM@example.com"
-check "register new user" 200 POST /auth/register "{\"email\":\"$NEWMAIL\",\"password\":\"Fullpass1234%\",\"displayName\":\"Fullpass User\"}" '"succeeded":true'
-if [ "$MODE" = full ]; then
-check "FAIL register duplicate email" 400 POST /auth/register "{\"email\":\"$NEWMAIL\",\"password\":\"Fullpass1234%\"}"
-check "FAIL register weak password" 400 POST /auth/register "{\"email\":\"weak-$TAG@example.com\",\"password\":\"abc\"}"
-check "FAIL register invalid email" 400 POST /auth/register "{\"email\":\"not-an-email\",\"password\":\"Fullpass1234%\"}"
-fi
-as user2; check "login new user (cookie jar 'user2' = fresh registered user)" 200 POST /auth/login "{\"email\":\"$NEWMAIL\",\"password\":\"Fullpass1234%\"}" '"isAuthenticated":true'
-U2ID=$(jget id); echo "U2ID(new user)=$U2ID" >> "$P.ids"
-as anon
-check "login new user via JWT (useCookies=false)" 200 POST /auth/login "{\"email\":\"$NEWMAIL\",\"password\":\"Fullpass1234%\",\"useCookies\":false}" accessToken
-AT=$(jget accessToken); RT=$(jget refreshToken)
-HDR="Authorization: Bearer $AT"; check "auth me with JWT" 200 GET /auth/me "" "$NEWMAIL"
-HDR="Authorization: Bearer $AT"; check "rooms with JWT" 200 GET /api/rooms
-HDR=""; check "refresh token" 200 POST /auth/refresh "{\"accessToken\":\"$AT\",\"refreshToken\":\"$RT\"}" accessToken
-AT2=$(jget accessToken); RT2=$(jget refreshToken)
-# A rotated refresh token stays usable for 60 s (another frontend instance may have rotated it): it answers with
-# the successor refresh token. After the grace period it is rejected (checked near the end of a full run).
-check "refresh with the just-rotated refresh token (grace)" 200 POST /auth/refresh "{\"accessToken\":\"$AT\",\"refreshToken\":\"$RT\"}" accessToken
-[ "$(jget refreshToken)" = "$RT2" ] && note PASS "grace refresh returns the successor refresh token" ||
-  note FAIL "grace refresh did not return the successor refresh token"
-check "FAIL refresh with garbage access token" 401 POST /auth/refresh "{\"accessToken\":\"garbage\",\"refreshToken\":\"$RT2\"}"
-HDR="Authorization: Bearer $AT2"; check "logout (JWT, revokes refresh tokens)" 200 POST /auth/logout "" '"succeeded":true'
-HDR=""; check "FAIL refresh after logout" 401 POST /auth/refresh "{\"accessToken\":\"$AT2\",\"refreshToken\":\"$RT2\"}"
-# Grace expiry: a separate session created after the logout above (logout revokes all of the user's tokens).
-check "login new user via JWT for the grace-expiry check" 200 POST /auth/login "{\"email\":\"$NEWMAIL\",\"password\":\"Fullpass1234%\",\"useCookies\":false}" accessToken
-GAT=$(jget accessToken); GRT=$(jget refreshToken)
-check "rotate the grace-check refresh token" 200 POST /auth/refresh "{\"accessToken\":\"$GAT\",\"refreshToken\":\"$GRT\"}" accessToken
-GRT2=$(jget refreshToken)
-GROTATED_AT=$SECONDS
+check "register a user (no acting user needed)" 200 POST /api/users "{\"displayName\":\"Fullpass User\",\"email\":\"$NEWMAIL\",\"department\":\"QA\"}" '"success":true'
+U2ID=$(jget userId); U2_SORT=$(sortable)
+echo "U1ID=$U1ID ADID=$ADID U2ID=$U2ID" >> "$P.ids"
+check "the list waits for the registered user" 200 GET "/api/users?waitForSortableUniqueId=$U2_SORT" "" "$U2ID\"[^}]*$NEWMAIL"
+check "FAIL register without a name" 400 POST /api/users "{\"displayName\":\"\",\"email\":\"$NEWMAIL\"}"
+check "FAIL register with an invalid e-mail address" 400 POST /api/users '{"displayName":"X","email":"not-an-email"}'
+check "FAIL register malformed body" 400 POST /api/users '{"email":'
+check "reading needs no acting user" 200 GET /api/rooms
+ROOM_X="{\"roomId\":\"$(u)\",\"name\":\"X\",\"capacity\":4,\"location\":\"F1\",\"equipment\":[]}"
+check "FAIL a command without an acting user" 400 POST /api/rooms "$ROOM_X" "X-Acting-User"
+as "$(u)"; check "FAIL a command with an unknown acting user" 400 POST /api/rooms "$ROOM_X" "not registered"
+as nobody; check "FAIL a command with a malformed acting user" 400 POST /api/rooms "$ROOM_X" "X-Acting-User"
+as user1; check "FAIL user1 changes a monthly limit" 403 POST /api/users/$U1ID/monthly-limit '{"monthlyReservationLimit":1000}'
+as admin; check "admin raises user1 monthly limit to 1000 (script makes many reservations)" 200 POST /api/users/$U1ID/monthly-limit '{"monthlyReservationLimit":1000}' '"success":true'
 
 # ---------- students / classrooms ----------
 as anon
@@ -170,8 +128,8 @@ check "drop B from Art (frees Art)" 200 POST /api/enrollments/drop "{\"studentId
 check "enroll C->Art after it freed up" 200 POST /api/enrollments/add "{\"studentId\":\"$SID3\",\"classRoomId\":\"$CID2\"}"
 fi
 
-eventually "list students (projection) contains A" "/api/students?pageSize=200&waitForSortableUniqueId=$ENR_SORT" "$SID"
-eventually "list classrooms (projection) contains Math" "/api/classrooms?pageSize=200" "$CID"
+eventually "list students contains A" "/api/students?pageSize=200&waitForSortableUniqueId=$ENR_SORT" "$SID"
+eventually "list classrooms contains Math" "/api/classrooms?pageSize=200" "$CID"
 if [ "$MODE" = full ]; then
 check "list students page 2 size 1" 200 GET "/api/students?pageNumber=2&pageSize=1"
 check "FAIL list students pageSize=0" 400 GET "/api/students?pageSize=0" "" pageSize
@@ -181,19 +139,16 @@ check "FAIL list students garbage waitForSortableUniqueId" 400 GET "/api/student
 check "list classrooms wait for a future sortable id" "200|408|504" GET "/api/classrooms?waitForSortableUniqueId=999999999999999999999999999999"
 fi
 
-# ---------- materialized view ----------
-eventually "MV students contains A" "/api/mv/students?pageSize=200&waitForSortableUniqueId=$ENR_SORT" "$SID"
-eventually "MV classrooms contains Math" "/api/mv/classrooms?pageSize=200" "$CID"
-eventually "MV enrollments filter by student A" "/api/mv/enrollments?studentId=$SID" "$CID"
-check "MV enrollments filter by classroom Math" 200 GET "/api/mv/enrollments?classRoomId=$CID" "" "$SID"
-check "MV enrollments all" 200 GET "/api/mv/enrollments" "" "$SID"
-check "MV status" 200 GET /api/mv/status "" 'databaseType'
+# ---------- enrollment list and view status ----------
+eventually "enrollments filter by student A" "/api/enrollments?studentId=$SID&waitForSortableUniqueId=$ENR_SORT" "$CID"
+check "enrollments filter by classroom Math" 200 GET "/api/enrollments?classRoomId=$CID" "" "$SID\"[^}]*\"studentName\":\"Alice Fullpass\""
+check "enrollments all" 200 GET /api/enrollments "" "$SID"
+check "status of the views" 200 GET /api/views/status
 if [ "$MODE" = full ]; then
-check "MV students page 2 size 1" 200 GET "/api/mv/students?pageNumber=2&pageSize=1"
-check "MV enrollments bad guid filter" 400 GET "/api/mv/enrollments?studentId=nope"
-check "MV students future sortable id (504 after wait)" "504" GET "/api/mv/students?waitForSortableUniqueId=999999999999999999999999999999"
-check "FAIL MV students garbage sortable id" 400 GET "/api/mv/students?waitForSortableUniqueId=garbage"
-eventually "MV enrollments for C in Art (after drop/re-enroll)" "/api/mv/enrollments?classRoomId=$CID2" "$SID3"
+check "enrollments page 2 size 1" 200 GET "/api/enrollments?pageNumber=2&pageSize=1"
+check "enrollments bad guid filter" 400 GET "/api/enrollments?studentId=nope"
+check "students future sortable id (504 after wait)" 504 GET "/api/students?waitForSortableUniqueId=999999999999999999999999999999"
+eventually "enrollments for C in Art (after drop/re-enroll)" "/api/enrollments?classRoomId=$CID2" "$SID3"
 fi
 
 # ---------- weather ----------
@@ -235,13 +190,13 @@ for x in weatherforecast weatherforecast/single; do
 done
 fi
 
-# ---------- meeting rooms (auth) ----------
+# ---------- meeting rooms ----------
 as admin
 check "admin create room R1 (no approval, Projector/Whiteboard)" 200 POST /api/rooms "{\"roomId\":\"$R1\",\"name\":\"Fullpass Room A $TAG\",\"capacity\":8,\"location\":\"Floor 3\",\"equipment\":[\"Projector\",\"Whiteboard\"],\"requiresApproval\":false}" '"success":true'
 check "admin create room R2 (requires approval)" 200 POST /api/rooms "{\"roomId\":\"$R2\",\"name\":\"Fullpass Board Room $TAG\",\"capacity\":20,\"location\":\"Floor 10\",\"equipment\":[\"Video Conference\"],\"requiresApproval\":true}" '"success":true'
 as user1
-check "FAIL non-admin creates a room (AdminOnly)" 403 POST /api/rooms "{\"roomId\":\"$R3\",\"name\":\"User-made Room $TAG\",\"capacity\":4,\"location\":\"Floor 1\",\"equipment\":[],\"requiresApproval\":false}"
-check "FAIL non-admin updates a room (AdminOnly)" 403 PUT /api/rooms/$R1 "{\"name\":\"Hijacked $TAG\",\"capacity\":1,\"location\":\"Floor 3\",\"equipment\":[]}"
+check "FAIL non-admin creates a room (administrators only)" 403 POST /api/rooms "{\"roomId\":\"$R3\",\"name\":\"User-made Room $TAG\",\"capacity\":4,\"location\":\"Floor 1\",\"equipment\":[],\"requiresApproval\":false}"
+check "FAIL non-admin updates a room (administrators only)" 403 PUT /api/rooms/$R1 "{\"name\":\"Hijacked $TAG\",\"capacity\":1,\"location\":\"Floor 3\",\"equipment\":[]}"
 as admin
 check "update room R1 (capacity 10, add TV)" 200 PUT /api/rooms/$R1 "{\"name\":\"Fullpass Room A $TAG\",\"capacity\":10,\"location\":\"Floor 3\",\"equipment\":[\"Projector\",\"Whiteboard\",\"TV\"]}" '"success":true'
 ROOM_SORT=$(sortable)
@@ -255,9 +210,9 @@ check "FAIL rooms bad guid route" 404 PUT /api/rooms/not-a-guid "{\"name\":\"Nop
 fi
 
 # ---------- SSE: subscribe before the reservation commands ----------
-curl -q -s -N -m 900 -b "$JU1" "$B/api/stream/reservations" > "$P-sse-reservations.txt" 2>&1 &
+curl -q -s -N -m 900 "$B/api/stream/reservations" > "$P-sse-reservations.txt" 2>&1 &
 SSE1=$!
-curl -q -s -N -m 900 -b "$JAD" "$B/api/stream/approvals" > "$P-sse-approvals.txt" 2>&1 &
+curl -q -s -N -m 900 "$B/api/stream/approvals" > "$P-sse-approvals.txt" 2>&1 &
 SSE2=$!
 sleep 2
 
@@ -266,7 +221,7 @@ as user1
 check "draft D1 in R1 (Projector)" 200 POST /api/reservations/draft "{\"roomId\":\"$R1\",$(slot 02 10 11),\"purpose\":\"Fullpass draft D1\",\"selectedEquipment\":[\"projector\"]}" '"success":true'
 D1=$(jget reservationId)
 check "hold D1" 200 POST /api/reservations/$D1/hold "{\"roomId\":\"$R1\",\"requiresApproval\":false}" '"success":true'
-check "FAIL confirm D1 as user1 (AdminOnly)" 403 POST /api/reservations/$D1/confirm "{\"roomId\":\"$R1\"}"
+check "FAIL confirm D1 as user1 (administrators only)" 403 POST /api/reservations/$D1/confirm "{\"roomId\":\"$R1\"}"
 as admin
 check "confirm D1 as admin" 200 POST /api/reservations/$D1/confirm "{\"roomId\":\"$R1\"}" '"success":true'
 D1_SORT=$(sortable)
@@ -300,7 +255,7 @@ check "FAIL cancel without reason" 400 POST /api/reservations/$Q1/cancel "{\"roo
 check "FAIL quick missing room" 400 POST /api/reservations/quick "{\"roomId\":\"$NOR\",$(slot 05 10 11),\"purpose\":\"x\"}" "not found"
 check "FAIL quick end before start" 400 POST /api/reservations/quick "{\"roomId\":\"$R1\",$(slot 05 11 10),\"purpose\":\"x\"}"
 check "FAIL draft bad json" 400 POST /api/reservations/draft '{"roomId":'
-as anon; check "FAIL reservations anonymous" 401 GET /api/reservations
+as anon; check "FAIL draft without an acting user" 400 POST /api/reservations/draft "{\"roomId\":\"$R1\",$(slot 04 10 11),\"purpose\":\"nobody\"}" "X-Acting-User"
 # --- guards: room and approval checks on hold, organizer / admin checks on cancel and reject ---
 as user1
 check "draft D3 in R1 for the hold-room check" 200 POST /api/reservations/draft "{\"roomId\":\"$R1\",$(slot 06 10 11),\"purpose\":\"Fullpass D3 room check\"}"
@@ -333,7 +288,6 @@ check "quick reservation in approval room R2 (A2, will be rejected)" 200 POST /a
 A2=$(jget reservationId); AR2=$(jget approvalRequestId)
 A2_SORT=$(sortable)
 echo "R1=$R1 R2=$R2 D1=$D1 Q1=$Q1 A1=$A1 AR1=$AR1 A2=$A2 AR2=$AR2" >> "$P.ids"
-check "FAIL approvals inbox as user1 (AdminOnly)" 403 GET /api/approvals
 as admin
 eventually "approval inbox (pending) has A1 with room name" "/api/approvals?waitForSortableUniqueId=$A2_SORT" "$AR1\"[^}]*\"roomName\":\"Fullpass Board Room"
 check "approval inbox has A2" 200 GET "/api/approvals" "" "$AR2"
@@ -347,13 +301,12 @@ if [ "$MODE" = full ]; then
 check "FAIL decide A1 again (not pending)" 400 POST /api/approvals/$AR1/decision "{\"decision\":\"Rejected\",\"comment\":\"again\"}" "not pending"
 check "FAIL decide unknown approval" 400 POST /api/approvals/"$(u)"/decision "{\"decision\":\"Approved\"}"
 check "FAIL decision invalid enum value" 400 POST /api/approvals/$AR1/decision "{\"decision\":\"Maybe\"}"
-as user1; check "FAIL decision as user1 (AdminOnly)" 403 POST /api/approvals/$AR1/decision "{\"decision\":\"Approved\"}"
+as user1; check "FAIL decision as user1 (administrators only)" 403 POST /api/approvals/$AR1/decision "{\"decision\":\"Approved\"}"
 check "FAIL confirm A2 (rejected) as user1 still 403" 403 POST /api/reservations/$A2/confirm "{\"roomId\":\"$R2\"}"
 fi
 
 # ---------- users (admin) / monthly limit ----------
 as admin
-eventually "user directory lists user1 with roles" "/api/users" "user1@example.com"
 check "user directory activeOnly" 200 GET "/api/users?activeOnly=true" "" "admin@example.com"
 U2DIR=$U2ID
 check "set new user monthly limit 1" 200 POST /api/users/$U2DIR/monthly-limit '{"monthlyReservationLimit":1}' '"monthlyReservationLimit":1'
@@ -361,8 +314,6 @@ if [ "$MODE" = full ]; then
 check "FAIL monthly limit 0" 400 POST /api/users/$U2DIR/monthly-limit '{"monthlyReservationLimit":0}'
 check "FAIL monthly limit 1001 (Range 1..1000)" 400 POST /api/users/$U2DIR/monthly-limit '{"monthlyReservationLimit":1001}'
 check "FAIL monthly limit unknown user" 400 POST /api/users/"$(u)"/monthly-limit '{"monthlyReservationLimit":3}' "not registered"
-as user1; check "FAIL users list as user1 (AdminOnly)" 403 GET /api/users
-as anon; check "FAIL users list anonymous" 401 GET /api/users
 as user2
 check "new user quick #1 within limit" 200 POST /api/reservations/quick "{\"roomId\":\"$R1\",$(slot 12 15 16),\"purpose\":\"user2 within limit\"}"
 check "FAIL new user quick #2 exceeds monthly limit 1" 400 POST /api/reservations/quick "{\"roomId\":\"$R1\",$(slot 13 15 16),\"purpose\":\"user2 over limit\"}" "limit exceeded"
@@ -374,13 +325,11 @@ fi
 # ---------- SSE results ----------
 sleep 3; kill $SSE1 $SSE2 2>/dev/null; wait $SSE1 $SSE2 2>/dev/null
 n1=$(grep -c '^data:' "$P-sse-reservations.txt"); n2=$(grep -c '^data:' "$P-sse-approvals.txt")
-[ "$n1" -gt 0 ] && note PASS "SSE /api/stream/reservations (user1) received $n1 events" "$(grep -m1 '^data:' "$P-sse-reservations.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/reservations received no events" "$(head -c 300 "$P-sse-reservations.txt")"
-[ "$n2" -gt 0 ] && note PASS "SSE /api/stream/approvals (admin) received $n2 events" "$(grep -m1 '^data:' "$P-sse-approvals.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/approvals received no events" "$(head -c 300 "$P-sse-approvals.txt")"
-code=$(curl -q -s -m 5 -o /dev/null -w '%{http_code}' -b "$JU1" "$B/api/stream/approvals"); [ "$code" = 403 ] && note PASS "SSE approvals as user1 -> 403" || note FAIL "SSE approvals as user1 expected 403 got $code"
-code=$(curl -q -s -m 5 -o /dev/null -w '%{http_code}' "$B/api/stream/reservations"); [ "$code" = 401 ] && note PASS "SSE reservations anonymous -> 401" || note FAIL "SSE reservations anonymous expected 401 got $code"
+[[ "$n1" -gt 0 ]] && note PASS "SSE /api/stream/reservations received $n1 events" "$(grep -m1 '^data:' "$P-sse-reservations.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/reservations received no events" "$(head -c 300 "$P-sse-reservations.txt")"
+[[ "$n2" -gt 0 ]] && note PASS "SSE /api/stream/approvals received $n2 events" "$(grep -m1 '^data:' "$P-sse-approvals.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/approvals received no events" "$(head -c 300 "$P-sse-approvals.txt")"
 
 # ---------- test data (Development only, admin only) ----------
-as anon; check "FAIL test-data anonymous" 401 POST /api/test-data/generate-rooms
+as anon; check "FAIL test-data without an acting user" 400 POST /api/test-data/generate-rooms
 as user1
 check "FAIL test-data generate-rooms as non-admin" 403 POST /api/test-data/generate-rooms
 check "FAIL test-data generate-reservations as non-admin" 403 POST "/api/test-data/generate-reservations?roomId=$R1&timeZoneOffsetMinutes=-540"
@@ -395,7 +344,7 @@ echo "    test-data generate errors: $(jget errors | cut -c1-400)" >> "$LOG"
 fi
 
 # ---------- projection maintenance (Development only) ----------
-NAMES="WeatherForecastProjection WeatherForecastProjectorWithTagStateProjector StudentListProjection ClassRoomListProjection RoomListProjection ReservationListProjection ApprovalRequestListProjection UserDirectoryListProjection UserAccessListProjection StudentSummaries"
+NAMES="WeatherForecastProjection WeatherForecastProjectorWithTagStateProjector"
 as anon
 for n in $NAMES; do
   check "status $n" 200 GET "/api/projections/status?name=$n"
@@ -410,8 +359,8 @@ for n in $NAMES; do
 done
 if [ "$MODE" = full ]; then
 check "overwrite-version WeatherForecastProjection" "200|400" POST "/api/projections/overwrite-version?name=WeatherForecastProjection&newVersion=fullpass-v2"
-check "deactivate RoomListProjection" 200 POST "/api/projections/deactivate?name=RoomListProjection" "" success
-as admin; eventually "rooms after deactivate (reactivation)" "/api/rooms" "$R1"; as anon
+check "deactivate WeatherForecastProjection" 200 POST "/api/projections/deactivate?name=WeatherForecastProjection" "" success
+eventually "weather after deactivate (reactivation)" "/api/weatherforecast?pageSize=500" "$FID"
 check "FAIL status unknown projector" 404 GET "/api/projections/status?name=NoSuchProjector"
 check "FAIL rebuild unknown projector" 404 POST "/api/projections/rebuild?name=NoSuchProjector"
 check "FAIL persist unknown projector" 404 POST "/api/projections/persist?name=NoSuchProjector"
@@ -434,21 +383,9 @@ eventually "UWMV shows NoSummaryTown (null summary)" "/api/weatherforecast-uwmv"
 eventually "UWMV shows the forecast created after it" "/api/weatherforecast-uwmv" AfterNullTown
 fi
 
-# ---------- refresh token grace expiry ----------
-if [ "$MODE" = full ]; then
-  wait_s=$((GROTATED_AT + 65 - SECONDS)); [ $wait_s -gt 0 ] && sleep $wait_s
-  as anon
-  check "FAIL refresh with a rotated refresh token after the 60 s grace" 401 POST /auth/refresh "{\"accessToken\":\"$GAT\",\"refreshToken\":\"$GRT\"}"
-  check "the successor of that token still refreshes (so the 401 above is the grace expiry)" 200 POST /auth/refresh "{\"accessToken\":\"$GAT\",\"refreshToken\":\"$GRT2\"}" accessToken
-fi
-
-as user1; check "logout user1 (cookie)" 200 POST /auth/logout "" '"succeeded":true'
-check "auth me after logout -> 401" 401 GET /auth/me
-
 # Replay runs asynchronously, so start it after all projection assertions.
 check "rebuild WeatherForecastProjection" 200 POST "/api/projections/rebuild?name=WeatherForecastProjection" "" '"success":true'
 
-echo "ADMIN_RELOGINS=$RELOGINS" | tee -a "$LOG"
 echo "FAILS=$FAILS" | tee -a "$LOG"
 grep -c '^PASS' "$TSV" | sed 's/^/PASS count: /'
 grep -E '^(FAIL|INFO)' "$TSV"

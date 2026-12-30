@@ -1,9 +1,11 @@
-using Dcb.EventSource.MeetingRoom.Queries;
+using Dcb.EventSource.MaterializedViews;
 using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.Interactions.Workflows.Reservation;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
+using SekibanDcbDecider.ApiService.Users;
+using SekibanDcbDecider.ApiService.Views;
 
 namespace SekibanDcbDecider.ApiService.Endpoints;
 
@@ -12,8 +14,7 @@ public static class ReservationEndpoints
     public static void MapReservationEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/reservations")
-            .WithTags("MeetingRoom - Reservations")
-            .RequireAuthorization();
+            .WithTags("MeetingRoom - Reservations");
 
         // Query endpoints
         group.MapGet("/", GetReservationListAsync)
@@ -31,8 +32,7 @@ public static class ReservationEndpoints
             .WithName("CommitReservationHold");
 
         group.MapPost("/{reservationId:guid}/confirm", ConfirmReservationAsync)
-            .WithName("ConfirmReservation")
-            .RequireAuthorization("AdminOnly");
+            .WithName("ConfirmReservation");
 
         // Only the organizer or an administrator may cancel; the command handler enforces it
         group.MapPost("/{reservationId:guid}/cancel", CancelReservationAsync)
@@ -42,10 +42,8 @@ public static class ReservationEndpoints
         group.MapPost("/{reservationId:guid}/reschedule", RescheduleReservationAsync)
             .WithName("RescheduleReservation");
 
-        // Rejecting is an approval decision, so it uses the same policy as /approvals
         group.MapPost("/{reservationId:guid}/reject", RejectReservationAsync)
-            .WithName("RejectReservation")
-            .RequireAuthorization("AdminOnly");
+            .WithName("RejectReservation");
 
         // Workflow endpoints
         group.MapPost("/quick", QuickReservationAsync)
@@ -56,18 +54,12 @@ public static class ReservationEndpoints
         [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromServices] ISekibanExecutor executor)
+        [FromServices] ViewReader views,
+        [FromServices] MeetingRoomMvV1 projector,
+        CancellationToken cancellationToken)
     {
-        pageNumber ??= 1;
-        pageSize ??= 100;
-        var query = new GetReservationListQuery
-        {
-            WaitForSortableUniqueId = waitForSortableUniqueId,
-            PageNumber = pageNumber,
-            PageSize = pageSize
-        };
-        var result = await executor.QueryAsync(query);
-        return Results.Ok(result.Items);
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListReservationsAsync(null, Paging.From(pageNumber, pageSize), cancellationToken));
     }
 
     private static async Task<IResult> GetReservationsByRoomAsync(
@@ -75,36 +67,20 @@ public static class ReservationEndpoints
         [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromServices] ISekibanExecutor executor)
+        [FromServices] ViewReader views,
+        [FromServices] MeetingRoomMvV1 projector,
+        CancellationToken cancellationToken)
     {
-        pageNumber ??= 1;
-        pageSize ??= 100;
-        var query = new GetReservationListQuery
-        {
-            WaitForSortableUniqueId = waitForSortableUniqueId,
-            PageNumber = pageNumber,
-            PageSize = pageSize,
-            RoomId = roomId
-        };
-        var result = await executor.QueryAsync(query);
-        return Results.Ok(result.Items);
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListReservationsAsync(roomId, Paging.From(pageNumber, pageSize), cancellationToken));
     }
 
     private static async Task<IResult> CreateReservationDraftAsync(
         [FromBody] CreateReservationDraft command,
-        HttpContext httpContext,
+        ActingUser user,
         [FromServices] ISekibanExecutor executor)
     {
-        var organizerResult = ReservationOrganizerResolver.Resolve(httpContext);
-        if (!organizerResult.IsSuccess)
-        {
-            return Results.Problem(
-                detail: organizerResult.Error,
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        var organizer = organizerResult.Organizer!.Value;
-        var updatedCommand = ActingUserCommands.ForActingUser(command, organizer);
+        var updatedCommand = WithOrganizer(command, user);
         var result = await executor.ExecuteAsync(updatedCommand, CancellationToken.None);
         var createdEvent = result.Events.FirstOrDefault(m => m.Payload is ReservationDraftCreated)?.Payload.As<ReservationDraftCreated>();
         return Results.Ok(new
@@ -112,8 +88,8 @@ public static class ReservationEndpoints
             success = true,
             eventId = result.EventId,
             reservationId = createdEvent?.ReservationId ?? updatedCommand.ReservationId,
-            organizerId = organizer.OrganizerId,
-            organizerName = organizer.DisplayName,
+            organizerId = user.UserId,
+            organizerName = user.DisplayName,
             sortableUniqueId = result.SortableUniqueId
         });
     }
@@ -121,21 +97,13 @@ public static class ReservationEndpoints
     private static async Task<IResult> CommitReservationHoldAsync(
         Guid reservationId,
         [FromBody] CommitReservationHoldRequest request,
-        HttpContext httpContext,
+        ActingUser user,
         [FromServices] ISekibanExecutor executor)
     {
-        var requesterResult = ReservationOrganizerResolver.Resolve(httpContext);
-        if (!requesterResult.IsSuccess)
-        {
-            return Results.Problem(
-                detail: requesterResult.Error,
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
         var command = new CommitReservationHold
         {
-            RequestedByUserId = requesterResult.Organizer!.Value.OrganizerId,
-            ActingUserIsAdmin = requesterResult.Organizer!.Value.IsAdmin,
+            RequestedByUserId = user.UserId,
+            ActingUserIsAdmin = user.IsAdmin,
             ReservationId = reservationId,
             RoomId = request.RoomId,
             RequiresApproval = request.RequiresApproval,
@@ -155,6 +123,7 @@ public static class ReservationEndpoints
     private static async Task<IResult> ConfirmReservationAsync(
         Guid reservationId,
         [FromBody] ConfirmReservationRequest request,
+        Administrator _,
         [FromServices] ISekibanExecutor executor)
     {
         var command = new ConfirmReservation
@@ -175,24 +144,16 @@ public static class ReservationEndpoints
     private static async Task<IResult> CancelReservationAsync(
         Guid reservationId,
         [FromBody] CancelReservationRequest request,
-        HttpContext httpContext,
+        ActingUser user,
         [FromServices] ISekibanExecutor executor)
     {
-        var requesterResult = ReservationOrganizerResolver.Resolve(httpContext);
-        if (!requesterResult.IsSuccess)
-        {
-            return Results.Problem(
-                detail: requesterResult.Error,
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
         var command = new CancelReservation
         {
             ReservationId = reservationId,
             RoomId = request.RoomId,
             Reason = request.Reason,
-            RequestedByUserId = requesterResult.Organizer!.Value.OrganizerId,
-            ActingUserIsAdmin = requesterResult.Organizer!.Value.IsAdmin
+            RequestedByUserId = user.UserId,
+            ActingUserIsAdmin = user.IsAdmin
         };
         var result = await executor.ExecuteAsync(command, CancellationToken.None);
         return Results.Ok(new
@@ -207,24 +168,16 @@ public static class ReservationEndpoints
     private static async Task<IResult> RescheduleReservationAsync(
         Guid reservationId,
         [FromBody] RescheduleReservationRequest request,
-        HttpContext httpContext,
+        ActingUser user,
         [FromServices] ISekibanExecutor executor)
     {
-        var requesterResult = ReservationOrganizerResolver.Resolve(httpContext);
-        if (!requesterResult.IsSuccess)
-        {
-            return Results.Problem(
-                detail: requesterResult.Error,
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
         var command = new RescheduleReservation
         {
             ReservationId = reservationId,
             StartTime = request.StartTime,
             EndTime = request.EndTime,
-            RequestedByUserId = requesterResult.Organizer!.Value.OrganizerId,
-            ActingUserIsAdmin = requesterResult.Organizer!.Value.IsAdmin
+            RequestedByUserId = user.UserId,
+            ActingUserIsAdmin = user.IsAdmin
         };
         var result = await executor.ExecuteAsync(command, CancellationToken.None);
         return Results.Ok(new
@@ -239,21 +192,13 @@ public static class ReservationEndpoints
     private static async Task<IResult> RejectReservationAsync(
         Guid reservationId,
         [FromBody] RejectReservationRequest request,
-        HttpContext httpContext,
+        Administrator administrator,
         [FromServices] ISekibanExecutor executor)
     {
-        var rejecterResult = ReservationOrganizerResolver.Resolve(httpContext);
-        if (!rejecterResult.IsSuccess)
-        {
-            return Results.Problem(
-                detail: rejecterResult.Error,
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
         // Rejecting also records the Rejected approval decision, so the approval request does not stay pending.
         var command = new RejectReservation
         {
-            RejectedByUserId = rejecterResult.Organizer!.Value.OrganizerId,
+            RejectedByUserId = administrator.UserId,
             ReservationId = reservationId,
             RoomId = request.RoomId,
             ApprovalRequestId = request.ApprovalRequestId,
@@ -271,42 +216,44 @@ public static class ReservationEndpoints
 
     private static async Task<IResult> QuickReservationAsync(
         [FromBody] QuickReservationRequest request,
-        HttpContext httpContext,
+        ActingUser user,
         [FromServices] ISekibanExecutor executor)
     {
-        var organizerResult = ReservationOrganizerResolver.Resolve(httpContext);
-        if (!organizerResult.IsSuccess)
-        {
-            return Results.Problem(
-                detail: organizerResult.Error,
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        var organizer = organizerResult.Organizer!.Value;
-
         var workflow = new QuickReservationWorkflow(executor);
         var result = await workflow.ExecuteAsync(
             request.RoomId,
-            organizer.OrganizerId,
-            organizer.DisplayName,
+            user.UserId,
+            user.DisplayName,
             request.StartTime,
             request.EndTime,
             request.Purpose,
             request.SelectedEquipment,
             request.ApprovalRequestComment,
-            organizer.IsAdmin);
+            user.IsAdmin);
 
         return Results.Ok(new
         {
             success = true,
             reservationId = result.ReservationId,
-            organizerId = organizer.OrganizerId,
-            organizerName = organizer.DisplayName,
+            organizerId = user.UserId,
+            organizerName = user.DisplayName,
             sortableUniqueId = result.SortableUniqueId,
             requiresApproval = result.RequiresApproval,
             approvalRequestId = result.ApprovalRequestId
         });
     }
+
+    /// <summary>
+    ///     The command comes from the request body, so the fields about the acting user are overwritten here:
+    ///     the body cannot name another organizer or claim to be from an administrator.
+    /// </summary>
+    internal static CreateReservationDraft WithOrganizer(CreateReservationDraft command, ActingUser user) =>
+        command with
+        {
+            OrganizerId = user.UserId,
+            OrganizerName = user.DisplayName,
+            ActingUserIsAdmin = user.IsAdmin
+        };
 }
 
 // Request DTOs

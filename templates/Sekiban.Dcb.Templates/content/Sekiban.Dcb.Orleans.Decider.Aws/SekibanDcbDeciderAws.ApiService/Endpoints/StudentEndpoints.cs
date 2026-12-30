@@ -1,10 +1,11 @@
-using Dcb.EventSource.Queries;
+using Dcb.EventSource.MaterializedViews;
 using Dcb.EventSource.Student;
 using Dcb.ImmutableModels.Tags;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
 using Sekiban.Dcb.Tags;
 using SekibanDcbDeciderAws.ApiService.Exceptions;
+using SekibanDcbDeciderAws.ApiService.Views;
 
 namespace SekibanDcbDeciderAws.ApiService.Endpoints;
 
@@ -40,19 +41,15 @@ public static class StudentEndpoints
     }
 
     private static async Task<IResult> GetStudentListAsync(
-        [FromServices] ISekibanExecutor executor,
+        [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromQuery] string? waitForSortableUniqueId)
+        [FromServices] ViewReader views,
+        [FromServices] ClassRoomEnrollmentMvV1 projector,
+        CancellationToken cancellationToken)
     {
-        var query = new GetStudentListQuery
-        {
-            PageNumber = pageNumber ?? 1,
-            PageSize = pageSize ?? 20,
-            WaitForSortableUniqueId = waitForSortableUniqueId
-        };
-        var result = await executor.QueryAsync(query);
-        return Results.Ok(result.Items);
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListStudentsAsync(Paging.From(pageNumber, pageSize), cancellationToken));
     }
 
     private static async Task<IResult> GetStudentAsync(

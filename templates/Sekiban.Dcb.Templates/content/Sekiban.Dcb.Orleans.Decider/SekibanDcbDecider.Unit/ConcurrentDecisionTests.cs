@@ -41,7 +41,6 @@ public class ConcurrentDecisionTests
             RoomId = roomId, Name = "Board", Location = "Floor 2", Capacity = 8, RequiresApproval = true
         });
         await executor.ExecuteAsync(new RegisterUser { UserId = organizerId, DisplayName = "Organizer", Email = "o@example.com" });
-        await executor.ExecuteAsync(new GrantUserAccess { UserId = organizerId, InitialRole = "User" });
         var now = DateTime.UtcNow;
         var start = new DateTime(now.Year, now.Month, 1, 10, 0, 0, DateTimeKind.Utc).AddMonths(1).AddDays(2);
         await executor.ExecuteAsync(new CreateQuickReservation

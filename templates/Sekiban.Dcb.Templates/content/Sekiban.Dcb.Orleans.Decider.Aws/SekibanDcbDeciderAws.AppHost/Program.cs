@@ -10,20 +10,16 @@ var localstack = builder
     .WithEnvironment("AWS_DEFAULT_REGION", "us-east-1");
 // No data volumes in the AWS templates. PERSISTENCE=1 only takes effect on LocalStack editions that
 // support persistence (and with a volume mounted at /var/lib/localstack); the community image does not
-// restore DynamoDB state, so events are lost on an AppHost restart. Postgres (read models and identities) is kept
+// restore DynamoDB state, so events are lost on an AppHost restart. Postgres (read models) is kept
 // ephemeral as well, so that it never holds rows for events that no longer exist. The snapshot bucket
 // is created by the ApiService in Development.
 
-// Add PostgreSQL for Identity (authentication) database only
+// Add PostgreSQL for the materialized views
 var postgresServer = builder
     .AddPostgres("dcbOrleansPostgres")
     .WithDbGate();
 
-var identityPostgres = postgresServer.AddDatabase("IdentityPostgres");
-
-// Materialized view database (kept separate from the DynamoDB event store so the read-side schema
-// can evolve independently). Optional — the ApiService only enables the MV runtime when this
-// connection string is wired through.
+// Materialized view database. The events are in DynamoDB.
 var materializedViewPostgres = postgresServer.AddDatabase("DcbMaterializedViewPostgres");
 
 // Add the API Service with DynamoDB configuration
@@ -31,9 +27,7 @@ var apiService = builder
     .AddDotnetProject("apiservice", "../SekibanDcbDeciderAws.ApiService/SekibanDcbDeciderAws.ApiService.csproj")
     .WithHttpHealthCheck("/health")
     .WaitFor(localstack)
-    .WaitFor(identityPostgres)
     .WaitFor(materializedViewPostgres)
-    .WithReference(identityPostgres)
     .WithReference(materializedViewPostgres)
     .WithEnvironment("Sekiban__Database", "dynamodb")
     .WithEnvironment("Orleans__UseInMemoryStreams", "true")

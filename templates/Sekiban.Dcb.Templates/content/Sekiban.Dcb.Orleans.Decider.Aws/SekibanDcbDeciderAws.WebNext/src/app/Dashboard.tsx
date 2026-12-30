@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
-import { useAuthStatus } from "@/components/auth/use-auth-status";
+import { useActingUser } from "@/components/acting-user/use-acting-user";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,20 +20,11 @@ export default function Dashboard({ development }: { development: boolean }) {
   const { data: classrooms } = trpc.classrooms.list.useQuery({ pageNumber: 1, pageSize: 100 });
   const { data: weather } = trpc.weather.list.useQuery({ pageNumber: 1, pageSize: 100 });
   const { data: enrollments } = trpc.enrollments.list.useQuery({});
-  // Rooms and reservations require a signed-in user, so the dashboard only asks for them after login.
-  const { data: authStatus } = useAuthStatus();
-  const isAuthenticated = authStatus?.isAuthenticated ?? false;
-  const { data: rooms } = trpc.rooms.list.useQuery(
-    { pageNumber: 1, pageSize: 100 },
-    { enabled: isAuthenticated }
-  );
-  const { data: reservations } = trpc.reservations.list.useQuery(
-    { pageNumber: 1, pageSize: 100 },
-    { enabled: isAuthenticated }
-  );
+  const { data: rooms } = trpc.rooms.list.useQuery({ pageNumber: 1, pageSize: 100 });
+  const { data: reservations } = trpc.reservations.list.useQuery({ pageNumber: 1, pageSize: 100 });
 
   // Test data creates rooms, which is an administrator action (the API enforces the same rule)
-  const isAdmin = authStatus?.roles?.includes("Admin") ?? false;
+  const { isAdmin } = useActingUser();
 
   const generateTestData = trpc.testData.generate.useMutation({
     onSuccess: (data) => {

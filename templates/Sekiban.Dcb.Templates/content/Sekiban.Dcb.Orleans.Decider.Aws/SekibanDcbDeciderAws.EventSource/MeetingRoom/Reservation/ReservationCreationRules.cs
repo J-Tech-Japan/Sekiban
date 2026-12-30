@@ -30,7 +30,7 @@ internal static class ReservationCreationRules
     }
 
     /// <param name="organizerIsAdmin">
-    ///     Whether the organizer (the acting user) is an administrator, from the authenticated role.
+    ///     Whether the organizer (the acting user) is an administrator.
     ///     Administrators are exempt from the booking window and the monthly limit.
     /// </param>
     internal static async Task ValidateAsync(ICommandContext context, Guid organizerId, DateTime startTime, bool organizerIsAdmin)

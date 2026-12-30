@@ -3,7 +3,7 @@ import { weatherRouter } from "./weather";
 import { studentsRouter } from "./students";
 import { classroomsRouter } from "./classrooms";
 import { enrollmentsRouter } from "./enrollments";
-import { authRouter } from "./auth";
+import { actingUserRouter } from "./actingUser";
 import { roomsRouter } from "./rooms";
 import { reservationsRouter } from "./reservations";
 import { approvalsRouter } from "./approvals";
@@ -15,7 +15,7 @@ export const appRouter = router({
   students: studentsRouter,
   classrooms: classroomsRouter,
   enrollments: enrollmentsRouter,
-  auth: authRouter,
+  actingUser: actingUserRouter,
   rooms: roomsRouter,
   reservations: reservationsRouter,
   approvals: approvalsRouter,

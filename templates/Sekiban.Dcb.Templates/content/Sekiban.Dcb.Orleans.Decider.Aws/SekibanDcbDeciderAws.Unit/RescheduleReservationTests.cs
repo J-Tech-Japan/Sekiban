@@ -1,5 +1,4 @@
 using Dcb.EventSource;
-using Dcb.EventSource.MeetingRoom.Queries;
 using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels;
@@ -45,8 +44,6 @@ public class RescheduleReservationTests
 
         var confirmed = (ReservationState.ReservationConfirmed)await StateAsync(_reservationId);
         Assert.That((confirmed.StartTime, confirmed.EndTime), Is.EqualTo((Start.AddHours(3), Start.AddHours(4))));
-        var item = (await _executor.QueryAsync(new GetReservationListQuery())).Items.Single();
-        Assert.That((item.Status, item.StartTime), Is.EqualTo(("Confirmed", Start.AddHours(3))));
     }
 
     [Test]

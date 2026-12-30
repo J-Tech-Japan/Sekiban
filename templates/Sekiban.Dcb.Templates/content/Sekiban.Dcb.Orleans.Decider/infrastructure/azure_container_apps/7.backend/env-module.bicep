@@ -161,11 +161,6 @@ var secretVars = concat([
     identity: 'System'
   }
   {
-    name: 'identity-postgres-connection-string'
-    keyVaultUrl: 'https://${keyVaultName}${environment().suffixes.keyvaultDns}/secrets/IdentityPostgresConnectionString'
-    identity: 'System'
-  }
-  {
     name: 'orleans-clustering-connection-string-name'
     keyVaultUrl: 'https://${keyVaultName}${environment().suffixes.keyvaultDns}/secrets/${orleansClusteringConnectionStringSecretName}'
     identity: 'System'
@@ -196,10 +191,6 @@ var envVars = concat([
   {
     name: 'ConnectionStrings__${databaseConnectionStringName}'
     secretRef: 'database-connection-string-name'
-  }
-  {
-    name: 'ConnectionStrings__IdentityPostgres'
-    secretRef: 'identity-postgres-connection-string'
   }
   {
     name: 'ConnectionStrings__${orleansClusteringConnectionStringName}'

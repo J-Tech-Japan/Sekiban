@@ -8,9 +8,7 @@ namespace Dcb.EventSource.MaterializedViews;
 
 /// <summary>
 ///     Materialized view for classrooms, students and enrollments.
-///     Mirrors what the in-memory <c>ClassRoomListProjection</c> and
-///     <c>StudentListProjection</c> expose, but persisted into PostgreSQL tables
-///     so that they can be queried as a SQL read model.
+///     The lists of the API read these tables.
 /// </summary>
 public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
 {
@@ -71,34 +69,10 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
 
         await ctx.ExecuteAsync(
             $"""
-             CREATE INDEX IF NOT EXISTS {BuildIndexName(Enrollments.PhysicalName, "class_room")}
+             CREATE INDEX IF NOT EXISTS {MvNames.Index(Enrollments.PhysicalName, "class_room")}
              ON {Enrollments.PhysicalName} (class_room_id);
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
-
-    // PostgreSQL identifier length limit is 63 bytes. The materialized view runtime already
-    // truncates physical table names to fit, but a naive `idx_{table}_{col}` template can still
-    // overflow once the prefix and suffix are added. Build a name that fits by shortening the
-    // table portion and appending a short stable hash so it stays unique.
-    private static string BuildIndexName(string physicalTable, string suffix)
-    {
-        const int maxLength = 63;
-        var prefix = "idx_";
-        var tail = "_" + suffix;
-        var available = maxLength - prefix.Length - tail.Length;
-
-        if (physicalTable.Length <= available)
-        {
-            return prefix + physicalTable + tail;
-        }
-
-        // Reserve 9 chars for "_" + 8-char hex hash so the truncated table name still has room.
-        var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(physicalTable))).Substring(0, 8).ToLowerInvariant();
-        var headroom = available - 9;
-        if (headroom < 1) headroom = 1;
-        var head = physicalTable.Substring(0, Math.Min(headroom, physicalTable.Length));
-        return prefix + head + "_" + hash + tail;
     }
 
     public Task<IReadOnlyList<MvSqlStatement>> ApplyToViewAsync(
@@ -241,61 +215,4 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                 StudentId = studentId,
                 SortableUniqueId = sortableUniqueId
             });
-}
-
-public sealed class ClassRoomMvRow
-{
-    [MvColumn("class_room_id")]
-    public Guid ClassRoomId { get; set; }
-
-    [MvColumn("name")]
-    public string Name { get; set; } = string.Empty;
-
-    [MvColumn("max_students")]
-    public int MaxStudents { get; set; }
-
-    [MvColumn("enrolled_count")]
-    public int EnrolledCount { get; set; }
-
-    [MvColumn("_last_sortable_unique_id")]
-    public string LastSortableUniqueId { get; set; } = string.Empty;
-
-    [MvColumn("_last_applied_at")]
-    public DateTimeOffset LastAppliedAt { get; set; }
-}
-
-public sealed class StudentMvRow
-{
-    [MvColumn("student_id")]
-    public Guid StudentId { get; set; }
-
-    [MvColumn("name")]
-    public string Name { get; set; } = string.Empty;
-
-    [MvColumn("max_class_count")]
-    public int MaxClassCount { get; set; }
-
-    [MvColumn("enrolled_count")]
-    public int EnrolledCount { get; set; }
-
-    [MvColumn("_last_sortable_unique_id")]
-    public string LastSortableUniqueId { get; set; } = string.Empty;
-
-    [MvColumn("_last_applied_at")]
-    public DateTimeOffset LastAppliedAt { get; set; }
-}
-
-public sealed class EnrollmentMvRow
-{
-    [MvColumn("student_id")]
-    public Guid StudentId { get; set; }
-
-    [MvColumn("class_room_id")]
-    public Guid ClassRoomId { get; set; }
-
-    [MvColumn("enrolled_at")]
-    public DateTimeOffset EnrolledAt { get; set; }
-
-    [MvColumn("_last_sortable_unique_id")]
-    public string LastSortableUniqueId { get; set; } = string.Empty;
 }

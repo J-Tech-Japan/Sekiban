@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useMemo, Fragment } from "react";
 import { trpc } from "@/lib/trpc";
+import { useActingUser } from "@/components/acting-user/use-acting-user";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -23,7 +24,6 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { RequireAuth } from "@/components/auth/require-auth";
 
 type ReservationStatus = "Draft" | "Held" | "Confirmed" | "Cancelled" | "Rejected";
 const inactiveStatuses: ReadonlySet<ReservationStatus> = new Set<ReservationStatus>(["Cancelled", "Rejected"]);
@@ -162,14 +162,6 @@ const getReservationBlockStyle = (
 };
 
 export default function ReservationsPage() {
-  return (
-    <RequireAuth>
-      <ReservationsContent />
-    </RequireAuth>
-  );
-}
-
-function ReservationsContent() {
   const [currentWeek, setCurrentWeek] = useState(new Date());
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
   const [lastSortableUniqueId, setLastSortableUniqueId] = useState<string | undefined>();
@@ -210,6 +202,7 @@ function ReservationsContent() {
   const { data: rooms } = trpc.rooms.list.useQuery({});
 
   const { data: reservations, isLoading, refetch } = trpc.reservations.list.useQuery({
+    pageSize: 1000,
     roomId: selectedRoomId || undefined,
     waitForSortableUniqueId: lastSortableUniqueId,
   });
@@ -221,9 +214,7 @@ function ReservationsContent() {
     [reservations]
   );
 
-  const { data: authStatus } = trpc.auth.status.useQuery();
-  const isAdmin = authStatus?.roles?.includes("Admin") ?? false;
-  const isAuthenticated = authStatus?.isAuthenticated ?? false;
+  const { user, isAdmin } = useActingUser();
 
   const sseLastIdRef = useRef<string | null>(null);
   const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -371,8 +362,6 @@ function ReservationsContent() {
   ]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
-
     let source: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryDelayMs = 1000;
@@ -441,7 +430,7 @@ function ReservationsContent() {
         sseRefreshTimerRef.current = null;
       }
     };
-  }, [isAuthenticated, refetch]);
+  }, [refetch]);
 
   const toggleEquipmentSelection = (equipmentName: string) => {
     setFormData((prev) => {
@@ -834,12 +823,12 @@ function ReservationsContent() {
 
   const now = useMemo(() => new Date(), [reservations]);
   const myReservations = useMemo(() => {
-    if (!reservations || !authStatus?.id) return [];
+    if (!reservations || !user?.userId) return [];
     return reservations
-      .filter((res) => res.organizerId === authStatus.id)
+      .filter((res) => res.organizerId === user.userId)
       .filter((res) => new Date(res.endTime) >= now)
       .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
-  }, [reservations, authStatus?.id, now]);
+  }, [reservations, user?.userId, now]);
 
   const adminReservations = useMemo(() => {
     if (!reservations) return [];
@@ -1569,12 +1558,12 @@ function ReservationsContent() {
                   {selectedReservation.requiresApproval ? "Approve & Confirm" : "Confirm"}
                 </Button>
               )}
-              {(isAdmin || selectedReservation.organizerId === authStatus?.id) && canReschedule(selectedReservation) && (
+              {(isAdmin || selectedReservation.organizerId === user?.userId) && canReschedule(selectedReservation) && (
                 <Button variant="outline" onClick={openRescheduleModal}>
                   Change time
                 </Button>
               )}
-              {(isAdmin || selectedReservation.organizerId === authStatus?.id) && canCancel(selectedReservation) && (
+              {(isAdmin || selectedReservation.organizerId === user?.userId) && canCancel(selectedReservation) && (
                 <Button variant="destructive" onClick={openCancelModal}>
                   Cancel Reservation
                 </Button>

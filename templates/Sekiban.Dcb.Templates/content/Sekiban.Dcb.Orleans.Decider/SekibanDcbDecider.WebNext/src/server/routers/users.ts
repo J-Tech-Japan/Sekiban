@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
-import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, apiStatusError } from "../lib/api-error-helpers";
+import { commandHeaders } from "../lib/acting-user";
+import { apiFailure } from "../lib/api-error-helpers";
 
 const userDirectoryItemSchema = z.object({
   userId: z.string().uuid(),
@@ -11,7 +11,7 @@ const userDirectoryItemSchema = z.object({
   isActive: z.boolean(),
   registeredAt: z.string(),
   monthlyReservationLimit: z.number(),
-  roles: z.array(z.string()),
+  isAdmin: z.boolean(),
 });
 
 export const usersRouter = router({
@@ -35,16 +35,34 @@ export const usersRouter = router({
         params.set("waitForSortableUniqueId", input.waitForSortableUniqueId);
       }
 
-      const headers = await createAuthHeaders();
-      const res = await fetch(`${process.env.API_BASE_URL}/api/users?${params.toString()}`, { headers });
+      const res = await fetch(`${process.env.API_BASE_URL}/api/users?${params.toString()}`);
       if (!res.ok) {
-        if (res.status === 403) {
-          throw apiStatusError(403, "Admin access required");
-        }
         throw await apiFailure(res, "Failed to fetch users");
       }
       const data = await res.json();
       return z.array(userDirectoryItemSchema).parse(data);
+    }),
+
+  // Needs no acting user: the first user, and the first administrator, must come from somewhere
+  register: publicProcedure
+    .input(
+      z.object({
+        displayName: z.string().min(1),
+        email: z.string().email(),
+        department: z.string().optional(),
+        isAdmin: z.boolean(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const res = await fetch(`${process.env.API_BASE_URL}/api/users`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      if (!res.ok) {
+        throw await apiFailure(res, "Failed to register the user");
+      }
+      return z.object({ userId: z.string().uuid(), sortableUniqueId: z.string() }).parse(await res.json());
     }),
 
   updateMonthlyLimit: publicProcedure
@@ -55,7 +73,7 @@ export const usersRouter = router({
       })
     )
     .mutation(async ({ input }) => {
-      const headers = await createAuthHeaders();
+      const headers = await commandHeaders();
       const res = await fetch(`${process.env.API_BASE_URL}/api/users/${input.userId}/monthly-limit`, {
         method: "POST",
         headers,
@@ -64,12 +82,6 @@ export const usersRouter = router({
         }),
       });
       if (!res.ok) {
-        if (res.status === 401) {
-          throw apiStatusError(401, "Authentication required");
-        }
-        if (res.status === 403) {
-          throw apiStatusError(403, "Admin access required");
-        }
         throw await apiFailure(res, "Failed to update monthly limit");
       }
       return res.json();

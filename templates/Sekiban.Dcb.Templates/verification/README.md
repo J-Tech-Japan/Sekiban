@@ -13,7 +13,7 @@ Nothing in this directory is packed into the template package; only `content/**`
 
 - Before every template release: on the release candidate commit, with the library version the templates will reference.
 - Monthly, on the current release branch (`main` for 10.x, `dcb/v11` for 11.x).
-- After a change to template code that a unit test cannot cover: endpoints, AppHost wiring, auth, frontends, the CLI.
+- After a change to template code that a unit test cannot cover: endpoints, AppHost wiring, frontends, the CLI.
 
 A full pass of all five templates takes about half a day. The Decider API script alone takes about 25 minutes.
 
@@ -132,13 +132,13 @@ falls back to its profile or user secrets, which can point at a real database.
 | `sekiban-dcb-orleans` | `VOrleans` | `http://localhost:5010` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID` | ResultBox flavour; `temperatureC` is a plain integer from -50 to 50 |
 | `sekiban-dcb-orleans-withoutresult` | `VWithoutResult` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | same as above | |
 | `sekiban-dcb-orleans-aws` | `VWithoutResultAws` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | DynamoDB + S3 on LocalStack; run `offload-check.sh` |
-| `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | auth, meeting rooms, WebNext on 3000 |
+| `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | acting user, meeting rooms, WebNext on 3000 |
 | `sekiban-dcb-decider-aws` | `VDeciderAws` | `http://localhost:5141` | 5234 | `decider/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | Decider on LocalStack; run `offload-check.sh` |
 
 The dashboard (`http://localhost:15258`) lists every resource with its URL. Check it when a port differs.
 
-The Decider templates seed `user1@example.com`, `user2@example.com`, `user3@example.com` (role User) and
-`admin@example.com` (role Admin), all with the password `Sekiban1234%`, in Development only.
+The Decider templates register the sample users "Admin User" (administrator), "Sample User 1" and "Sample User 2" in
+Development only. They have no login: the header `X-Acting-User` names the user who acts.
 
 ### Storage variants (non-AWS templates)
 
@@ -170,10 +170,10 @@ in the browser console.
 
 - Blazor Web (all templates): home, counter, weather (add, edit location, remove), students (add), classrooms (add),
   enrollments (enroll, drop).
-- WebNext (Decider templates, `http://localhost:3000`): register a user and log in; meeting rooms (admin: create and
+- WebNext (Decider templates, `http://localhost:3000`): register a user and choose it in the selector; meeting rooms (admin: create and
   edit; user: no create button); reservations (quick reservation, draft, hold, cancel, confirm as admin); approvals
-  (admin: approve and reject, pending count updates); users (admin: monthly limit); weather, students, classrooms,
-  enrollments. Leave a page open for over 15 minutes to see that the access token refreshes without a logout.
+  (admin: approve and reject, pending count updates); users (admin: monthly limit); weather, students,
+  classrooms, enrollments.
 
 ## Reading the results
 
@@ -184,12 +184,7 @@ in the browser console.
   **A correct app gives 0 for each**, except the persist check of the AWS templates (see below). Any FAIL is a
   defect in the template or the library, unless the expectation in the script is out of date; in that case fix the
   script in the same pull request as the behaviour change.
-- `ADMIN_RELOGINS` (Decider) counts how often the script logged the admin in again because the cookie disappeared
-  from curl's cookie jar. It is informational: it has been seen with curl 8.7 in some long runs and not in others,
-  and could not be reproduced with single requests.
-- `collect-logs.sh` prints the number of `fail:` / `crit:` lines per log. In the Decider templates, `fail:` lines
-  for the `auth-initialization` health check during the first seconds of startup are normal (the identity database
-  is still being created); anything else needs a look.
+- `collect-logs.sh` prints the number of `fail:` / `crit:` lines per log. `fail:` lines need a look.
 - `stop.sh` must end with `stopped after ...`. It ignores Aspire DCP processes that were already running before
   `launch.sh`, but it counts any container created during the run, so do not start other containers meanwhile.
 
@@ -198,11 +193,11 @@ in the browser console.
 - AWS templates keep no data across an AppHost restart: LocalStack community does not persist DynamoDB. Their persist
   check fails by design; run it with `TRIES=3` to finish quickly. The non-AWS templates keep Postgres and Azurite data
   in named volumes, so their persist check must pass.
-- Decider: a rotated refresh token still works for 60 seconds and returns the successor token, so that two frontend
-  instances refreshing at once do not log the user out. The script checks both sides of the grace period.
 - Decider: holding a draft in an approval room without an `approvalRequestId` starts the approval flow (200).
 - Decider: room create/update and the test-data routes are admin-only (403 for a regular user).
-- `GET /api/mv/students?waitForSortableUniqueId=<future id>` waits and answers 504; that is the intended timeout.
+- Decider: a command without a valid `X-Acting-User` answers 400. Reading needs no acting user.
+- Decider: a list with `waitForSortableUniqueId` answers after about a second, the safe window of the views.
+- `GET /api/mv/students?waitForSortableUniqueId=<future id>` (Decider: `/api/students`) waits and answers 504; that is the intended timeout.
 
 ## Cleanup
 

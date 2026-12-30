@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
-import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, apiStatusError } from "../lib/api-error-helpers";
+import { commandHeaders } from "../lib/acting-user";
+import { apiFailure } from "../lib/api-error-helpers";
 
 const roomSchema = z.object({
   roomId: z.string().uuid(),
@@ -48,11 +48,7 @@ export const roomsRouter = router({
         params.set("waitForSortableUniqueId", input.waitForSortableUniqueId);
       }
 
-      const headers = await createAuthHeaders();
-      const res = await fetch(
-        `${process.env.API_BASE_URL}/api/rooms?${params.toString()}`,
-        { headers }
-      );
+      const res = await fetch(`${process.env.API_BASE_URL}/api/rooms?${params.toString()}`);
       if (!res.ok) {
         throw await apiFailure(res, "Failed to fetch rooms");
       }
@@ -63,7 +59,7 @@ export const roomsRouter = router({
   create: publicProcedure
     .input(createRoomSchema)
     .mutation(async ({ input }) => {
-      const headers = await createAuthHeaders();
+      const headers = await commandHeaders();
       const res = await fetch(`${process.env.API_BASE_URL}/api/rooms`, {
         method: "POST",
         headers,
@@ -77,12 +73,6 @@ export const roomsRouter = router({
         }),
       });
       if (!res.ok) {
-        if (res.status === 401) {
-          throw apiStatusError(401, "Authentication required");
-        }
-        if (res.status === 403) {
-          throw apiStatusError(403, "Admin access required");
-        }
         throw await apiFailure(res, "Failed to create room");
       }
       return res.json();
@@ -91,7 +81,7 @@ export const roomsRouter = router({
   update: publicProcedure
     .input(updateRoomSchema)
     .mutation(async ({ input }) => {
-      const headers = await createAuthHeaders();
+      const headers = await commandHeaders();
       const res = await fetch(
         `${process.env.API_BASE_URL}/api/rooms/${input.roomId}`,
         {
@@ -107,12 +97,6 @@ export const roomsRouter = router({
         }
       );
       if (!res.ok) {
-        if (res.status === 401) {
-          throw apiStatusError(401, "Authentication required");
-        }
-        if (res.status === 403) {
-          throw apiStatusError(403, "Admin access required");
-        }
         throw await apiFailure(res, "Failed to update room");
       }
       return res.json();

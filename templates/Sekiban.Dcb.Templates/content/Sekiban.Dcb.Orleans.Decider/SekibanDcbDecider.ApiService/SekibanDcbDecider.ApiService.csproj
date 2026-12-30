@@ -15,11 +15,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <!-- Authentication / Identity -->
-        <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="11.0.1" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
-        <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
-
         <PackageReference Include="Microsoft.Extensions.Azure" Version="1.14.1" />
         <PackageReference Include="Aspire.Azure.Data.Tables" Version="17.0.2" />
         <PackageReference Include="Aspire.Azure.Storage.Blobs" Version="17.0.2" />

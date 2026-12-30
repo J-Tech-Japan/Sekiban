@@ -43,6 +43,13 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
     exit 1
 fi
 
+# The application has no login, so the stack needs the addresses that may use it.
+if [[ "$(jq '(.access.allowedCidrs // []) | length' "$CONFIG_FILE")" = "0" ]]; then
+    echo -e "${RED}Error: access.allowedCidrs is empty in ${CONFIG_FILE}${NC}"
+    echo "Enter the address ranges that may use the application, for example \"203.0.113.7/32\"."
+    exit 1
+fi
+
 # Check AWS credentials
 echo -e "${YELLOW}[1/6] Checking AWS credentials...${NC}"
 if ! aws sts get-caller-identity > /dev/null 2>&1; then
@@ -152,6 +159,6 @@ aws cloudformation describe-stacks \
 
 echo ""
 echo -e "${GREEN}Access your application at the CloudFront URL shown above.${NC}"
-echo "Password of the first administrator (when auth.initialAdminEmail is set):"
-echo "  aws secretsmanager get-secret-value --secret-id ${PREFIX}-${ENV}-initial-admin --query SecretString --output text --region ${REGION}"
+echo "It answers 403 to addresses outside access.allowedCidrs."
+echo "Register the first administrator on the page Users."
 echo ""

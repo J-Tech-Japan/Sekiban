@@ -44,8 +44,3 @@ sealed class CompatibleMemoryGrainStorage : IGrainStorage, ILifecycleParticipant
         _inner.Dispose();
     }
 }
-
-readonly record struct PostgresBootstrapSettings(
-    string DatabaseName,
-    string EscapedDatabaseName,
-    string AdminConnectionString);

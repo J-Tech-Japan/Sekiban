@@ -1,8 +1,7 @@
 # Checking the state machines with Lean
 
 Three models prove statements about **every** state, command and history, not only about examples:
-`Reservation.lean` (a reservation and its approval request), `User.lean` (the directory entry and the access of
-a user) and `Enrollment.lean` (one event for a student and a classroom). You do not need Lean to build, test or run the application.
+`Reservation.lean` (a reservation and its approval request), `User.lean` (a user) and `Enrollment.lean` (one event for a student and a classroom). You do not need Lean to build, test or run the application.
 
 ## What is proved
 
@@ -27,13 +26,9 @@ over, and the theorems hold for every moment at which a command can arrive.
 
 | Theorem | Meaning |
 |---|---|
-| `no_access_without_active_user` | Only a user who is active in the directory has active access. |
-| `accepted_command_changes_state` | An accepted command writes nothing, or it has an effect. Only a new limit is not in the model. |
+| `accepted_command_changes_state` | An accepted command has an effect. Only a new limit is not in the model. |
 | `reactivate_undoes_deactivate` | Reactivating gives back exactly what deactivating took away. |
-| `revoke_undoes_grant`, `grant_undoes_revoke` | Each of the two makes up for the other. |
 | `corrections_work` | Every event has a command that makes up for it, and that command works. |
-
-The model follows one role, because roles do not influence each other.
 
 ### Enrollment
 

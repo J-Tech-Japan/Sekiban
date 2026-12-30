@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
+import { useActingUser } from "@/components/acting-user/use-acting-user";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -21,22 +22,12 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { RequireAuth } from "@/components/auth/require-auth";
 
 export default function MeetingRoomsPage() {
-  return (
-    <RequireAuth>
-      <MeetingRoomsContent />
-    </RequireAuth>
-  );
-}
-
-function MeetingRoomsContent() {
   const [lastSortableUniqueId, setLastSortableUniqueId] = useState<string | undefined>();
 
   // Creating and editing rooms is limited to administrators (the API enforces the same rule)
-  const { data: authStatus } = trpc.auth.status.useQuery();
-  const isAdmin = authStatus?.roles?.includes("Admin") ?? false;
+  const { isAdmin } = useActingUser();
 
   // Modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);

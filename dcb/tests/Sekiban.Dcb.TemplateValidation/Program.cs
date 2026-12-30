@@ -365,6 +365,26 @@ internal static class Program
             var conditional = source.IndexOf(
                 "if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString(\"DcbMaterializedViewPostgres\")))",
                 StringComparison.Ordinal);
+            // The lists of the Decider templates come from the views, so these templates always run them.
+            if (Directory.EnumerateFiles(root, "MeetingRoomMvV1.cs", SearchOption.AllDirectories).Any())
+            {
+                Assert(conditional < 0, $"{programs[0]} must register the materialized views unconditionally.");
+                foreach (var registration in new[]
+                         {
+                             "AddSekibanDcbMaterializedView(", "AddMaterializedView<MeetingRoomMvV1>()",
+                             "AddMaterializedView<UserDirectoryMvV1>()", "AddMaterializedView<ClassRoomEnrollmentMvV1>()",
+                             "AddSekibanDcbMaterializedViewPostgres(", "AddSekibanDcbMaterializedViewOrleans()",
+                             "AddSekibanDcbUnsafeWindowMv<"
+                         })
+                {
+                    // At the start of a line: a registration inside an "if" is indented.
+                    Assert(CountOccurrences(source, "\nbuilder.Services." + registration) == 1,
+                        $"{programs[0]} must register {registration} exactly once and unconditionally.");
+                }
+
+                continue;
+            }
+
             Assert(conditional >= 0, $"{programs[0]} must conditionally register the Postgres materialized-view pieces.");
             var branchOpen = source.IndexOf('{', conditional);
             var branchClose = FindMatchingBrace(source, branchOpen);

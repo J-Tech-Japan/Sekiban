@@ -73,40 +73,23 @@ end Reservation
 
 namespace User
 
-def Directory.name : Directory → String
+def State.name : State → String
   | .empty => "Empty" | .active => "Active" | .deactivated => "Deactivated"
-
-/-- The roles after the colon. The model follows the role `Admin`. -/
-def Access.name : Access → String
-  | .empty => "Empty"
-  | .active true => "Active:Admin" | .active false => "Active"
-  | .deactivated true => "Deactivated:Admin" | .deactivated false => "Deactivated"
-
-def State.name (s : State) : String := s!"{s.directory.name}/{s.access.name}"
 
 def Event.name : Event → String
   | .registered => "UserRegistered" | .profileUpdated => "UserProfileUpdated"
   | .deactivated => "UserDeactivated" | .reactivated => "UserReactivated"
-  | .accessGranted => "UserAccessGranted" | .roleGranted => "UserRoleGranted"
-  | .roleRevoked => "UserRoleRevoked" | .accessDeactivated => "UserAccessDeactivated"
-  | .accessReactivated => "UserAccessReactivated"
 
 def Command.name : Command → String
   | .register => "RegisterUser" | .updateLimit => "UpdateUserMonthlyReservationLimit"
   | .deactivate => "DeactivateUser" | .reactivate => "ReactivateUser"
-  | .grantAccess => "GrantUserAccess" | .grantRole => "GrantUserRole" | .revokeRole => "RevokeUserRole"
 
-def directories : List Directory := [.empty, .active, .deactivated]
-def accesses : List Access := [.empty, .active true, .active false, .deactivated true, .deactivated false]
-def events : List Event :=
-  [.registered, .profileUpdated, .deactivated, .reactivated, .accessGranted, .roleGranted, .roleRevoked,
-   .accessDeactivated, .accessReactivated]
-def commands : List Command :=
-  [.register, .updateLimit, .deactivate, .reactivate, .grantAccess, .grantRole, .revokeRole]
+def states : List State := [.empty, .active, .deactivated]
+def events : List Event := [.registered, .profileUpdated, .deactivated, .reactivated]
+def commands : List Command := [.register, .updateLimit, .deactivate, .reactivate]
 
 -- The lists leave nothing out.
-example : ∀ d, d ∈ directories := by intro d; cases d <;> decide
-example : ∀ a, a ∈ accesses := by intro a; rcases a with _ | r | r <;> (try cases r) <;> decide
+example : ∀ s, s ∈ states := by intro s; cases s <;> decide
 example : ∀ e, e ∈ events := by intro e; cases e <;> decide
 example : ∀ c, c ∈ commands := by intro c; cases c <;> decide
 
@@ -141,7 +124,7 @@ def userCommands : Json := .mkObj (paths.map fun (s, path) =>
   (s.name, .mkObj [
     ("path", .arr (path.map fun c => Json.str c.name).toArray),
     ("results", .mkObj (commands.map fun c =>
-      (c.name, commandEntry Event.name State.name (decide s c) (s.run c))))]))
+      (c.name, commandEntry Event.name State.name ((decide s c).map fun e => [e]) (s.run c))))]))
 
 open Enrollment in
 def enrollmentDecisions : Json := .arr (situations.map fun now => .mkObj [
@@ -159,10 +142,8 @@ def table : Json := .mkObj [
     eventTable Reservation.requests Reservation.Request.name Reservation.events Reservation.Event.name
       Reservation.Request.evolve),
   ("commands", reservationCommands),
-  ("userDirectoryEvents",
-    eventTable User.directories User.Directory.name User.events User.Event.name User.Directory.evolve),
-  ("userAccessEvents",
-    eventTable User.accesses User.Access.name User.events User.Event.name User.Access.evolve),
+  ("userEvents",
+    eventTable User.states User.State.name User.events User.Event.name User.State.evolve),
   ("userCommands", userCommands),
   ("enrollment", enrollmentDecisions)]
 

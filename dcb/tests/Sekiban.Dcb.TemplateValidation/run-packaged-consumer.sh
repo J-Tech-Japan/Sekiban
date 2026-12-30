@@ -91,7 +91,8 @@ write_nuget_config() {
       'Hex1b' 'Nerdbank.MessagePack' 'PolyType' 'QRCoder' \
       'SQLitePCLRaw.bundle_e_sqlite3' 'SQLitePCLRaw.lib_e_sqlite3' 'SQLitePCLRaw.lib.e_sqlite3' \
       'System.*' 'runtime.*' 'NETStandard.Library' 'NuGet.*' 'NUnit*' 'xunit*' \
-      'coverlet.*' 'Microsoft.NET.Test.Sdk'; do
+      'coverlet.*' 'Microsoft.NET.Test.Sdk' \
+      'Testcontainers*' 'Docker.DotNet.*' 'BouncyCastle.Cryptography' 'SharpZipLib' 'SSH.NET'; do
       printf '      <package pattern="%s" />\n' "$pattern"
     done
     if [[ -z "$feed" ]]; then

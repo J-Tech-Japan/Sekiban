@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { RequireAuth } from "@/components/auth/require-auth";
+import { useActingUser } from "@/components/acting-user/use-acting-user";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,20 +39,11 @@ const formatTimeRange = (start?: string | null, end?: string | null) => {
 };
 
 export default function ApprovalsPage() {
-  return (
-    <RequireAuth>
-      <ApprovalsContent />
-    </RequireAuth>
-  );
-}
-
-function ApprovalsContent() {
   const [pendingOnly, setPendingOnly] = useState(true);
   const [lastSortableUniqueId, setLastSortableUniqueId] = useState<string | undefined>();
   const [comments, setComments] = useState<Record<string, string>>({});
 
-  const { data: authStatus } = trpc.auth.status.useQuery();
-  const isAdmin = authStatus?.roles?.includes("Admin") ?? false;
+  const { isAdmin } = useActingUser();
   const sseLastIdRef = useRef<string | null>(null);
 
   const {
@@ -60,15 +51,12 @@ function ApprovalsContent() {
     isLoading,
     error,
     refetch,
-  } = trpc.approvals.list.useQuery(
-    {
-      pendingOnly,
-      waitForSortableUniqueId: lastSortableUniqueId,
-      pageNumber: 1,
-      pageSize: 100,
-    },
-    { enabled: isAdmin }
-  );
+  } = trpc.approvals.list.useQuery({
+    pendingOnly,
+    waitForSortableUniqueId: lastSortableUniqueId,
+    pageNumber: 1,
+    pageSize: 100,
+  });
 
   const decideMutation = trpc.approvals.decide.useMutation({
     onSuccess: (data, variables) => {
@@ -92,8 +80,6 @@ function ApprovalsContent() {
   }, [lastSortableUniqueId, refetch]);
 
   useEffect(() => {
-    if (!isAdmin) return;
-
     let source: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryDelayMs = 1000;
@@ -151,20 +137,7 @@ function ApprovalsContent() {
         source = null;
       }
     };
-  }, [isAdmin]);
-
-  if (!isAdmin) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <Card className="w-full max-w-lg">
-          <CardHeader>
-            <CardTitle>Admin Access Required</CardTitle>
-            <CardDescription>Only administrators can review approval requests.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -204,7 +177,11 @@ function ApprovalsContent() {
       <Card>
         <CardHeader>
           <CardTitle>Approval Inbox</CardTitle>
-          <CardDescription>Decide pending approvals and track their status</CardDescription>
+          <CardDescription>
+            {isAdmin
+              ? "Decide pending approvals and track their status"
+              : "Act as an administrator to decide pending approvals"}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -263,7 +240,7 @@ function ApprovalsContent() {
                         <Badge variant={statusStyle.variant}>{statusStyle.label}</Badge>
                       </TableCell>
                       <TableCell>
-                        {isPending ? (
+                        {isPending && isAdmin ? (
                           <Input
                             value={commentValue}
                             onChange={(e) =>
@@ -286,7 +263,7 @@ function ApprovalsContent() {
                         <div className="flex justify-end gap-2">
                           <Button
                             size="sm"
-                            disabled={!isPending || decideMutation.isPending}
+                            disabled={!isPending || !isAdmin || decideMutation.isPending}
                             onClick={() =>
                               decideMutation.mutate({
                                 approvalRequestId: item.approvalRequestId,
@@ -300,7 +277,7 @@ function ApprovalsContent() {
                           <Button
                             size="sm"
                             variant="destructive"
-                            disabled={!isPending || decideMutation.isPending}
+                            disabled={!isPending || !isAdmin || decideMutation.isPending}
                             onClick={() =>
                               decideMutation.mutate({
                                 approvalRequestId: item.approvalRequestId,

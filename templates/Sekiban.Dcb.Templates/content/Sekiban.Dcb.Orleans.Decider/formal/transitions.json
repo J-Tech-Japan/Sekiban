@@ -1,171 +1,42 @@
-{"userDirectoryEvents":
+{"userEvents":
  {"Empty":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": null,
-   "UserRegistered": "Active",
+  {"UserRegistered": "Active",
    "UserReactivated": null,
    "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": null,
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": null},
+   "UserDeactivated": null},
   "Deactivated":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": null,
-   "UserRegistered": null,
+  {"UserRegistered": null,
    "UserReactivated": "Active",
    "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": null,
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": null},
+   "UserDeactivated": null},
   "Active":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": null,
-   "UserRegistered": null,
+  {"UserRegistered": null,
    "UserReactivated": null,
    "UserProfileUpdated": "Active",
-   "UserDeactivated": "Deactivated",
-   "UserAccessReactivated": null,
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": null}},
+   "UserDeactivated": "Deactivated"}},
  "userCommands":
- {"Empty/Empty":
+ {"Empty":
   {"results":
    {"UpdateUserMonthlyReservationLimit": null,
-    "RevokeUserRole": null,
-    "RegisterUser": {"next": "Active/Empty", "events": ["UserRegistered"]},
+    "RegisterUser": {"next": "Active", "events": ["UserRegistered"]},
     "ReactivateUser": null,
-    "GrantUserRole": null,
-    "GrantUserAccess": null,
     "DeactivateUser": null},
    "path": []},
-  "Deactivated/Empty":
+  "Deactivated":
   {"results":
    {"UpdateUserMonthlyReservationLimit": null,
-    "RevokeUserRole": null,
     "RegisterUser": null,
-    "ReactivateUser": {"next": "Active/Empty", "events": ["UserReactivated"]},
-    "GrantUserRole": null,
-    "GrantUserAccess": null,
+    "ReactivateUser": {"next": "Active", "events": ["UserReactivated"]},
     "DeactivateUser": null},
    "path": ["RegisterUser", "DeactivateUser"]},
-  "Deactivated/Deactivated:Admin":
-  {"results":
-   {"UpdateUserMonthlyReservationLimit": null,
-    "RevokeUserRole": null,
-    "RegisterUser": null,
-    "ReactivateUser":
-    {"next": "Active/Active:Admin",
-     "events": ["UserReactivated", "UserAccessReactivated"]},
-    "GrantUserRole": null,
-    "GrantUserAccess": null,
-    "DeactivateUser": null},
-   "path": ["RegisterUser", "GrantUserAccess", "DeactivateUser"]},
-  "Deactivated/Deactivated":
-  {"results":
-   {"UpdateUserMonthlyReservationLimit": null,
-    "RevokeUserRole": null,
-    "RegisterUser": null,
-    "ReactivateUser":
-    {"next": "Active/Active",
-     "events": ["UserReactivated", "UserAccessReactivated"]},
-    "GrantUserRole": null,
-    "GrantUserAccess": null,
-    "DeactivateUser": null},
-   "path":
-   ["RegisterUser", "GrantUserAccess", "RevokeUserRole", "DeactivateUser"]},
-  "Active/Empty":
-  {"results":
-   {"UpdateUserMonthlyReservationLimit":
-    {"next": "Active/Empty", "events": ["UserProfileUpdated"]},
-    "RevokeUserRole": null,
-    "RegisterUser": null,
-    "ReactivateUser": null,
-    "GrantUserRole": null,
-    "GrantUserAccess":
-    {"next": "Active/Active:Admin", "events": ["UserAccessGranted"]},
-    "DeactivateUser":
-    {"next": "Deactivated/Empty", "events": ["UserDeactivated"]}},
-   "path": ["RegisterUser"]},
-  "Active/Active:Admin":
-  {"results":
-   {"UpdateUserMonthlyReservationLimit":
-    {"next": "Active/Active:Admin", "events": ["UserProfileUpdated"]},
-    "RevokeUserRole": {"next": "Active/Active", "events": ["UserRoleRevoked"]},
-    "RegisterUser": null,
-    "ReactivateUser": null,
-    "GrantUserRole": {"next": "Active/Active:Admin", "events": []},
-    "GrantUserAccess": null,
-    "DeactivateUser":
-    {"next": "Deactivated/Deactivated:Admin",
-     "events": ["UserDeactivated", "UserAccessDeactivated"]}},
-   "path": ["RegisterUser", "GrantUserAccess"]},
-  "Active/Active":
-  {"results":
-   {"UpdateUserMonthlyReservationLimit":
-    {"next": "Active/Active", "events": ["UserProfileUpdated"]},
-    "RevokeUserRole": {"next": "Active/Active", "events": []},
-    "RegisterUser": null,
-    "ReactivateUser": null,
-    "GrantUserRole":
-    {"next": "Active/Active:Admin", "events": ["UserRoleGranted"]},
-    "GrantUserAccess": null,
-    "DeactivateUser":
-    {"next": "Deactivated/Deactivated",
-     "events": ["UserDeactivated", "UserAccessDeactivated"]}},
-   "path": ["RegisterUser", "GrantUserAccess", "RevokeUserRole"]}},
- "userAccessEvents":
- {"Empty":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": null,
-   "UserRegistered": null,
-   "UserReactivated": null,
-   "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": null,
-   "UserAccessGranted": "Active:Admin",
-   "UserAccessDeactivated": null},
-  "Deactivated:Admin":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": null,
-   "UserRegistered": null,
-   "UserReactivated": null,
-   "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": "Active:Admin",
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": null},
-  "Deactivated":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": null,
-   "UserRegistered": null,
-   "UserReactivated": null,
-   "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": "Active",
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": null},
-  "Active:Admin":
-  {"UserRoleRevoked": "Active",
-   "UserRoleGranted": null,
-   "UserRegistered": null,
-   "UserReactivated": null,
-   "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": null,
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": "Deactivated:Admin"},
   "Active":
-  {"UserRoleRevoked": null,
-   "UserRoleGranted": "Active:Admin",
-   "UserRegistered": null,
-   "UserReactivated": null,
-   "UserProfileUpdated": null,
-   "UserDeactivated": null,
-   "UserAccessReactivated": null,
-   "UserAccessGranted": null,
-   "UserAccessDeactivated": "Deactivated"}},
+  {"results":
+   {"UpdateUserMonthlyReservationLimit":
+    {"next": "Active", "events": ["UserProfileUpdated"]},
+    "RegisterUser": null,
+    "ReactivateUser": null,
+    "DeactivateUser": {"next": "Deactivated", "events": ["UserDeactivated"]}},
+   "path": ["RegisterUser"]}},
  "reservationEvents":
  {"Rejected":
   {"ReservationRescheduled": null,

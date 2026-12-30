@@ -3,7 +3,6 @@ using Sekiban.Dcb.ServiceId;
 using Sekiban.Dcb.Orleans.ServiceId;
 using Microsoft.Extensions.DependencyInjection;
 using Dcb.EventSource;
-using Microsoft.AspNetCore.Mvc;
 using Orleans.Configuration;
 using Microsoft.Extensions.Logging;
 using Orleans.Runtime;
@@ -26,9 +25,10 @@ using Dcb.EventSource.MaterializedViews;
 using Dapper;
 using SekibanDcbDeciderAws.ApiService;
 using SekibanDcbDeciderAws.ApiService.Endpoints;
-using SekibanDcbDeciderAws.ApiService.Auth;
 using SekibanDcbDeciderAws.ApiService.Exceptions;
 using SekibanDcbDeciderAws.ApiService.Realtime;
+using SekibanDcbDeciderAws.ApiService.Users;
+using SekibanDcbDeciderAws.ApiService.Views;
 
 var builder = WebApplication.CreateBuilder(args);
 // This identity partitions all event, projection and MV data. Keep it stable once data exists.
@@ -45,10 +45,10 @@ if (builder.Environment.IsDevelopment())
 
 // Add service defaults & Aspire client integrations.
 builder.AddServiceDefaults();
-builder.Services.AddSingleton<AuthInitializationHealthCheck>();
+// Readiness checks: Orleans cluster membership, and the first build of the materialized views
 builder.Services.AddHealthChecks()
     .AddCheck<OrleansHealthCheck>("orleans", tags: ["ready"])
-    .AddCheck<AuthInitializationHealthCheck>("auth-initialization", tags: ["ready"]);
+    .AddCheck<ViewsHealthCheck>("views", tags: ["ready"]);
 
 // Add services to the container.
 builder.Services.AddProblemDetails();
@@ -56,31 +56,6 @@ builder.Services.AddExceptionHandler<RetryableProjectionExceptionHandler>();
 
 // Add global exception handler
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-
-// Add Authentication & Identity
-// Get the PostgreSQL connection string from Aspire configuration (separate database for Identity)
-// First try Aspire configuration, then fall back to AWS environment variables
-var authConnectionString = builder.Configuration.GetConnectionString("IdentityPostgres");
-if (string.IsNullOrEmpty(authConnectionString))
-{
-    // Build connection string from AWS environment variables (Identity RDS)
-    var identityHost = builder.Configuration["IDENTITY_RDS_HOST"];
-    var identityPort = builder.Configuration["IDENTITY_RDS_PORT"] ?? "5432";
-    var identityUsername = builder.Configuration["IDENTITY_RDS_USERNAME"];
-    var identityPassword = builder.Configuration["IDENTITY_RDS_PASSWORD"];
-    var identityDatabase = builder.Configuration["IDENTITY_RDS_DATABASE"];
-
-    if (!string.IsNullOrEmpty(identityHost) && !string.IsNullOrEmpty(identityUsername))
-    {
-        authConnectionString = $"Host={identityHost};Port={identityPort};Database={identityDatabase};Username={identityUsername};Password={identityPassword}";
-    }
-}
-JwtSettings.ValidateStartup(builder.Environment.EnvironmentName, builder.Configuration["Jwt:SecretKey"], authConnectionString);
-if (!string.IsNullOrWhiteSpace(authConnectionString))
-{
-    builder.Services.AddAuthServices(builder.Configuration, authConnectionString);
-    // Add background service to initialize auth database and seed users
-}
 
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
@@ -91,7 +66,7 @@ var useInMemoryStreams = builder.Configuration.GetValue<bool>("Orleans:UseInMemo
 // Determine if running locally (Aspire/LocalStack) vs in AWS
 var isLocalDevelopment = !string.IsNullOrEmpty(builder.Configuration["DynamoDb:ServiceUrl"]);
 
-// Build RDS connection string early (needed for schema init and Orleans config)
+// Build RDS connection string early (needed for schema init, Orleans config and the materialized views)
 string? rdsConnectionString = null;
 if (!isLocalDevelopment)
 {
@@ -147,6 +122,11 @@ if (!isLocalDevelopment)
         }
     }
 }
+
+// The lists of the application are materialized views in PostgreSQL. The events are in DynamoDB.
+var viewConnectionString = ViewDatabase.ResolveConnectionString(builder.Configuration, rdsConnectionString);
+await PostgresDatabase.EnsureExistsAsync(viewConnectionString);
+builder.Configuration[$"ConnectionStrings:{ViewDatabase.ConnectionName}"] = viewConnectionString;
 
 // Configure Orleans
 builder.UseOrleans(config =>
@@ -273,40 +253,9 @@ builder.Services.AddSingleton(domainTypes);
 builder.Services.AddSekibanDcbNativeRuntime();
 builder.Services.AddSekibanDcbColdEventDefaults();
 
-// Register the materialized view runtime. The Postgres + Orleans pieces are wired only when a
-// `DcbMaterializedViewPostgres` connection string is supplied — the AWS template runs with
-// DynamoDB by default but can opt into a Postgres-backed read model.
-builder.Services.AddSekibanDcbMaterializedView(options =>
-{
-    options.ServiceId = serviceId;
-    options.BatchSize = 100;
-    options.PollInterval = TimeSpan.FromSeconds(1);
-});
-builder.Services.AddMaterializedView<ClassRoomEnrollmentMvV1>();
-
-if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("DcbMaterializedViewPostgres")))
-{
-    builder.Services.AddSekibanDcbMaterializedViewPostgres(
-        builder.Configuration,
-        connectionStringName: "DcbMaterializedViewPostgres",
-        registerHostedWorker: false);
-    builder.Services.AddSekibanDcbMaterializedViewOrleans();
-
-    // Unsafe Window materialized view (v10.2.0) — safe/unsafe split read model
-    // with automatic safe promotion. Shares the `DcbMaterializedViewPostgres`
-    // database; the runtime owns DDL, catchup and promotion as a hosted service.
-    builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
-        builder.Configuration,
-        connectionStringName: "DcbMaterializedViewPostgres");
-}
-
-// Map snake_case Postgres columns onto PascalCase row classes used by the materialized view endpoints.
-DefaultTypeMap.MatchNamesWithUnderscores = true;
-
-builder.Services.AddSingleton<SseTopicHub>();
-builder.Services.AddHostedService<OrleansStreamEventRouter>();
-
 // Configure database storage based on configuration
+// This comes before every service that reads events: hosted services start in the order of their registration,
+// and the storage creates its tables when it starts.
 if (databaseType != "dynamodb")
 {
     throw new InvalidOperationException(
@@ -323,6 +272,41 @@ if (builder.Environment.IsDevelopment() &&
 {
     builder.Services.AddHostedService<LocalS3BucketInitializer>();
 }
+
+// Materialized views: the lists of rooms, reservations, approval requests, users, classrooms, students and enrollments
+builder.Services.AddSekibanDcbMaterializedView(options =>
+{
+    options.ServiceId = serviceId;
+    options.BatchSize = 100;
+    options.PollInterval = TimeSpan.FromMilliseconds(200);
+    // An event enters a view when it is older than this window. A larger window tolerates slower commits,
+    // but a list that waits for the result of a command answers later.
+    options.SafeWindowMs = builder.Configuration.GetValue("MaterializedView:SafeWindowMs", 1000);
+});
+builder.Services.AddMaterializedView<MeetingRoomMvV1>();
+builder.Services.AddMaterializedView<UserDirectoryMvV1>();
+builder.Services.AddMaterializedView<ClassRoomEnrollmentMvV1>();
+builder.Services.AddSekibanDcbMaterializedViewPostgres(
+    builder.Configuration,
+    connectionStringName: ViewDatabase.ConnectionName,
+    registerHostedWorker: false);
+builder.Services.AddSekibanDcbMaterializedViewOrleans();
+builder.Services.AddSingleton<ViewReader>();
+
+// The weather sample shows the unsafe window view: new events are visible at once, and the runtime moves them
+// to the safe table later.
+builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
+    builder.Configuration,
+    connectionStringName: ViewDatabase.ConnectionName);
+
+if (TemplateEnvironment.IsDevelopment(builder.Environment.EnvironmentName))
+    builder.Services.AddHostedService<SampleUsers>();
+
+// Map snake_case Postgres columns onto PascalCase row classes used by the materialized view endpoints.
+DefaultTypeMap.MatchNamesWithUnderscores = true;
+
+builder.Services.AddSingleton<SseTopicHub>();
+builder.Services.AddHostedService<OrleansStreamEventRouter>();
 
 builder.Services.AddTransient<IGrainStorageSerializer, NewtonsoftJsonDcbOrleansSerializer>();
 builder.Services.AddTransient<NewtonsoftJsonDcbOrleansSerializer>();
@@ -378,14 +362,6 @@ if (app.Environment.IsDevelopment())
     app.UseCors();
 }
 
-// Use authentication & authorization middleware (if configured)
-if (!string.IsNullOrEmpty(authConnectionString))
-{
-    app.UseAuthentication();
-    app.UseAuthorization();
-    app.MapAuthEndpoints();
-}
-
 // Map all endpoints
 apiRoute.MapStudentEndpoints();
 apiRoute.MapClassRoomEndpoints();
@@ -401,98 +377,14 @@ apiRoute.MapRoomEndpoints();
 apiRoute.MapReservationEndpoints();
 apiRoute.MapApprovalEndpoints();
 apiRoute.MapUserDirectoryEndpoints();
+apiRoute.MapViewStatusEndpoints();
 apiRoute.MapStreamEndpoints();
 
 // Test data endpoints
 if (TemplateEnvironment.IsDevelopment(app.Environment.EnvironmentName))
     apiRoute.MapTestDataEndpoints();
 
-// Materialized view endpoints depend on the Orleans MV runtime, which is registered only when a
-// `DcbMaterializedViewPostgres` connection string is supplied. Skip the route when MV is off so
-// requests get a clean 404 rather than a DI resolution failure.
-if (app.Services.GetService<IMvOrleansQueryAccessor>() is not null)
-{
-    apiRoute.MapMaterializedViewEndpoints();
-
-    // Unsafe Window MV sample endpoints — unsafe-first reads via the generated
-    // `current` / `current_live` Postgres views plus a diagnostics counter.
-    // Registered only when the UWMV runtime was wired above.
-    var uwmvResolverKey = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration
-        .SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
-    var uwmvConnectionKey = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration
-        .ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
-
-    apiRoute
-        .MapGet(
-            "/weatherforecast-uwmv",
-            async (
-                [FromServices] IServiceProvider sp,
-                [FromQuery] bool? includeDeleted,
-                CancellationToken ct) =>
-            {
-                var resolver = sp.GetRequiredKeyedService<Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
-                var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
-
-                await using var connection = new Npgsql.NpgsqlConnection(connectionString);
-                await connection.OpenAsync(ct);
-
-                var view = (includeDeleted ?? false) ? resolver.CurrentView : resolver.CurrentLiveView;
-                // Select only business columns (plus opt-in metadata) so the response shape is
-                // stable even if the framework adds or renames internal UWMV metadata columns.
-                var rows = await Dapper.SqlMapper.QueryAsync<WeatherForecastUnsafeMvReadModel>(
-                    connection,
-                    new Dapper.CommandDefinition(
-                        $"""
-                        SELECT forecast_id, location, forecast_date, temperature_c, summary,
-                               _is_deleted, _last_event_version, _last_sortable_unique_id
-                        FROM {view}
-                        ORDER BY forecast_date DESC, forecast_id
-                        """,
-                        cancellationToken: ct));
-                return Results.Ok(rows);
-            })
-        .WithName("GetWeatherForecastUnsafeWindowMv");
-
-    apiRoute
-        .MapGet(
-            "/weatherforecast-uwmv/diagnostics",
-            async (
-                [FromServices] IServiceProvider sp,
-                CancellationToken ct) =>
-            {
-                var resolver = sp.GetRequiredKeyedService<Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
-                var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
-
-                await using var connection = new Npgsql.NpgsqlConnection(connectionString);
-                await connection.OpenAsync(ct);
-
-                var safeCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable}", cancellationToken: ct));
-                var unsafeCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable}", cancellationToken: ct));
-                var needsRebuildCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = TRUE", cancellationToken: ct));
-                var tombstoneCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = TRUE", cancellationToken: ct));
-
-                return Results.Ok(new
-                {
-                    safeTable = resolver.SafeTable,
-                    unsafeTable = resolver.UnsafeTable,
-                    currentView = resolver.CurrentView,
-                    currentLiveView = resolver.CurrentLiveView,
-                    safeCount,
-                    unsafeCount,
-                    needsRebuildCount,
-                    tombstoneCount
-                });
-            })
-        .WithName("GetWeatherForecastUnsafeWindowMvDiagnostics");
-}
+apiRoute.MapWeatherUnsafeWindowEndpoints();
 
 app.MapDefaultEndpoints();
 
@@ -525,16 +417,3 @@ static System.Net.IPAddress GetPrivateIpAddress()
 
     return System.Net.IPAddress.Loopback;
 }
-
-// Response shape for /api/weatherforecast-uwmv. Declared as a file-scoped record so the
-// endpoint can avoid `SELECT *` (which would couple the API to framework-managed metadata
-// columns in the underlying UWMV view).
-public sealed record WeatherForecastUnsafeMvReadModel(
-    Guid ForecastId,
-    string Location,
-    DateOnly ForecastDate,
-    int TemperatureC,
-    string? Summary,
-    bool IsDeleted,
-    long LastEventVersion,
-    string LastSortableUniqueId);

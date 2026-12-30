@@ -2,9 +2,7 @@ using Dcb.EventSource;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.EventSource.MeetingRoom.User;
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.Events.UserDirectory;
-using Dcb.MeetingRoomModels.States.UserAccess;
 using Dcb.MeetingRoomModels.States.UserDirectory;
 using Dcb.MeetingRoomModels.Tags;
 using NUnit.Framework;
@@ -20,28 +18,17 @@ namespace SekibanDcbDecider.Unit;
 
 /// <summary>
 ///     Runs every user entry of <c>formal/transitions.json</c> through the real handlers and projectors.
-///     The table follows one role, here <c>Admin</c>.
 /// </summary>
 public class UserStateMachineTests
 {
-    private const string Admin = "Admin";
     private static readonly Guid UserId = Guid.CreateVersion7();
     private static readonly DateTime Now = DateTime.UtcNow;
 
-    private static readonly UserDirectoryState[] DirectoryStates =
+    private static readonly UserDirectoryState[] States =
     [
         new UserDirectoryState.UserDirectoryEmpty(),
         new UserDirectoryState.UserDirectoryActive(),
         new UserDirectoryState.UserDirectoryDeactivated()
-    ];
-
-    private static readonly UserAccessState[] AccessStates =
-    [
-        new UserAccessState.UserAccessEmpty(),
-        new UserAccessState.UserAccessActive(UserId, [Admin], Now),
-        new UserAccessState.UserAccessActive(UserId, [], Now),
-        new UserAccessState.UserAccessDeactivated(UserId, [Admin], Now, null, Now),
-        new UserAccessState.UserAccessDeactivated(UserId, [], Now, null, Now)
     ];
 
     private static readonly IEventPayload[] Events =
@@ -49,12 +36,7 @@ public class UserStateMachineTests
         new UserRegistered(UserId, "Alice", "alice@example.com", null, Now),
         new UserProfileUpdated(UserId, "Alice", "alice@example.com", null, 7),
         new UserDeactivated(UserId, null, Now),
-        new UserReactivated(UserId, Now),
-        new UserAccessGranted(UserId, Admin, Now),
-        new UserRoleGranted(UserId, Admin, Now),
-        new UserRoleRevoked(UserId, Admin, Now),
-        new UserAccessDeactivated(UserId, null, Now),
-        new UserAccessReactivated(UserId, Now)
+        new UserReactivated(UserId, Now)
     ];
 
     private static readonly IReadOnlyDictionary<string, Func<ISekibanExecutor, Task>> Commands =
@@ -65,20 +47,12 @@ public class UserStateMachineTests
             [nameof(UpdateUserMonthlyReservationLimit)] = executor => executor.ExecuteAsync(
                 new UpdateUserMonthlyReservationLimit { UserId = UserId, MonthlyReservationLimit = 7 }),
             [nameof(DeactivateUser)] = executor => executor.ExecuteAsync(new DeactivateUser { UserId = UserId }),
-            [nameof(ReactivateUser)] = executor => executor.ExecuteAsync(new ReactivateUser { UserId = UserId }),
-            [nameof(GrantUserAccess)] = executor => executor.ExecuteAsync(
-                new GrantUserAccess { UserId = UserId, InitialRole = Admin }),
-            [nameof(GrantUserRole)] = executor => executor.ExecuteAsync(new GrantUserRole { UserId = UserId, Role = Admin }),
-            [nameof(RevokeUserRole)] = executor => executor.ExecuteAsync(new RevokeUserRole { UserId = UserId, Role = Admin })
+            [nameof(ReactivateUser)] = executor => executor.ExecuteAsync(new ReactivateUser { UserId = UserId })
         };
 
     [Test]
-    public void EveryDirectoryEventInEveryState() => AssertEvents(
-        "userDirectoryEvents", DirectoryStates, Events, NameOf, ev => ev.GetType().Name, UserDirectoryProjector.Project);
-
-    [Test]
-    public void EveryAccessEventInEveryState() => AssertEvents(
-        "userAccessEvents", AccessStates, Events, NameOf, ev => ev.GetType().Name, UserAccessProjector.Project);
+    public void EveryUserEventInEveryState() => AssertEvents(
+        "userEvents", States, Events, NameOf, ev => ev.GetType().Name, UserDirectoryProjector.Project);
 
     [TestCaseSource(nameof(CommandCells))]
     public async Task EveryUserCommandInEveryState(string state, string command)
@@ -110,9 +84,8 @@ public class UserStateMachineTests
     [Test]
     public void TableCoversEveryStateEventAndCommand()
     {
-        AssertCovers(typeof(UserDirectoryState).GetNestedTypes(), DirectoryStates);
-        AssertCovers(typeof(UserAccessState).GetNestedTypes(), AccessStates);
-        AssertCovers(EventTypesNextTo(typeof(UserRegistered)).Concat(EventTypesNextTo(typeof(UserAccessGranted))), Events);
+        AssertCovers(typeof(UserDirectoryState).GetNestedTypes(), States);
+        AssertCovers(EventTypesNextTo(typeof(UserRegistered)), Events);
 
         var commandTypes = typeof(RegisterUser).Assembly.GetTypes()
             .Where(type => type.Namespace == typeof(RegisterUser).Namespace && type.IsAssignableTo(typeof(ICommand)))
@@ -126,28 +99,25 @@ public class UserStateMachineTests
 
     [Test]
     public void EveryStateSurvivesJson() => AssertSurvivesJson(
-        DirectoryStates.Concat<ITagStatePayload>(AccessStates), DomainType.GetDomainTypes().JsonSerializerOptions);
+        States, DomainType.GetDomainTypes().JsonSerializerOptions);
 
     [Test]
-    public async Task ReactivatingKeepsTheProfileAndTheRoles()
+    public async Task ReactivatingKeepsTheProfile()
     {
         var (_, executor) = Create();
         await executor.ExecuteAsync(new RegisterUser
         {
             UserId = UserId, DisplayName = "Alice", Email = "alice@example.com", Department = "Sales",
-            MonthlyReservationLimit = 9
+            MonthlyReservationLimit = 9, IsAdmin = true
         });
-        await executor.ExecuteAsync(new GrantUserAccess { UserId = UserId, InitialRole = "User" });
-        await executor.ExecuteAsync(new GrantUserRole { UserId = UserId, Role = Admin });
-        var user = await DirectoryAsync(executor);
+        var user = await UserAsync(executor);
 
         await executor.ExecuteAsync(new DeactivateUser { UserId = UserId, Reason = "Wrong person" });
-        Assert.That(((UserDirectoryState.UserDirectoryDeactivated)await DirectoryAsync(executor)).DeactivationReason,
+        Assert.That(((UserDirectoryState.UserDirectoryDeactivated)await UserAsync(executor)).DeactivationReason,
             Is.EqualTo("Wrong person"));
         await executor.ExecuteAsync(new ReactivateUser { UserId = UserId });
 
-        Assert.That(await DirectoryAsync(executor), Is.EqualTo(user));
-        Assert.That(((UserAccessState.UserAccessActive)await AccessAsync(executor)).Roles, Is.EqualTo(new[] { "User", Admin }));
+        Assert.That(await UserAsync(executor), Is.EqualTo(user));
     }
 
     /// <summary>
@@ -192,20 +162,12 @@ public class UserStateMachineTests
     {
         EmptyTagStatePayload => "Empty",
         UserDirectoryState => state.GetType().Name["UserDirectory".Length..],
-        UserAccessState.UserAccessActive active => WithRole("Active", active.Roles),
-        UserAccessState.UserAccessDeactivated deactivated => WithRole("Deactivated", deactivated.Roles),
-        UserAccessState => state.GetType().Name["UserAccess".Length..],
         _ => state.GetType().Name
     };
 
-    private static string WithRole(string name, List<string> roles) => roles.Contains(Admin) ? $"{name}:{Admin}" : name;
-
     private static async Task<string> StateNameAsync(ISekibanExecutor executor) =>
-        $"{NameOf(await DirectoryAsync(executor))}/{NameOf(await AccessAsync(executor))}";
+        NameOf(await UserAsync(executor));
 
-    private static async Task<ITagStatePayload> DirectoryAsync(ISekibanExecutor executor) =>
+    private static async Task<ITagStatePayload> UserAsync(ISekibanExecutor executor) =>
         (await executor.GetTagStateAsync(new TagStateId(new UserTag(UserId), nameof(UserDirectoryProjector)))).Payload;
-
-    private static async Task<ITagStatePayload> AccessAsync(ISekibanExecutor executor) =>
-        (await executor.GetTagStateAsync(new TagStateId(new UserAccessTag(UserId), nameof(UserAccessProjector)))).Payload;
 }

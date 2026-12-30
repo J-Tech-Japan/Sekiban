@@ -74,7 +74,44 @@ internal static class TransitionTable
         sample.Assembly.GetTypes().Where(type => type.Namespace == sample.Namespace
             && type.IsAssignableTo(typeof(IEventPayload)));
 
+    /// <summary>
+    ///     For every state and every event of a section: the shortest events that lead to the state, and then the event.
+    ///     Each history gets its own events, so they can all go into one store.
+    /// </summary>
+    public static List<History> Histories(string section, Func<Dictionary<string, IEventPayload>> newEvents)
+    {
+        var table = Root.GetProperty(section);
+        var paths = new Dictionary<string, string[]> { ["Empty"] = [] };
+        var open = new Queue<string>(["Empty"]);
+        while (open.TryDequeue(out var state))
+        {
+            foreach (var entry in table.GetProperty(state).EnumerateObject())
+            {
+                if (entry.Value.GetString() is { } next && paths.TryAdd(next, [.. paths[state], entry.Name]))
+                {
+                    open.Enqueue(next);
+                }
+            }
+        }
+
+        Assert.That(paths.Keys, Is.EquivalentTo(NamesIn(table)), "every state can be reached");
+        return (from state in paths
+            from entry in table.GetProperty(state.Key).EnumerateObject()
+            let events = newEvents()
+            select new History(
+                [.. state.Value.Append(entry.Name).Select(name => events[name])],
+                entry.Value.GetString() ?? state.Key)).ToList();
+    }
+
+    public static ITagStatePayload Fold(
+        IEnumerable<IEventPayload> events, Func<ITagStatePayload, Event, ITagStatePayload> project) =>
+        events.Aggregate((ITagStatePayload)new EmptyTagStatePayload(), (state, payload) => project(state, Wrap(payload)));
+
     private static Event Wrap(IEventPayload payload) =>
         new(payload, SortableUniqueId.GenerateNew(), payload.GetType().Name, Guid.CreateVersion7(),
             new EventMetadata("test", "test", "test"), []);
 }
+
+/// <param name="Events">Events in their order.</param>
+/// <param name="Next">The state after them.</param>
+internal sealed record History(IReadOnlyList<IEventPayload> Events, string Next);

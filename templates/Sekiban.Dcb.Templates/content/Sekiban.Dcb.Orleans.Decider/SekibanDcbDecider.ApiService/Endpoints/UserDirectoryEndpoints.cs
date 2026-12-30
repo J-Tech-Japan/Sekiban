@@ -1,7 +1,9 @@
-using Dcb.EventSource.MeetingRoom.Queries;
+using Dcb.EventSource.MaterializedViews;
 using Dcb.EventSource.MeetingRoom.User;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
+using SekibanDcbDecider.ApiService.Users;
+using SekibanDcbDecider.ApiService.Views;
 
 namespace SekibanDcbDecider.ApiService.Endpoints;
 
@@ -10,57 +12,56 @@ public static class UserDirectoryEndpoints
     public static void MapUserDirectoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/users")
-            .WithTags("MeetingRoom - Users")
-            .RequireAuthorization("AdminOnly");
+            .WithTags("MeetingRoom - Users");
 
         group.MapGet("/", GetUserDirectoryListAsync)
             .WithName("GetUserDirectoryList");
+
+        // Needs no acting user: the first user, and the first administrator, must come from somewhere.
+        group.MapPost("/", RegisterUserAsync)
+            .WithName("RegisterUser");
 
         group.MapPost("/{userId:guid}/monthly-limit", UpdateUserMonthlyLimitAsync)
             .WithName("UpdateUserMonthlyLimit");
     }
 
     private static async Task<IResult> GetUserDirectoryListAsync(
+        [FromQuery] bool? activeOnly,
         [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromQuery] bool? activeOnly,
+        [FromServices] ViewReader views,
+        [FromServices] UserDirectoryMvV1 projector,
+        CancellationToken cancellationToken)
+    {
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListUsersAsync(activeOnly ?? false, Paging.From(pageNumber, pageSize), cancellationToken));
+    }
+
+    private static async Task<IResult> RegisterUserAsync(
+        [FromBody] RegisterUserRequest request,
         [FromServices] ISekibanExecutor executor)
     {
-        // Fetch user directory list
-        var userDirectoryQuery = new GetUserDirectoryListQuery
+        var command = new RegisterUser
         {
-            WaitForSortableUniqueId = waitForSortableUniqueId,
-            PageNumber = pageNumber ?? 1,
-            PageSize = pageSize ?? 100,
-            ActiveOnly = activeOnly ?? false
+            UserId = Guid.CreateVersion7(),
+            DisplayName = request.DisplayName,
+            Email = request.Email,
+            Department = request.Department,
+            IsAdmin = request.IsAdmin
         };
-        var userDirectoryResult = await executor.QueryAsync(userDirectoryQuery);
-
-        // Fetch user access list to get roles
-        var userAccessQuery = new GetUserAccessListQuery
+        var result = await executor.ExecuteAsync(command);
+        return Results.Ok(new
         {
-            PageNumber = 1,
-            PageSize = 1000  // Get all user access records
-        };
-        var userAccessResult = await executor.QueryAsync(userAccessQuery);
-
-        // Create a lookup for roles by userId
-        var rolesLookup = userAccessResult.Items
-            .ToDictionary(ua => ua.UserId, ua => ua.Roles);
-
-        // Merge roles into user directory items
-        var enrichedItems = userDirectoryResult.Items
-            .Select(user => rolesLookup.TryGetValue(user.UserId, out var roles)
-                ? user.WithRoles(roles)
-                : user)
-            .ToList();
-
-        return Results.Ok(enrichedItems);
+            success = true,
+            userId = command.UserId,
+            sortableUniqueId = result.SortableUniqueId
+        });
     }
 
     private static async Task<IResult> UpdateUserMonthlyLimitAsync(
         Guid userId,
+        Administrator _,
         [FromBody] UpdateMonthlyReservationLimitRequest request,
         [FromServices] ISekibanExecutor executor)
     {
@@ -86,3 +87,5 @@ public static class UserDirectoryEndpoints
 }
 
 public record UpdateMonthlyReservationLimitRequest(int MonthlyReservationLimit);
+
+public record RegisterUserRequest(string DisplayName, string Email, string? Department = null, bool IsAdmin = false);
