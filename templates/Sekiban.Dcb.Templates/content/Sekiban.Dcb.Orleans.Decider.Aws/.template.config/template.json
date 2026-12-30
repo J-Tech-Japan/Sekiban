@@ -32,7 +32,8 @@
         "**/bin/**",
         "**/obj/**",
         "**/node_modules/**",
-        "**/cdk.out/**"
+        "**/cdk.out/**",
+        "**/.lake/**"
       ],
       "modifiers": [
         {

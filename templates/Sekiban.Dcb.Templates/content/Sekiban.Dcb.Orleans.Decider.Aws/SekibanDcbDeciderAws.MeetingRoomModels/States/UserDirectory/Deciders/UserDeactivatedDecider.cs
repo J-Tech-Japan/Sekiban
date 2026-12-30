@@ -7,12 +7,13 @@ namespace Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 public static class UserDeactivatedDecider
 {
     /// <summary>
-    ///     Validate preconditions for deactivating a user
+    ///     Deactivate an active user.
     /// </summary>
-    public static void Validate(this UserDirectoryState.UserDirectoryActive state)
-    {
-        // The parameter type enforces the only precondition.
-    }
+    public static UserDeactivated Deactivate(
+        this UserDirectoryState.UserDirectoryActive active,
+        string? reason,
+        DateTime deactivatedAt) =>
+        new(active.UserId, reason, deactivatedAt);
 
     /// <summary>
     ///     Apply UserDeactivated event to UserDirectoryState
@@ -27,9 +28,11 @@ public static class UserDeactivatedDecider
                 active.Department,
                 active.RegisteredAt,
                 active.MonthlyReservationLimit,
-                active.ExternalIdentities,
                 deactivated.Reason,
                 deactivated.DeactivatedAt),
-            _ => state
+            // Ignored: there is no active user to deactivate
+            UserDirectoryState.UserDirectoryEmpty
+                or UserDirectoryState.UserDirectoryDeactivated => state,
+            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
         };
 }

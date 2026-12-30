@@ -2,6 +2,7 @@ using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess;
 using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
+using Dcb.MeetingRoomModels.States.UserDirectory;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
@@ -32,6 +33,13 @@ public record GrantUserAccess : ICommandWithHandler<GrantUserAccess>
             throw new CommandRejectedException("Initial role is required.");
         }
 
+        // Access is for active users. Otherwise a deactivated user could get in through a new grant.
+        var user = await context.GetStateAsync<UserDirectoryProjector>(new UserTag(command.UserId));
+        if (user.Payload is not UserDirectoryState.UserDirectoryActive)
+        {
+            throw new CommandRejectedException($"User {command.UserId} is not registered or not active.");
+        }
+
         var tag = new UserAccessTag(command.UserId);
         var state = await context.GetStateAsync<UserAccessProjector>(tag);
         var empty = state.Payload switch
@@ -41,8 +49,6 @@ public record GrantUserAccess : ICommandWithHandler<GrantUserAccess>
             _ => throw new CommandRejectedException($"User access already exists for {command.UserId}.")
         };
 
-        UserAccessGrantedDecider.Validate(empty);
-
-        return new UserAccessGranted(command.UserId, command.InitialRole, DateTime.UtcNow).GetEventWithTags();
+        return empty.Grant(command.UserId, command.InitialRole, DateTime.UtcNow).GetEventWithTags();
     }
 }

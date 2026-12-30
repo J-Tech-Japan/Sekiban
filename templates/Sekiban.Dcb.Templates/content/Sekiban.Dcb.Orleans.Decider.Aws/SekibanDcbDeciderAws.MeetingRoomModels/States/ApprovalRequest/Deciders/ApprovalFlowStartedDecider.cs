@@ -7,6 +7,20 @@ namespace Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
 public static class ApprovalFlowStartedDecider
 {
     /// <summary>
+    ///     Start an approval flow. Possible only while the request does not exist.
+    /// </summary>
+    public static ApprovalFlowStarted Start(
+        this ApprovalRequestState.ApprovalRequestEmpty _,
+        Guid approvalRequestId,
+        Guid reservationId,
+        Guid roomId,
+        Guid requesterId,
+        List<Guid> approverIds,
+        DateTime requestedAt,
+        string? requestComment) =>
+        new(approvalRequestId, reservationId, roomId, requesterId, approverIds, requestedAt, requestComment);
+
+    /// <summary>
     ///     Create a new ApprovalRequestPending from ApprovalFlowStarted event
     /// </summary>
     public static ApprovalRequestState.ApprovalRequestPending Create(ApprovalFlowStarted started) =>
@@ -26,6 +40,11 @@ public static class ApprovalFlowStartedDecider
         state switch
         {
             ApprovalRequestState.ApprovalRequestEmpty => Create(started),
-            _ => state // Idempotency: ignore if already created
+            // Ignored: the request already exists
+            ApprovalRequestState.ApprovalRequestPending
+                or ApprovalRequestState.ApprovalRequestApproved
+                or ApprovalRequestState.ApprovalRequestRejected
+                or ApprovalRequestState.ApprovalRequestWithdrawn => state,
+            _ => throw new InvalidOperationException($"Unknown approval request state {state.GetType().Name}")
         };
 }

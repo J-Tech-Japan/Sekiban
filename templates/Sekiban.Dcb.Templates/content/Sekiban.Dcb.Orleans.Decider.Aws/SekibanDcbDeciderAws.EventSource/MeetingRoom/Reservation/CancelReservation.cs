@@ -1,8 +1,8 @@
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.ApprovalRequest;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
+using Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.Tags;
@@ -44,22 +44,19 @@ public record CancelReservation : ICommandWithHandler<CancelReservation>
     {
         var tag = new ReservationTag(command.ReservationId);
         var state = (await context.GetStateAsync<ReservationProjector>(tag)).Payload;
-        Guid roomId;
         Guid organizerId;
-        DateTime startTime, endTime;
+        ReservationCancelled cancelled;
+        var nowUtc = DateTime.UtcNow;
         switch (state)
         {
             case ReservationState.ReservationDraft draft:
-                ReservationCancelledDecider.Validate(draft);
-                (roomId, organizerId, startTime, endTime) = (draft.RoomId, draft.OrganizerId, draft.StartTime, draft.EndTime);
+                (organizerId, cancelled) = (draft.OrganizerId, draft.Cancel(command.Reason, nowUtc));
                 break;
             case ReservationState.ReservationHeld held:
-                ReservationCancelledDecider.Validate(held);
-                (roomId, organizerId, startTime, endTime) = (held.RoomId, held.OrganizerId, held.StartTime, held.EndTime);
+                (organizerId, cancelled) = (held.OrganizerId, held.Cancel(command.Reason, nowUtc));
                 break;
             case ReservationState.ReservationConfirmed confirmed:
-                ReservationCancelledDecider.Validate(confirmed);
-                (roomId, organizerId, startTime, endTime) = (confirmed.RoomId, confirmed.OrganizerId, confirmed.StartTime, confirmed.EndTime);
+                (organizerId, cancelled) = (confirmed.OrganizerId, confirmed.Cancel(command.Reason, nowUtc));
                 break;
             case EmptyTagStatePayload:
             case ReservationState.ReservationEmpty:
@@ -73,29 +70,17 @@ public record CancelReservation : ICommandWithHandler<CancelReservation>
             throw new UnauthorizedAccessException("Only the organizer or an administrator can cancel this reservation.");
         }
 
-        var cancelled = new ReservationCancelled(
-            command.ReservationId,
-            roomId,
-            startTime,
-            endTime,
-            command.Reason,
-            DateTime.UtcNow).GetEventWithTags();
-
         // A held reservation that is still waiting for approval also closes its approval request,
         // in the same command, so the request does not stay pending.
         if (state is ReservationState.ReservationHeld { RequiresApproval: true, ApprovalRequestId: { } approvalRequestId })
         {
             var approvalState = await context.GetStateAsync<ApprovalRequestProjector>(new ApprovalRequestTag(approvalRequestId));
-            if (approvalState.Payload is ApprovalRequestState.ApprovalRequestPending)
+            if (approvalState.Payload is ApprovalRequestState.ApprovalRequestPending pending)
             {
-                await context.AppendEvent(new ApprovalRequestWithdrawn(
-                    approvalRequestId,
-                    command.ReservationId,
-                    command.Reason,
-                    DateTime.UtcNow).GetEventWithTags());
+                await context.AppendEvent(pending.Withdraw(command.Reason, nowUtc).GetEventWithTags());
             }
         }
 
-        return await context.AppendEvent(cancelled);
+        return await context.AppendEvent(cancelled.GetEventWithTags());
     }
 }

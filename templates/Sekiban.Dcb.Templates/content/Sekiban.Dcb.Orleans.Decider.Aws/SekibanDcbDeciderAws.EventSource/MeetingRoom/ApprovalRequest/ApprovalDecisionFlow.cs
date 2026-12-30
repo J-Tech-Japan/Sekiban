@@ -66,14 +66,16 @@ internal static class ApprovalDecisionFlow
                 $"Approval request {approvalRequestId} does not belong to reservation {reservationId}");
         }
 
+        var nowUtc = DateTime.UtcNow;
+
         // Build the reservation transition first: a confirmation can still fail on a schedule conflict,
         // and then nothing is written.
         EventPayloadWithTags transition;
         switch (decision)
         {
             case ApprovalDecision.Approved:
-                ReservationConfirmedDecider.Validate(held);
-                transition = await ReservationTransitions.ConfirmHeldAsync(context, held, comment);
+                ReservationConfirmedDecider.Validate(held, nowUtc);
+                transition = await ReservationTransitions.ConfirmHeldAsync(context, held, comment, nowUtc);
                 break;
             case ApprovalDecision.Rejected:
                 ReservationRejectedDecider.Validate(held);
@@ -84,13 +86,7 @@ internal static class ApprovalDecisionFlow
                 throw new CommandRejectedException($"Unknown approval decision {decision}");
         }
 
-        await context.AppendEvent(new ApprovalDecisionRecorded(
-            approvalRequestId,
-            reservationId,
-            approverId,
-            decision,
-            comment,
-            DateTime.UtcNow).GetEventWithTags());
+        await context.AppendEvent(pending.Decide(approverId, decision, comment, nowUtc).GetEventWithTags());
         return await context.AppendEvent(transition);
     }
 }

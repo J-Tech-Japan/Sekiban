@@ -54,16 +54,79 @@ If the auth database cannot be initialized, `/health` stays unhealthy and the in
 - Supply `Jwt__SecretKey` (at least 32 characters) from a secret store before deployment. Docker images use Production; Azure defaults to Production and AWS uses Staging/Production, so the development key is not loaded. The shipped infrastructure does not wire this secret: use an App Service Key Vault reference, a Container Apps secret reference or an ECS task definition `secrets` entry backed by Secrets Manager. Startup fails without a valid key.
 - To create the first administrator outside Development, supply `Auth__InitialAdmin__Email` and `Auth__InitialAdmin__Password` from secrets when no administrator exists. An existing registered account is never promoted. Omit these settings after bootstrap. Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
 
+## State machines
+
+Reservations, approval requests and users are state machines: each state is its own record type, and an
+operation is an extension method on exactly the states that allow it. The operation checks the rules
+of that state and returns the event:
+
+```csharp
+// Only a held reservation can be confirmed. Calling this on a draft does not compile.
+public static ReservationConfirmed Confirm(this ReservationState.ReservationHeld held, ...)
+```
+
+A command handler loads the current state, narrows it with a type switch that rejects every other
+state, and calls the operation. `Evolve` applies the event during projection. It names the states
+that ignore the event, and throws for a state it does not know.
+
+What each command does in each state (`x` = rejected, nothing is written):
+
+| State | Create draft | Quick reservation | Hold | Confirm | Cancel | Reject | Approve | Reschedule |
+|---|---|---|---|---|---|---|---|---|
+| Empty | Draft | Confirmed (1) | x | x | x | x | x | x |
+| Draft | x | x | Held (1, 2) | x | Cancelled | x | x | x |
+| Held | x | x | x | Confirmed (2) | Cancelled | x | x | x |
+| Held, awaiting approval | x | x | x | x | Cancelled | Rejected | Confirmed (2) | x |
+| Confirmed | x | x | x | x | Cancelled (3) | x | x | Confirmed (2, 4) |
+| Cancelled | x | x | x | x | x | x | x | x |
+| Rejected | x | x | x | x | x | x | x | x |
+
+1. In a room that requires approval, the reservation is held and awaits approval.
+2. Only before the start time.
+3. Only before the end time. A draft or a hold can be cancelled at any time, so that it never gets stuck.
+4. Only without an approval, because an approval is for one time. The new time must be in the same month.
+
+`RescheduleReservation` is the correction for a wrong time. Cancelling and booking again would count twice
+toward the monthly limit. When you add an event, ask what a user does when it was a mistake.
+
+A user has two states: the directory entry and the access.
+
+| Directory / access | Register | Change limit | Deactivate | Reactivate | Grant access | Grant role | Revoke role |
+|---|---|---|---|---|---|---|---|
+| Empty / Empty | Active | x | x | x | x | x | x |
+| Active / Empty | x | Active | Deactivated | x | Active access | x | x |
+| Active / Active | x | Active | both Deactivated | x | x | role added | role removed |
+| Deactivated / Empty | x | x | x | Active | x | x | x |
+| Deactivated / Deactivated | x | x | x | both Active | x | x | x |
+
+`DeactivateUser` and `ReactivateUser` write the events of both in one command, and a reactivated user has the
+same roles as before. Granting a role that the user has, or revoking one that the user does not have, writes
+nothing. The template has no API route or page for `DeactivateUser`, `ReactivateUser` and `RevokeUserRole`.
+Decide these before you add one:
+
+- A deactivated user cannot make new reservations, but can still sign in, because the sign-in belongs to
+  ASP.NET Core Identity.
+- The reservations that the user already has stay as they are.
+
+The tables are not written by hand. [formal/Reservation.lean](formal/README.md) models the reservations in
+[Lean](https://lean-lang.org/) and proves that every combination has an answer, that no reservation gets
+stuck, that nothing is confirmed without a required approval, and that every event has an answer to "what if
+this was a mistake?". `formal/User.lean` does the same for users, and `formal/Enrollment.lean` proves that a
+student and a classroom never disagree about an enrollment. The models generate `formal/transitions.json`, and
+`ReservationStateMachineTests`, `UserStateMachineTests` and `EnrollmentStateTests` run every entry through the
+real handlers and projectors. `EveryEventIsWrittenByACommand` finds an event without a command. When you add a
+state, an event or a command, the tests fail until the table covers it. You need Lean only to change a model.
+
 ## Command validation
 
-Load the current state, narrow it with a type switch that rejects unexpected shapes,
-call the event decider’s `Validate` with the narrowed state, then create the event.
+The other deciders use a `Validate` method: narrow the state, call the event decider’s `Validate`,
+then create the event. The framework does not call or enforce `Validate` or the operations.
 MeetingRoom rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
-The framework does not call or enforce `Validate`. During projection, `Evolve`
-applies the event.
 
 Concurrency checks cover only tags the command writes. Reading another tag for a
-business rule does not protect it against concurrent changes.
+business rule does not protect it against concurrent changes. For example, `GrantUserAccess` reads the user
+and writes only the access. When it runs at the same moment as the `DeactivateUser` of a user without access,
+the deactivated user ends up with active access. Reactivate and deactivate the user again to repair this.
 
 ## Design guidance
 

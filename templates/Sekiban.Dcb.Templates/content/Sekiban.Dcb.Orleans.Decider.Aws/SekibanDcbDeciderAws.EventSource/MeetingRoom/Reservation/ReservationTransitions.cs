@@ -1,7 +1,7 @@
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
@@ -20,7 +20,8 @@ internal static class ReservationTransitions
     internal static async Task<EventPayloadWithTags> ConfirmHeldAsync(
         ICommandContext context,
         ReservationState.ReservationHeld held,
-        string? approvalDecisionComment)
+        string? approvalDecisionComment,
+        DateTime nowUtc)
     {
         var roomId = held.RoomId;
 
@@ -36,9 +37,16 @@ internal static class ReservationTransitions
             var dailyStateTyped = await context.GetStateAsync<RoomDailyActivityProjector>(dailyTag);
             var dailyState = dailyStateTyped.Payload as RoomDailyActivityState ?? RoomDailyActivityState.Empty;
 
-            if (dailyState.HasConflict(held.StartTime, held.EndTime, held.ReservationId))
+            // Compare only the part inside this day. A reservation that moved to another day stays in the
+            // state of the day it left, with its new times, so it must not count there.
+            var dayStart = dailyTag.Date.ToDateTime(TimeOnly.MinValue, held.StartTime.Kind);
+            var dayEnd = dayStart.AddDays(1);
+            var start = held.StartTime > dayStart ? held.StartTime : dayStart;
+            var end = held.EndTime < dayEnd ? held.EndTime : dayEnd;
+
+            if (dailyState.HasConflict(start, end, held.ReservationId))
             {
-                var conflicts = dailyState.GetConflicts(held.StartTime, held.EndTime, held.ReservationId);
+                var conflicts = dailyState.GetConflicts(start, end, held.ReservationId);
                 var conflictInfo = string.Join(", ", conflicts.Select(c =>
                     $"{c.Slot.StartTime:HH:mm}-{c.Slot.EndTime:HH:mm} ({c.Slot.Purpose})"));
                 throw new CommandRejectedException(
@@ -46,15 +54,7 @@ internal static class ReservationTransitions
             }
         }
 
-        return new ReservationConfirmed(
-            held.ReservationId,
-            roomId,
-            held.OrganizerId,
-            held.StartTime,
-            held.EndTime,
-            held.Purpose,
-            DateTime.UtcNow,
-            approvalDecisionComment).GetEventWithTags();
+        return held.Confirm(nowUtc, approvalDecisionComment).GetEventWithTags();
     }
 
     internal static EventPayloadWithTags RejectHeld(
@@ -62,12 +62,7 @@ internal static class ReservationTransitions
         Guid approvalRequestId,
         string reason)
     {
-        var payload = new ReservationRejected(
-            held.ReservationId,
-            held.RoomId,
-            approvalRequestId,
-            reason,
-            DateTime.UtcNow);
+        var payload = held.Reject(approvalRequestId, reason, DateTime.UtcNow);
 
         var tags = new List<ITag>
         {

@@ -7,12 +7,12 @@ namespace Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 public static class UserProfileUpdatedDecider
 {
     /// <summary>
-    ///     Validate preconditions for updating user profile
+    ///     Change the monthly limit and keep the rest of the profile.
     /// </summary>
-    public static void Validate(this UserDirectoryState.UserDirectoryActive state)
-    {
-        // The parameter type enforces the only precondition.
-    }
+    public static UserProfileUpdated ChangeMonthlyReservationLimit(
+        this UserDirectoryState.UserDirectoryActive active,
+        int monthlyReservationLimit) =>
+        new(active.UserId, active.DisplayName, active.Email, active.Department, monthlyReservationLimit);
 
     /// <summary>
     ///     Apply UserProfileUpdated event to UserDirectoryState
@@ -27,6 +27,9 @@ public static class UserProfileUpdatedDecider
                 Department = updated.Department,
                 MonthlyReservationLimit = updated.MonthlyReservationLimit
             },
-            _ => state
+            // Ignored: only an active user has a profile to update
+            UserDirectoryState.UserDirectoryEmpty
+                or UserDirectoryState.UserDirectoryDeactivated => state,
+            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
         };
 }

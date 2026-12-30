@@ -6,6 +6,19 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 /// </summary>
 public static class ReservationRejectedDecider
 {
+    /// <summary>
+    ///     Reject the reservation. Possible only while it is held and requires approval.
+    /// </summary>
+    public static ReservationRejected Reject(
+        this ReservationState.ReservationHeld held,
+        Guid approvalRequestId,
+        string reason,
+        DateTime rejectedAt)
+    {
+        Validate(held);
+        return new ReservationRejected(held.ReservationId, held.RoomId, approvalRequestId, reason, rejectedAt);
+    }
+
     public static void Validate(this ReservationState.ReservationHeld state)
     {
         if (!state.RequiresApproval)
@@ -34,6 +47,13 @@ public static class ReservationRejectedDecider
                     held.ApprovalRequestComment,
                     rejected.Reason,
                     rejected.RejectedAt),
-            _ => state // Idempotency: ignore if not in held state requiring approval
+            // Ignored: only a held reservation that requires approval can be rejected
+            ReservationState.ReservationEmpty
+                or ReservationState.ReservationDraft
+                or ReservationState.ReservationHeld
+                or ReservationState.ReservationConfirmed
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected => state,
+            _ => throw new InvalidOperationException($"Unknown reservation state {state.GetType().Name}")
         };
 }

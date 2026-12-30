@@ -47,13 +47,12 @@ public class UserDirectoryDeciderTests
     }
 
     [Fact]
-    public void UserRegisteredDecider_Validate_Empty_Should_Not_Throw()
+    public void Register_Should_Return_The_Event()
     {
-        var state = new UserDirectoryState.UserDirectoryEmpty();
+        var registered = new UserDirectoryState.UserDirectoryEmpty().Register(
+            _userId, "John Doe", "john@example.com", "Engineering", _registeredAt, 7);
 
-        var exception = Record.Exception(() => UserRegisteredDecider.Validate(state));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt, 7), registered);
     }
 
     #endregion
@@ -78,14 +77,14 @@ public class UserDirectoryDeciderTests
     }
 
     [Fact]
-    public void UserProfileUpdatedDecider_Validate_Active_Should_Not_Throw()
+    public void ChangeMonthlyReservationLimit_Should_Keep_The_Profile()
     {
-        var ev = new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt);
-        var state = UserRegisteredDecider.Create(ev);
+        var state = UserRegisteredDecider.Create(
+            new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt));
 
-        var exception = Record.Exception(() => UserProfileUpdatedDecider.Validate(state));
-
-        Assert.Null(exception);
+        Assert.Equal(
+            new UserProfileUpdated(_userId, "John Doe", "john@example.com", "Engineering", 9),
+            state.ChangeMonthlyReservationLimit(9));
     }
 
     #endregion
@@ -110,14 +109,12 @@ public class UserDirectoryDeciderTests
     }
 
     [Fact]
-    public void UserDeactivatedDecider_Validate_Active_Should_Not_Throw()
+    public void Deactivate_Should_Return_The_Event()
     {
-        var ev = new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt);
-        var state = UserRegisteredDecider.Create(ev);
+        var state = UserRegisteredDecider.Create(
+            new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt));
 
-        var exception = Record.Exception(() => UserDeactivatedDecider.Validate(state));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserDeactivated(_userId, "Left company", _registeredAt), state.Deactivate("Left company", _registeredAt));
     }
 
     #endregion
@@ -143,18 +140,15 @@ public class UserDirectoryDeciderTests
     }
 
     [Fact]
-    public void UserReactivatedDecider_Validate_Deactivated_Should_Not_Throw()
+    public void Reactivate_Should_Return_The_Event()
     {
-        var registerEvent = new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt);
-        var deactivateEvent = new UserDeactivated(_userId, "Left company", DateTime.UtcNow);
+        var state = UserRegisteredDecider.Create(
+            new UserRegistered(_userId, "John Doe", "john@example.com", "Engineering", _registeredAt));
 
-        UserDirectoryState state = UserDirectoryState.Empty
-            .Evolve(registerEvent)
-            .Evolve(deactivateEvent);
+        var deactivated = Assert.IsType<UserDirectoryState.UserDirectoryDeactivated>(
+            state.Evolve(state.Deactivate("Left company", _registeredAt)));
 
-        var exception = Record.Exception(() => UserReactivatedDecider.Validate(Assert.IsType<UserDirectoryState.UserDirectoryDeactivated>(state)));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserReactivated(_userId, _registeredAt), deactivated.Reactivate(_registeredAt));
     }
 
     #endregion
