@@ -1,3 +1,5 @@
+using SekibanDcbOrleans.AppHost;
+
 var builder = DistributedApplication.CreateBuilder(args);
 
 // Add Azure Storage emulator for Orleans

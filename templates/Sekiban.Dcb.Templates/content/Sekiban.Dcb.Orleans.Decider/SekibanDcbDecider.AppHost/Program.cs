@@ -1,5 +1,6 @@
 using Aspire.Hosting.Dotnet;
 using Aspire.Hosting.JavaScript;
+using SekibanDcbDecider.AppHost;
 
 var builder = DistributedApplication.CreateBuilder(args);
 var apiServicePort = ConfiguredPortResolver.Resolve(5141, "E2E_API_SERVICE_PORT", "API_SERVICE_PORT");

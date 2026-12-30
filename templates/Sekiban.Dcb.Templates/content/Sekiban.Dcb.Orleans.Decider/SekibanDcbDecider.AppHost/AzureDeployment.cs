@@ -15,6 +15,8 @@ using Microsoft.Extensions.Configuration;
 
 #pragma warning disable ASPIREAZURE003, AZPROVISION001 // Virtual networks and private endpoints are marked as experimental.
 
+namespace SekibanDcbDecider.AppHost;
+
 /// <summary>
 ///     The Azure side of the AppHost. It is used only by <c>aspire deploy</c> and <c>aspire publish</c>;
 ///     a local run never comes here. The settings are in the section <c>Azure deployment</c> of the README.

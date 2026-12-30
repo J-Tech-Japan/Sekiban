@@ -60,7 +60,10 @@ def run(name, ip, image, env, port=None):
     for item in env.items():
         args += ["-e", "%s=%s" % item]
     docker(*args, *(["-p", f"127.0.0.1::{port}"] if port else []), *(image if isinstance(image, list) else [image]))
-    return "http://" + docker("port", f"{RUN}-{name}", str(port)).splitlines()[0] if port else None
+    if not port:
+        return None
+    published = docker("port", f"{RUN}-{name}", str(port)).splitlines()[0].rsplit(":", 1)[1]
+    return f"http://127.0.0.1:{published}"
 
 
 def call(url, body=None):
