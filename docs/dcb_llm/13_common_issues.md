@@ -60,6 +60,18 @@ Remember to register query types when introducing new projections.
 - Ensure connection string points to a database where the user has create/alter permissions.
 - Confirm `Sekiban:Database` configuration is set to `postgres`.
 
+### `relation "dcb_events" does not exist` although the application started
+
+**Symptoms**: The application uses `AddSekibanDcbPostgresWithAspire(connectionName)`, starts normally, and every write fails. The database has other tables, often only `dcb_projection_statuses`. A restart does not help.
+
+**Cause**: Up to version 11.2.1 the initializer created the event tables only in a database without any table. A table that was created earlier, by a hosted service, a materialized view or the application itself, stopped it. Later versions create the event tables when none of them exists.
+
+**Fixes**:
+- Upgrade and restart the application.
+- On 11.2.1 or earlier, run the migrations once (`Sekiban.Dcb.Postgres.MigrationHost`, or `await app.MigrateSekibanDcbDatabaseAsync()` before `app.Run()`).
+
+If migrations are to own the tables, run them before the application starts for the first time. The overload with a type parameter and `AddSekibanDcbPostgres` have no initializer and always need the migrations. The initializer changes nothing when one of the event store tables or the table `__EFMigrationsHistory` exists.
+
 ## Cosmos Throughput Limits
 
 **Symptoms**: `429` (Request rate too large) exceptions.

@@ -223,7 +223,7 @@ public static class SekibanDcbPostgresExtensions
                     "Failed to connect to database after {MaxRetries} attempts. Creating database schema...",
                     maxRetries);
                 using var dbContext = dbContextFactory.CreateDbContext();
-                await dbContext.Database.EnsureCreatedAsync();
+                await PostgresEventStoreSchema.EnsureCreatedAsync(dbContext);
                 logger.LogInformation("Database schema created successfully using EnsureCreated.");
                 return;
             }
@@ -324,7 +324,7 @@ public static class SekibanDcbPostgresExtensions
             try
             {
                 using var dbContext = dbContextFactory.CreateDbContext();
-                await dbContext.Database.EnsureCreatedAsync();
+                await PostgresEventStoreSchema.EnsureCreatedAsync(dbContext);
                 logger.LogInformation("Sekiban DCB database schema created successfully using EnsureCreated.");
             }
             catch (Exception fallbackEx)
@@ -395,8 +395,8 @@ public static class SekibanDcbPostgresExtensions
                     var canConnect = await context.Database.CanConnectAsync(cancellationToken);
                     if (canConnect)
                     {
-                        // Use EnsureCreated instead of migrations to avoid migration history table issues
-                        var created = await context.Database.EnsureCreatedAsync(cancellationToken);
+                        // Created from the model instead of migrations to avoid migration history table issues
+                        var created = await PostgresEventStoreSchema.EnsureCreatedAsync(context, cancellationToken);
                         if (created)
                         {
                             _logger.LogInformation("Sekiban DCB database tables created successfully.");
@@ -409,12 +409,12 @@ public static class SekibanDcbPostgresExtensions
                     else
                     {
                         _logger.LogWarning(
-                            "Cannot connect to database. Tables will be created when connection is available.");
+                            "Cannot connect to database. The event store tables were not checked or created. Restart the application when the database is available, or run the migrations.");
                     }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to initialize database. Tables will be created on first use.");
+                    _logger.LogWarning(ex, "Failed to initialize database. The event store tables may be missing. Restart the application, or run the migrations.");
                 }
             }
         }
