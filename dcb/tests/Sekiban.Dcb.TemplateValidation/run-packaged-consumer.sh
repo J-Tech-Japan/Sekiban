@@ -268,11 +268,9 @@ for spec in "${template_specs[@]}"; do
     --debug:custom-hive "$template_hive" ${template_options[@]+"${template_options[@]}"}
   run_net10 "$validator" generated --output "$output_directory" --expected-version "$version" \
     --parent-sentinel "${output_name}-parent-sentinel"
-  if [[ "$short_name" == sekiban-dcb-decider* ]]; then
-    frontend=react
-    if [[ "$options" == *'--Frontend blazor'* ]]; then frontend=blazor; fi
-    check_one_frontend "$output_directory" "$output_name" "$frontend"
-  fi
+  frontend=react
+  if [[ "$options" == *'--Frontend blazor'* ]]; then frontend=blazor; fi
+  check_one_frontend "$output_directory" "$output_name" "$frontend"
 
   solution="$(find "$output_directory" -maxdepth 1 -name '*.slnx' -print -quit)"
   if [[ -z "$solution" ]]; then
