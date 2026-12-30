@@ -2,8 +2,10 @@
 """Check the network and secret rules in the output of `aspire publish`.
 
 usage: check-azure-output.py <publish output> <aca|appservice-api> <allowed range> <page> [<page> ...]
+
+The App Service plan is expected to be the one in AzureDeployment__AppServicePlan, or B1.
 """
-import pathlib, re, sys
+import os, pathlib, re, sys
 
 output, shape, allowed, pages = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]
 problems = []
@@ -28,6 +30,10 @@ else:
     expect("publicNetworkAccess: 'Disabled'" in api, "the site of the API allows public access")
     expect("vnetPrivatePortsCount: 2" in api, "the site has no private ports for the silos")
     expect("Microsoft.Network/privateEndpoints@" in api, "the site has no private endpoint")
+    plan, expected = read("api-plan"), os.environ.get("AzureDeployment__AppServicePlan", "B1")
+    expect(re.search(rf"sku: \{{\s*name: '{expected}'\s*\}}", plan), f"the App Service plan is not {expected}")
+    # Not available in the Basic plans.
+    expect("perSiteScaling: true" not in plan and "numberOfWorkers" not in api, "the site is scaled on its own")
 expect(not re.search(r"password|_URI'", api, re.I), "a setting of the API contains the password")
 for page in pages:
     text = read(page)

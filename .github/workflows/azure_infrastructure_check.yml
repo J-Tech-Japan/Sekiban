@@ -59,6 +59,8 @@ jobs:
           stops 'Set AzureDeployment:AllowedIpRanges'
           AzureDeployment__AllowedIpRanges__0=example.com stops "AzureDeployment:AllowedIpRanges has 'example.com'"
           AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__Shape=vm stops "AzureDeployment:Shape is 'vm'"
+          AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__Shape=appservice-api \
+            AzureDeployment__AppServicePlan=F1 stops "AzureDeployment:AppServicePlan is 'F1'"
       - name: Generate, check and compile both shapes
         working-directory: ${{ runner.temp }}/app/Acme.Booking.AppHost
         env:

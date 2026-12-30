@@ -5,6 +5,7 @@ using Aspire.Hosting.Dotnet;
 using Azure.Core;
 using Azure.Provisioning;
 using Azure.Provisioning.AppContainers;
+using Azure.Provisioning.AppService;
 using Azure.Provisioning.Network;
 using Azure.Provisioning.PrivateDns;
 using Azure.Provisioning.Resources;
@@ -21,6 +22,7 @@ internal static class AzureDeployment
 {
     private const string ApiOnContainerApps = "aca";
     private const string ApiOnAppService = "appservice-api";
+    private static readonly string[] AppServicePlans = ["B1", "B2", "P0v3"];
 
     public static void Configure(
         IDistributedApplicationBuilder builder,
@@ -52,7 +54,7 @@ internal static class AzureDeployment
 
         if (shape == ApiOnAppService)
         {
-            DeployApiToAppService(builder, network, privateEndpoints, api);
+            DeployApiToAppService(builder, settings["AppServicePlan"] ?? AppServicePlans[0], network, privateEndpoints, api);
         }
         else
         {
@@ -68,13 +70,27 @@ internal static class AzureDeployment
 
     private static void DeployApiToAppService(
         IDistributedApplicationBuilder builder,
+        string plan,
         IResourceBuilder<AzureVirtualNetworkResource> network,
         IResourceBuilder<AzureSubnetResource> privateEndpoints,
         IResourceBuilder<DotnetProjectResource> api)
     {
+        if (!AppServicePlans.Contains(plan))
+        {
+            throw new InvalidOperationException(
+                $"AzureDeployment:AppServicePlan is '{plan}'. Use one of: {string.Join(", ", AppServicePlans)}.");
+        }
+
         var appService = builder.AddAzureAppServiceEnvironment("api-plan")
             .WithDashboard(false)
             .WithDelegatedSubnet(network.AddSubnet("app-service", "10.0.3.0/24"));
+        appService.ConfigureInfrastructure(infrastructure =>
+        {
+            var resource = infrastructure.GetProvisionableResources().OfType<AppServicePlan>().Single();
+            resource.Sku = new AppServiceSkuDescription { Name = plan };
+            // Only the API runs on this plan, and the Basic plans have no scaling per application.
+            resource.IsPerSiteScaling = false;
+        });
 
         // App Service has no additional TCP endpoints. The silos use the private ports of the site instead
         // (WEBSITE_PRIVATE_IP and WEBSITE_PRIVATE_PORTS).
@@ -93,6 +109,7 @@ internal static class AzureDeployment
             })
             .PublishAsAzureAppServiceWebsite((infrastructure, site) =>
             {
+                site.SiteConfig.NumberOfWorkers.ClearValue();
                 site.SiteConfig.VnetPrivatePortsCount = 2;
                 site.SiteConfig.IsAlwaysOn = true;
                 site.SiteConfig.HealthCheckPath = "/health";
@@ -106,7 +123,7 @@ internal static class AzureDeployment
         AzureResourceInfrastructure infrastructure,
         IResourceBuilder<AzureVirtualNetworkResource> network,
         IResourceBuilder<AzureSubnetResource> subnet,
-        Azure.Provisioning.AppService.WebSite site)
+        WebSite site)
     {
         var zone = new PrivateDnsZone("apiDnsZone")
         {

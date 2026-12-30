@@ -111,8 +111,9 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 | `Shape` | API with Orleans | Pages (Blazor and Next.js) |
 |---|---|---|
 | `aca` (default) | Container Apps | Container Apps |
-| `appservice-api` | App Service (plan P0v3) | Container Apps |
+| `appservice-api` | App Service | Container Apps |
 
+- `AppServicePlan` is used with `appservice-api` only: `B1` (default), `B2` or `P0v3`. A Basic plan has at most three instances and no autoscaling. Use `B2` or `P0v3` when the API needs more memory.
 - `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
 - Only the two page applications have a public address. The API is reached inside the virtual network.
 - PostgreSQL holds the events and the materialized views, and is reached only through a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role, which the API has through its managed identity.
