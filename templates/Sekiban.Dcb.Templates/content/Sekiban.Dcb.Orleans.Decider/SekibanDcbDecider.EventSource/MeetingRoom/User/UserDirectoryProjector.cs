@@ -20,8 +20,6 @@ public class UserDirectoryProjector : ITagProjector<UserDirectoryProjector>
             UserProfileUpdated updated => state.Evolve(updated),
             UserDeactivated deactivated => state.Evolve(deactivated),
             UserReactivated reactivated => state.Evolve(reactivated),
-            ExternalIdentityLinked linked => state.Evolve(linked),
-            ExternalIdentityUnlinked unlinked => state.Evolve(unlinked),
             _ => state
         };
     }

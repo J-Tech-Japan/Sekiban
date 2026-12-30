@@ -51,9 +51,7 @@ public record RegisterUser : ICommandWithHandler<RegisterUser>
             _ => throw new CommandRejectedException($"User {command.UserId} is already registered.")
         };
 
-        UserRegisteredDecider.Validate(empty);
-
-        return new UserRegistered(
+        return empty.Register(
             command.UserId,
             command.DisplayName,
             command.Email,

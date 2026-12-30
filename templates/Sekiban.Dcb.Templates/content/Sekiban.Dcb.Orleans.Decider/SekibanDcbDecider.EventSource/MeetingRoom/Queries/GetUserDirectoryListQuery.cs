@@ -14,7 +14,6 @@ public record UserDirectoryListItem(
     bool IsActive,
     DateTime RegisteredAt,
     int MonthlyReservationLimit,
-    List<string> ExternalProviders,
     List<string> Roles)
 {
     /// <summary>
@@ -60,7 +59,6 @@ public record GetUserDirectoryListQuery :
                 true,
                 active.RegisteredAt,
                 active.MonthlyReservationLimit,
-                active.ExternalIdentities.Select(e => e.Provider).ToList(),
                 []),  // Roles will be populated by endpoint
             UserDirectoryState.UserDirectoryDeactivated deactivated => new UserDirectoryListItem(
                 deactivated.UserId,
@@ -70,7 +68,6 @@ public record GetUserDirectoryListQuery :
                 false,
                 deactivated.RegisteredAt,
                 deactivated.MonthlyReservationLimit,
-                deactivated.ExternalIdentities.Select(e => e.Provider).ToList(),
                 []),  // Roles will be populated by endpoint
             _ => null
         })

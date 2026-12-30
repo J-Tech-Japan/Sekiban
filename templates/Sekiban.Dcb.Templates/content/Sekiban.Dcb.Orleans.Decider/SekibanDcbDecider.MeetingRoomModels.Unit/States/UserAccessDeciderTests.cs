@@ -47,13 +47,11 @@ public class UserAccessDeciderTests
     }
 
     [Fact]
-    public void UserAccessGrantedDecider_Validate_Empty_Should_Not_Throw()
+    public void Grant_Should_Return_The_Event()
     {
-        var state = new UserAccessState.UserAccessEmpty();
-
-        var exception = Record.Exception(() => UserAccessGrantedDecider.Validate(state));
-
-        Assert.Null(exception);
+        Assert.Equal(
+            new UserAccessGranted(_userId, "User", _grantedAt),
+            new UserAccessState.UserAccessEmpty().Grant(_userId, "User", _grantedAt));
     }
 
     #endregion
@@ -89,23 +87,19 @@ public class UserAccessDeciderTests
     }
 
     [Fact]
-    public void UserRoleGrantedDecider_Validate_Active_Should_Not_Throw()
+    public void GrantRole_Should_Return_The_Event()
     {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
+        var state = UserAccessGrantedDecider.Create(new UserAccessGranted(_userId, "User", _grantedAt));
 
-        var exception = Record.Exception(() => UserRoleGrantedDecider.Validate(state, "Admin"));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserRoleGranted(_userId, "Admin", _grantedAt), state.GrantRole("Admin", _grantedAt));
     }
 
     [Fact]
-    public void UserRoleGrantedDecider_Validate_Duplicate_Role_Should_Throw()
+    public void GrantRole_Should_Reject_A_Role_The_User_Has()
     {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
+        var state = UserAccessGrantedDecider.Create(new UserAccessGranted(_userId, "User", _grantedAt));
 
-        Assert.Throws<CommandRejectedException>(() => UserRoleGrantedDecider.Validate(state, "User"));
+        Assert.Throws<CommandRejectedException>(() => state.GrantRole("User", _grantedAt));
     }
 
     #endregion
@@ -145,23 +139,19 @@ public class UserAccessDeciderTests
     }
 
     [Fact]
-    public void UserRoleRevokedDecider_Validate_HasRole_Should_Not_Throw()
+    public void RevokeRole_Should_Return_The_Event()
     {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
+        var state = UserAccessGrantedDecider.Create(new UserAccessGranted(_userId, "User", _grantedAt));
 
-        var exception = Record.Exception(() => UserRoleRevokedDecider.Validate(state, "User"));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserRoleRevoked(_userId, "User", _grantedAt), state.RevokeRole("User", _grantedAt));
     }
 
     [Fact]
-    public void UserRoleRevokedDecider_Validate_NoRole_Should_Throw()
+    public void RevokeRole_Should_Reject_A_Role_The_User_Does_Not_Have()
     {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
+        var state = UserAccessGrantedDecider.Create(new UserAccessGranted(_userId, "User", _grantedAt));
 
-        Assert.Throws<CommandRejectedException>(() => UserRoleRevokedDecider.Validate(state, "Admin"));
+        Assert.Throws<CommandRejectedException>(() => state.RevokeRole("Admin", _grantedAt));
     }
 
     #endregion
@@ -186,14 +176,11 @@ public class UserAccessDeciderTests
     }
 
     [Fact]
-    public void UserAccessDeactivatedDecider_Validate_Active_Should_Not_Throw()
+    public void Deactivate_Should_Return_The_Event()
     {
-        var ev = new UserAccessGranted(_userId, "User", _grantedAt);
-        var state = UserAccessGrantedDecider.Create(ev);
+        var state = UserAccessGrantedDecider.Create(new UserAccessGranted(_userId, "User", _grantedAt));
 
-        var exception = Record.Exception(() => UserAccessDeactivatedDecider.Validate(state));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserAccessDeactivated(_userId, "Left company", _grantedAt), state.Deactivate("Left company", _grantedAt));
     }
 
     #endregion
@@ -222,18 +209,14 @@ public class UserAccessDeciderTests
     }
 
     [Fact]
-    public void UserAccessReactivatedDecider_Validate_Deactivated_Should_Not_Throw()
+    public void Reactivate_Should_Return_The_Event()
     {
-        var grantAccessEvent = new UserAccessGranted(_userId, "User", _grantedAt);
-        var deactivateEvent = new UserAccessDeactivated(_userId, "Temporary", DateTime.UtcNow);
+        var state = UserAccessGrantedDecider.Create(new UserAccessGranted(_userId, "User", _grantedAt));
 
-        UserAccessState state = UserAccessState.Empty
-            .Evolve(grantAccessEvent)
-            .Evolve(deactivateEvent);
+        var deactivated = Assert.IsType<UserAccessState.UserAccessDeactivated>(
+            state.Evolve(state.Deactivate("Left company", _grantedAt)));
 
-        var exception = Record.Exception(() => UserAccessReactivatedDecider.Validate(Assert.IsType<UserAccessState.UserAccessDeactivated>(state)));
-
-        Assert.Null(exception);
+        Assert.Equal(new UserAccessReactivated(_userId, _grantedAt), deactivated.Reactivate(_grantedAt));
     }
 
     #endregion

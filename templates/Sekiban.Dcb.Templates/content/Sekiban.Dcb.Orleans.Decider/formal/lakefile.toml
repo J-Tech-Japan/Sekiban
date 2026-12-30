@@ -1,8 +1,9 @@
-name = "reservation"
-defaultTargets = ["Reservation", "transitions"]
+name = "decider"
+defaultTargets = ["StateMachines", "transitions"]
 
 [[lean_lib]]
-name = "Reservation"
+name = "StateMachines"
+roots = ["Reservation", "User", "Enrollment"]
 
 [[lean_exe]]
 name = "transitions"

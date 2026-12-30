@@ -7,12 +7,17 @@ namespace Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 public static class UserRegisteredDecider
 {
     /// <summary>
-    ///     Validate preconditions for registering a user
+    ///     Register a new user.
     /// </summary>
-    public static void Validate(this UserDirectoryState.UserDirectoryEmpty state)
-    {
-        // The parameter type enforces the only precondition.
-    }
+    public static UserRegistered Register(
+        this UserDirectoryState.UserDirectoryEmpty _,
+        Guid userId,
+        string displayName,
+        string email,
+        string? department,
+        DateTime registeredAt,
+        int monthlyReservationLimit) =>
+        new(userId, displayName, email, department, registeredAt, monthlyReservationLimit);
 
     /// <summary>
     ///     Create a new UserDirectoryState from UserRegistered event
@@ -24,12 +29,18 @@ public static class UserRegisteredDecider
             registered.Email,
             registered.Department,
             registered.RegisteredAt,
-            registered.MonthlyReservationLimit,
-            []);
+            registered.MonthlyReservationLimit);
 
     /// <summary>
     ///     Apply UserRegistered event to UserDirectoryState
     /// </summary>
     public static UserDirectoryState Evolve(this UserDirectoryState state, UserRegistered registered) =>
-        Create(registered);
+        state switch
+        {
+            UserDirectoryState.UserDirectoryEmpty => Create(registered),
+            // Ignored: the user is already registered
+            UserDirectoryState.UserDirectoryActive
+                or UserDirectoryState.UserDirectoryDeactivated => state,
+            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
+        };
 }

@@ -10,6 +10,9 @@ namespace Dcb.MeetingRoomModels.States.UserDirectory;
 [JsonDerivedType(typeof(UserDirectoryDeactivated), nameof(UserDirectoryDeactivated))]
 public abstract record UserDirectoryState : ITagStatePayload
 {
+    // Only the records nested here can be a state.
+    private UserDirectoryState() { }
+
     public const int DefaultMonthlyReservationLimit = 5;
 
     public static UserDirectoryState Empty => new UserDirectoryEmpty();
@@ -28,11 +31,10 @@ public abstract record UserDirectoryState : ITagStatePayload
         string Email,
         string? Department,
         DateTime RegisteredAt,
-        int MonthlyReservationLimit,
-        List<ExternalIdentity> ExternalIdentities) : UserDirectoryState
+        int MonthlyReservationLimit) : UserDirectoryState
     {
         // Parameterless constructor for JSON deserialization
-        public UserDirectoryActive() : this(Guid.Empty, string.Empty, string.Empty, null, DateTime.MinValue, DefaultMonthlyReservationLimit, []) { }
+        public UserDirectoryActive() : this(Guid.Empty, string.Empty, string.Empty, null, DateTime.MinValue, DefaultMonthlyReservationLimit) { }
 
         public UserDirectoryActive(
             Guid UserId,
@@ -40,7 +42,7 @@ public abstract record UserDirectoryState : ITagStatePayload
             string Email,
             string? Department,
             DateTime RegisteredAt)
-            : this(UserId, DisplayName, Email, Department, RegisteredAt, DefaultMonthlyReservationLimit, []) { }
+            : this(UserId, DisplayName, Email, Department, RegisteredAt, DefaultMonthlyReservationLimit) { }
     }
 
     /// <summary>
@@ -53,12 +55,11 @@ public abstract record UserDirectoryState : ITagStatePayload
         string? Department,
         DateTime RegisteredAt,
         int MonthlyReservationLimit,
-        List<ExternalIdentity> ExternalIdentities,
         string? DeactivationReason,
         DateTime DeactivatedAt) : UserDirectoryState
     {
         // Parameterless constructor for JSON deserialization
-        public UserDirectoryDeactivated() : this(Guid.Empty, string.Empty, string.Empty, null, DateTime.MinValue, DefaultMonthlyReservationLimit, [], null, DateTime.MinValue) { }
+        public UserDirectoryDeactivated() : this(Guid.Empty, string.Empty, string.Empty, null, DateTime.MinValue, DefaultMonthlyReservationLimit, null, DateTime.MinValue) { }
 
         public UserDirectoryDeactivated(
             Guid UserId,
@@ -68,18 +69,6 @@ public abstract record UserDirectoryState : ITagStatePayload
             DateTime RegisteredAt,
             string? DeactivationReason,
             DateTime DeactivatedAt)
-            : this(UserId, DisplayName, Email, Department, RegisteredAt, DefaultMonthlyReservationLimit, [], DeactivationReason, DeactivatedAt) { }
+            : this(UserId, DisplayName, Email, Department, RegisteredAt, DefaultMonthlyReservationLimit, DeactivationReason, DeactivatedAt) { }
     }
-}
-
-/// <summary>
-///     Represents an external identity link (e.g., SSO provider)
-/// </summary>
-public record ExternalIdentity(
-    string Provider,
-    string ExternalId,
-    DateTime LinkedAt)
-{
-    // Parameterless constructor for JSON deserialization
-    public ExternalIdentity() : this(string.Empty, string.Empty, DateTime.MinValue) { }
 }

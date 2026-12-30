@@ -7,12 +7,13 @@ namespace Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 public static class UserAccessDeactivatedDecider
 {
     /// <summary>
-    ///     Validate preconditions for deactivating access
+    ///     Take away access. The roles are kept for a reactivation.
     /// </summary>
-    public static void Validate(this UserAccessState.UserAccessActive state)
-    {
-        // The parameter type enforces the only precondition.
-    }
+    public static UserAccessDeactivated Deactivate(
+        this UserAccessState.UserAccessActive active,
+        string? reason,
+        DateTime deactivatedAt) =>
+        new(active.UserId, reason, deactivatedAt);
 
     /// <summary>
     ///     Apply UserAccessDeactivated event to UserAccessState
@@ -26,6 +27,9 @@ public static class UserAccessDeactivatedDecider
                 active.GrantedAt,
                 deactivated.Reason,
                 deactivated.DeactivatedAt),
-            _ => state
+            // Ignored: there is no active access to take away
+            UserAccessState.UserAccessEmpty
+                or UserAccessState.UserAccessDeactivated => state,
+            _ => throw new InvalidOperationException($"Unknown user access state {state.GetType().Name}")
         };
 }

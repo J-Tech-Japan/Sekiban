@@ -11,7 +11,6 @@ const userDirectoryItemSchema = z.object({
   isActive: z.boolean(),
   registeredAt: z.string(),
   monthlyReservationLimit: z.number(),
-  externalProviders: z.array(z.string()),
   roles: z.array(z.string()),
 });
 

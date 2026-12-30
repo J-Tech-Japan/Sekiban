@@ -7,6 +7,18 @@ namespace Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 public static class UserRoleGrantedDecider
 {
     /// <summary>
+    ///     Give an active user another role.
+    /// </summary>
+    public static UserRoleGranted GrantRole(
+        this UserAccessState.UserAccessActive active,
+        string role,
+        DateTime grantedAt)
+    {
+        Validate(active, role);
+        return new UserRoleGranted(active.UserId, role, grantedAt);
+    }
+
+    /// <summary>
     ///     Validate preconditions for granting a role
     /// </summary>
     public static void Validate(this UserAccessState.UserAccessActive state, string role)
@@ -25,6 +37,10 @@ public static class UserRoleGrantedDecider
         {
             UserAccessState.UserAccessActive active when !active.HasRole(granted.Role) =>
                 active with { Roles = [..active.Roles, granted.Role] },
-            _ => state
+            // Ignored: the user already has the role, or has no active access
+            UserAccessState.UserAccessEmpty
+                or UserAccessState.UserAccessActive
+                or UserAccessState.UserAccessDeactivated => state,
+            _ => throw new InvalidOperationException($"Unknown user access state {state.GetType().Name}")
         };
 }
