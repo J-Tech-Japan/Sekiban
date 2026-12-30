@@ -49,8 +49,6 @@ public record GrantUserRole : ICommandWithHandler<GrantUserRole>
             return EventOrNone.Empty;
         }
 
-        UserRoleGrantedDecider.Validate(active, command.Role);
-
-        return new UserRoleGranted(command.UserId, command.Role, DateTime.UtcNow).GetEventWithTags();
+        return active.GrantRole(command.Role, DateTime.UtcNow).GetEventWithTags();
     }
 }

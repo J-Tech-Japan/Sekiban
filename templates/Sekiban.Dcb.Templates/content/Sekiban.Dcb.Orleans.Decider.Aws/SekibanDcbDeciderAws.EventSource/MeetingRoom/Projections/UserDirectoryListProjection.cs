@@ -46,8 +46,6 @@ public record UserDirectoryListProjection : IMultiProjector<UserDirectoryListPro
                 UserProfileUpdated updated => currentState.Evolve(updated),
                 UserDeactivated deactivated => currentState.Evolve(deactivated),
                 UserReactivated reactivated => currentState.Evolve(reactivated),
-                ExternalIdentityLinked linked => currentState.Evolve(linked),
-                ExternalIdentityUnlinked unlinked => currentState.Evolve(unlinked),
                 _ => currentState
             };
 

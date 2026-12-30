@@ -1,10 +1,11 @@
-name: Check the Decider template state machine with Lean
+name: Check the state machines of the Decider templates with Lean
 
 on:
   pull_request:
     branches: [ main ]
     paths:
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/formal/**'
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider.Aws/formal/**'
       - '.github/workflows/decider_formal_check.yml'
   workflow_dispatch:
 
@@ -20,6 +21,10 @@ jobs:
         working-directory: templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/formal
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The AWS template has the same models, so they are proved once.
+      - name: Compare with the AWS template
+        run: diff -r . ../../Sekiban.Dcb.Orleans.Decider.Aws/formal
 
       # --wfail also refuses `sorry`, which leaves a proof open.
       - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0

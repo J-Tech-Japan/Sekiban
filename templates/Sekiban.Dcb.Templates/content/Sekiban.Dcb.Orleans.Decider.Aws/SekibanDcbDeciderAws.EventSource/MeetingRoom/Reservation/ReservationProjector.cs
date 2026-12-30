@@ -21,6 +21,7 @@ public class ReservationProjector : ITagProjector<ReservationProjector>
             ReservationConfirmed confirmed => state.Evolve(confirmed),
             ReservationCancelled cancelled => state.Evolve(cancelled),
             ReservationRejected rejected => state.Evolve(rejected),
+            ReservationRescheduled rescheduled => state.Evolve(rescheduled),
             _ => state
         };
     }

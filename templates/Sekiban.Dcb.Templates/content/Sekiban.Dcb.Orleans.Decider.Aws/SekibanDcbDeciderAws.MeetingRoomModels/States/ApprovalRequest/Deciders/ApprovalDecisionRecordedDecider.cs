@@ -7,6 +7,21 @@ namespace Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
 public static class ApprovalDecisionRecordedDecider
 {
     /// <summary>
+    ///     Approve or reject the request. Possible only while it is pending.
+    /// </summary>
+    public static ApprovalDecisionRecorded Decide(
+        this ApprovalRequestState.ApprovalRequestPending pending,
+        Guid approverId,
+        ApprovalDecision decision,
+        string? comment,
+        DateTime decidedAt)
+    {
+        Validate(pending, approverId);
+        return new ApprovalDecisionRecorded(
+            pending.ApprovalRequestId, pending.ReservationId, approverId, decision, comment, decidedAt);
+    }
+
+    /// <summary>
     ///     Validate preconditions for recording decision
     /// </summary>
     public static void Validate(this ApprovalRequestState.ApprovalRequestPending state, Guid approverId)
@@ -49,6 +64,11 @@ public static class ApprovalDecisionRecordedDecider
                     pending.RequestedAt),
                 _ => state
             },
-            _ => state // Idempotency: ignore if not in pending state
+            // Ignored: only a pending request can be decided
+            ApprovalRequestState.ApprovalRequestEmpty
+                or ApprovalRequestState.ApprovalRequestApproved
+                or ApprovalRequestState.ApprovalRequestRejected
+                or ApprovalRequestState.ApprovalRequestWithdrawn => state,
+            _ => throw new InvalidOperationException($"Unknown approval request state {state.GetType().Name}")
         };
 }

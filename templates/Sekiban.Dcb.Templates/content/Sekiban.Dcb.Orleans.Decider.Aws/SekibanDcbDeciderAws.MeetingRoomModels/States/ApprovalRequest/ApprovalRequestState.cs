@@ -13,6 +13,9 @@ namespace Dcb.MeetingRoomModels.States.ApprovalRequest;
 [JsonDerivedType(typeof(ApprovalRequestWithdrawn), nameof(ApprovalRequestWithdrawn))]
 public abstract record ApprovalRequestState : ITagStatePayload
 {
+    // Only the records nested here can be a state.
+    private ApprovalRequestState() { }
+
     public static ApprovalRequestState Empty => new ApprovalRequestEmpty();
 
     /// <summary>

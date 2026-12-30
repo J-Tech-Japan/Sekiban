@@ -10,3 +10,6 @@ secrets.json
 cache/
 output/
 events.db*
+
+# Lean build output (formal/)
+.lake/

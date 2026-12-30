@@ -1,9 +1,11 @@
+using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.ApprovalRequest;
-using Dcb.MeetingRoomModels.Events.Reservation;
+using Dcb.MeetingRoomModels.States.ApprovalRequest;
+using Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
+using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.Tags;
-using Dcb.EventSource.MeetingRoom.Room;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
 using System.ComponentModel.DataAnnotations;
@@ -55,7 +57,8 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
             throw new CommandRejectedException("End time must be after start time");
         }
 
-        if (command.StartTime < DateTime.UtcNow)
+        var nowUtc = DateTime.UtcNow;
+        if (command.StartTime < nowUtc)
         {
             throw new CommandRejectedException("Cannot create reservation in the past");
         }
@@ -99,7 +102,7 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
             throw new CommandRejectedException("Reservation time conflicts with another held or confirmed reservation");
         }
 
-        await context.AppendEvent(new ReservationDraftCreated(
+        var draftCreated = new ReservationState.ReservationEmpty().CreateDraft(
             command.ReservationId,
             command.RoomId,
             command.OrganizerId,
@@ -107,7 +110,9 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
             command.StartTime,
             command.EndTime,
             command.Purpose,
-            selectedEquipment).GetEventWithTags());
+            selectedEquipment);
+        await context.AppendEvent(draftCreated.GetEventWithTags());
+        var draft = ReservationDraftCreatedDecider.Create(draftCreated);
 
         Guid? approvalRequestId = null;
         if (requiresApproval)
@@ -118,7 +123,7 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
                 throw new CommandRejectedException("Approval request is required for this room");
             }
 
-            await context.AppendEvent(new ApprovalFlowStarted(
+            await context.AppendEvent(new ApprovalRequestState.ApprovalRequestEmpty().Start(
                 approvalRequestId.Value,
                 command.ReservationId,
                 command.RoomId,
@@ -128,33 +133,19 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
                 command.ApprovalRequestComment).GetEventWithTags());
         }
 
-        var holdEvent = new ReservationHoldCommitted(
-            command.ReservationId,
-            command.RoomId,
-            command.OrganizerId,
-            command.OrganizerName,
-            command.StartTime,
-            command.EndTime,
-            command.Purpose,
+        // The room is held first in every case. Without approval the same command also confirms it.
+        var holdCommitted = draft.CommitHold(
+            nowUtc,
             requiresApproval,
             approvalRequestId,
-            requiresApproval ? command.ApprovalRequestComment : null,
-            selectedEquipment).GetEventWithTags();
-
+            requiresApproval ? command.ApprovalRequestComment : null);
+        var holdEvent = await context.AppendEvent(holdCommitted.GetEventWithTags());
         if (requiresApproval)
         {
-            return await context.AppendEvent(holdEvent);
+            return holdEvent;
         }
 
-        await context.AppendEvent(holdEvent);
-        return await context.AppendEvent(new ReservationConfirmed(
-            command.ReservationId,
-            command.RoomId,
-            command.OrganizerId,
-            command.StartTime,
-            command.EndTime,
-            command.Purpose,
-            DateTime.UtcNow,
-            null).GetEventWithTags());
+        var held = ReservationHoldCommittedDecider.Create(holdCommitted);
+        return await context.AppendEvent(held.Confirm(nowUtc, null).GetEventWithTags());
     }
 }

@@ -2,6 +2,7 @@ using Dcb.MeetingRoomModels;
 using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation.Deciders;
+using Dcb.MeetingRoomModels.Tags;
 
 namespace SekibanDcbOrleans.MeetingRoomModels.Unit.States;
 
@@ -25,12 +26,69 @@ public class ReservationDeciderTests
     }
 
     [Fact]
+    public void ConfirmIsPossibleUntilTheStart()
+    {
+        var held = new ReservationState.ReservationHeld { StartTime = _startTime, EndTime = _endTime };
+        held.Confirm(_startTime.AddTicks(-1), null);
+        Assert.Throws<CommandRejectedException>(() => held.Confirm(_startTime, null));
+    }
+
+    [Fact]
+    public void CancelIsPossibleUntilTheEndOnceConfirmedAndAlwaysBefore()
+    {
+        var confirmed = new ReservationState.ReservationConfirmed { StartTime = _startTime, EndTime = _endTime };
+        confirmed.Cancel("Mistake", _endTime.AddTicks(-1));
+        Assert.Throws<CommandRejectedException>(() => confirmed.Cancel("Mistake", _endTime));
+        new ReservationState.ReservationDraft { StartTime = _startTime, EndTime = _endTime }.Cancel("Mistake", _endTime);
+        new ReservationState.ReservationHeld { StartTime = _startTime, EndTime = _endTime }.Cancel("Mistake", _endTime);
+    }
+
+    [Fact]
+    public void RescheduleKeepsEverythingButTheTimes()
+    {
+        var confirmed = new ReservationState.ReservationConfirmed
+        {
+            ReservationId = _reservationId, RoomId = _roomId, OrganizerId = _organizerId, Purpose = "Sync",
+            StartTime = Day(10, 9), EndTime = Day(10, 10)
+        };
+        var ev = confirmed.Reschedule(Day(11, 14), Day(11, 15), Day(1, 0));
+        Assert.Equal((Day(10, 9), Day(10, 10)), (ev.PreviousStartTime, ev.PreviousEndTime));
+        Assert.Equal(confirmed with { StartTime = Day(11, 14), EndTime = Day(11, 15) }, confirmed.Evolve(ev));
+        Assert.Equal(
+            new[] { $"{_roomId}_2030-05-10", $"{_roomId}_2030-05-11" },
+            ev.GetEventWithTags().Tags.OfType<RoomDailyActivityTag>().Select(tag => tag.GetTagContent()));
+    }
+
+    // Each row breaks one rule. The reservation is on 10 May, 09:00 to 10:00.
+    [Theory]
+    [InlineData("approved", 1, 11, 14, 15, false, true)]
+    [InlineData("has started", 10, 11, 14, 15, false, false)]
+    [InlineData("must be in the future", 5, 4, 14, 15, false, false)]
+    [InlineData("End time must be after", 1, 11, 14, 14, false, false)]
+    [InlineData("same month", 1, 1, 14, 15, true, false)]
+    [InlineData("already has this time", 1, 10, 9, 10, false, false)]
+    public void RescheduleRejects(
+        string message, int today, int day, int from, int to, bool nextMonth, bool approved)
+    {
+        var confirmed = new ReservationState.ReservationConfirmed
+        {
+            StartTime = Day(10, 9), EndTime = Day(10, 10), ApprovalRequestId = approved ? Guid.NewGuid() : null
+        };
+        var months = nextMonth ? 1 : 0;
+        var error = Assert.Throws<CommandRejectedException>(() => confirmed.Reschedule(
+            Day(day, from).AddMonths(months), Day(day, to).AddMonths(months), Day(today, 9)));
+        Assert.Contains(message, error.Message);
+    }
+
+    private static DateTime Day(int day, int hour) => new(2030, 5, day, hour, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
     public void ApprovalRulesApplyToHeldReservations()
     {
-        var held = new ReservationState.ReservationHeld();
+        var held = new ReservationState.ReservationHeld { StartTime = _startTime, EndTime = _endTime };
         Assert.Throws<CommandRejectedException>(() => ReservationRejectedDecider.Validate(held));
         var error = Assert.Throws<CommandRejectedException>(() =>
-            ReservationConfirmedDecider.Validate(held with { RequiresApproval = true }));
+            ReservationConfirmedDecider.Validate(held with { RequiresApproval = true }, _startTime.AddTicks(-1)));
         Assert.Equal("Approval request is required before confirmation", error.Message);
     }
 

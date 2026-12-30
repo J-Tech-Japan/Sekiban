@@ -1,0 +1,10 @@
+name = "decider"
+defaultTargets = ["StateMachines", "transitions"]
+
+[[lean_lib]]
+name = "StateMachines"
+roots = ["Reservation", "User", "Enrollment"]
+
+[[lean_exe]]
+name = "transitions"
+root = "Main"

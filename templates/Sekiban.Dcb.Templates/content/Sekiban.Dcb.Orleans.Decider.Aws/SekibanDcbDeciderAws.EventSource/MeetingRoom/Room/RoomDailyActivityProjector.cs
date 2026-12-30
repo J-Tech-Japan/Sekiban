@@ -20,6 +20,14 @@ public class RoomDailyActivityProjector : ITagProjector<RoomDailyActivityProject
         return ev.Payload switch
         {
             ReservationConfirmed confirmed => ProjectConfirmed(state, confirmed, ev),
+            // The projector does not know its day. A day that the reservation left keeps the new times,
+            // which lie outside that day.
+            ReservationRescheduled rescheduled => state.AddReservation(
+                rescheduled.ReservationId,
+                rescheduled.StartTime,
+                rescheduled.EndTime,
+                rescheduled.Purpose,
+                rescheduled.OrganizerId),
             ReservationCancelled cancelled => state.RemoveReservation(cancelled.ReservationId),
             ReservationRejected rejected => state.RemoveReservation(rejected.ReservationId),
             _ => state

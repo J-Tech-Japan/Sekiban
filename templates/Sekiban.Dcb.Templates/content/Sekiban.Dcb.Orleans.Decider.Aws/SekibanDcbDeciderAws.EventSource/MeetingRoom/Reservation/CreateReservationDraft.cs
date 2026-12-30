@@ -1,8 +1,9 @@
+using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.Tags;
-using Dcb.EventSource.MeetingRoom.Room;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
 using System.ComponentModel.DataAnnotations;
@@ -86,7 +87,7 @@ public record CreateReservationDraft : ICommandWithHandler<CreateReservationDraf
         var selectedEquipment = ReservationCreationRules.NormalizeSelectedEquipment(
             command.SelectedEquipment, roomState.Equipment);
 
-        return new ReservationDraftCreated(
+        return new ReservationState.ReservationEmpty().CreateDraft(
             reservationId,
             command.RoomId,
             command.OrganizerId,
