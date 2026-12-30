@@ -1303,6 +1303,8 @@ public sealed class MaterializedViewGrain : Grain, IMaterializedViewGrain
             _consecutiveEmptyBatches = 0;
             _activeStatusRestoreAttempts = 0;
             _lastCatchUpStartedAt ??= UtcNow();
+            // The idle time before the notification is not a stall.
+            _lastCatchUpAttemptAt = UtcNow();
             StartCatchUpTimer();
         }
     }

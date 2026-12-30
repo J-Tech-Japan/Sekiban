@@ -340,6 +340,19 @@ public class MaterializedViewGrainTests : IAsyncLifetime
         }
 
         [Fact]
+        public async Task Idle_time_before_a_notification_is_not_reported_as_a_stall()
+        {
+            var grain = await SettledGrainAsync(new MvOptions());
+            _now = _now.AddSeconds(40);
+            var notified = CreateFixedAgedEvent(1, _now.UtcDateTime.AddSeconds(-10));
+            await grain.OnStreamBatchAsync([notified]);
+            _executor.ScriptedCatchUpResults.Enqueue(new(1, false, notified.SortableUniqueIdValue));
+            await grain.ProcessCatchUpTickAsync();
+            Assert.Equal(notified.SortableUniqueIdValue, (await grain.GetStatusAsync()).CurrentPosition);
+            Assert.DoesNotContain(_log.Messages, message => message.Contains("Recovering stale"));
+        }
+
+        [Fact]
         public async Task Idle_time_is_not_reported_as_a_stall_when_the_probe_is_deferred()
         {
             var grain = await SettledGrainAsync(new MvOptions());
