@@ -38,7 +38,12 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
         var held = reservationState switch
         {
             ReservationState.ReservationHeld value => value,
-            _ => throw new CommandRejectedException($"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}")
+            ReservationState.ReservationEmpty
+                or ReservationState.ReservationDraft
+                or ReservationState.ReservationConfirmed
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected =>
+                throw new CommandRejectedException($"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}")
         };
 
         var nowUtc = DateTime.UtcNow;

@@ -29,7 +29,6 @@ public static class UserProfileUpdatedDecider
             },
             // Ignored: only an active user has a profile to update
             UserDirectoryState.UserDirectoryEmpty
-                or UserDirectoryState.UserDirectoryDeactivated => state,
-            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
+                or UserDirectoryState.UserDirectoryDeactivated => state
         };
 }

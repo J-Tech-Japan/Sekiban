@@ -138,6 +138,30 @@ public record StudentState(Guid StudentId, string Name, int MaxClassCount, List<
 // Source: internalUsages/Dcb.Domain/Student/StudentState.cs
 ```
 
+### Closed states (C# 15)
+
+When a tag has several states, make their common type `closed` (C# 15, .NET 11). The compiler then knows every state.
+A `switch` expression needs no discard arm, and one that forgets a state gives warning CS8509. The DCB templates make
+this warning an error in `Directory.Build.props`.
+
+```csharp
+public closed record ClassRoomState : ITagStatePayload;
+public record AvailableClassRoomState(Guid ClassRoomId, int MaxStudents, List<Guid> StudentIds) : ClassRoomState;
+public record FilledClassRoomState(Guid ClassRoomId, List<Guid> StudentIds) : ClassRoomState;
+
+var isFull = classRoom switch
+{
+    AvailableClassRoomState => false,
+    FilledClassRoomState => true
+};
+```
+
+- All direct subtypes must be in the same assembly.
+- A tag without events has the state `EmptyTagStatePayload`, so convert the payload first:
+  `if (state.Payload is not ClassRoomState classRoom) { ... }`.
+- The compiler checks `switch` expressions only, not `switch` statements.
+- Register the concrete records with `RegisterPayloadType`, not the closed type.
+
 ## Tag Projectors
 
 Tag projectors are static classes that implement `ITagProjector<T>`. They receive the current payload (or

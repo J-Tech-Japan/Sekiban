@@ -34,7 +34,6 @@ public static class UserAccessGrantedDecider
             UserAccessState.UserAccessEmpty => Create(granted),
             // Ignored: the user already has access
             UserAccessState.UserAccessActive
-                or UserAccessState.UserAccessDeactivated => state,
-            _ => throw new InvalidOperationException($"Unknown user access state {state.GetType().Name}")
+                or UserAccessState.UserAccessDeactivated => state
         };
 }

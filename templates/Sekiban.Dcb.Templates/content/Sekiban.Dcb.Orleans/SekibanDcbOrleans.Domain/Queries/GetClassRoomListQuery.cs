@@ -20,6 +20,7 @@ public record GetClassRoomListQuery :
     {
         // Get all state payloads from the projector and convert to ClassRoomItem
         var classrooms = projector.GetStatePayloads()
+            .OfType<ClassRoomState>()
             .Select(payload => payload switch
             {
                 AvailableClassRoomState available => new ClassRoomItem
@@ -39,11 +40,8 @@ public record GetClassRoomListQuery :
                     EnrolledCount = filled.EnrolledStudentIds.Count,
                     IsFull = true,
                     RemainingCapacity = 0
-                },
-                _ => null
+                }
             })
-            .Where(item => item != null)
-            .Cast<ClassRoomItem>()
             .AsEnumerable();
 
         return ResultBox.FromValue(classrooms);

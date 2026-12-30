@@ -53,7 +53,6 @@ public static class ReservationRejectedDecider
                 or ReservationState.ReservationHeld
                 or ReservationState.ReservationConfirmed
                 or ReservationState.ReservationCancelled
-                or ReservationState.ReservationRejected => state,
-            _ => throw new InvalidOperationException($"Unknown reservation state {state.GetType().Name}")
+                or ReservationState.ReservationRejected => state
         };
 }

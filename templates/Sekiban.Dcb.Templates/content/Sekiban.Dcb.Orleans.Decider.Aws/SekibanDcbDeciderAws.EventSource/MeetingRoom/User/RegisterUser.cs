@@ -44,11 +44,11 @@ public record RegisterUser : ICommandWithHandler<RegisterUser>
 
         var tag = new UserTag(command.UserId);
         var state = await context.GetStateAsync<UserDirectoryProjector>(tag);
-        var empty = state.Payload switch
+        var empty = (state.Payload as UserDirectoryState ?? UserDirectoryState.Empty) switch
         {
-            EmptyTagStatePayload => new UserDirectoryState.UserDirectoryEmpty(),
             UserDirectoryState.UserDirectoryEmpty value => value,
-            _ => throw new CommandRejectedException($"User {command.UserId} is already registered.")
+            UserDirectoryState.UserDirectoryActive or UserDirectoryState.UserDirectoryDeactivated =>
+                throw new CommandRejectedException($"User {command.UserId} is already registered.")
         };
 
         return empty.Register(

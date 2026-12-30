@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- A switch expression that forgets a state of a closed type does not build. -->
+    <WarningsAsErrors>$(WarningsAsErrors);CS8509</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

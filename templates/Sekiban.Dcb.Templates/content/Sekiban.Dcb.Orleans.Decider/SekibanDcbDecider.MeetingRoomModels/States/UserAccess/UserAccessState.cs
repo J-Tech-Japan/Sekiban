@@ -8,11 +8,8 @@ namespace Dcb.MeetingRoomModels.States.UserAccess;
 [JsonDerivedType(typeof(UserAccessEmpty), nameof(UserAccessEmpty))]
 [JsonDerivedType(typeof(UserAccessActive), nameof(UserAccessActive))]
 [JsonDerivedType(typeof(UserAccessDeactivated), nameof(UserAccessDeactivated))]
-public abstract record UserAccessState : ITagStatePayload
+public closed record UserAccessState : ITagStatePayload
 {
-    // Only the records nested here can be a state.
-    private UserAccessState() { }
-
     public static UserAccessState Empty => new UserAccessEmpty();
 
     /// <summary>

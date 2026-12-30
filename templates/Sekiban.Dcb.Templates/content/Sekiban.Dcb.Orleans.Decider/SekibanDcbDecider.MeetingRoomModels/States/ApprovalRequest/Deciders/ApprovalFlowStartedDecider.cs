@@ -44,7 +44,6 @@ public static class ApprovalFlowStartedDecider
             ApprovalRequestState.ApprovalRequestPending
                 or ApprovalRequestState.ApprovalRequestApproved
                 or ApprovalRequestState.ApprovalRequestRejected
-                or ApprovalRequestState.ApprovalRequestWithdrawn => state,
-            _ => throw new InvalidOperationException($"Unknown approval request state {state.GetType().Name}")
+                or ApprovalRequestState.ApprovalRequestWithdrawn => state
         };
 }

@@ -22,6 +22,7 @@ public record GetClassRoomListQuery :
         IQueryContext context)
     {
         return projector.GetStatePayloads()
+            .OfType<ClassRoomState>()
             .Select(payload => payload switch
             {
                 AvailableClassRoomState available => new ClassRoomItem
@@ -41,11 +42,8 @@ public record GetClassRoomListQuery :
                     EnrolledCount = filled.EnrolledStudentIds.Count,
                     IsFull = true,
                     RemainingCapacity = 0
-                },
-                _ => null
+                }
             })
-            .Where(item => item != null)
-            .Cast<ClassRoomItem>()
             .AsEnumerable();
     }
 

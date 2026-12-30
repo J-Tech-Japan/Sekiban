@@ -27,12 +27,15 @@ public class DropStudentFromClassRoomHandler : ICommandHandler<DropStudentFromCl
         var classRoomTag = new ClassRoomTag(command.ClassRoomId);
         var classRoomState = await context.GetStateAsync<ClassRoomProjector>(classRoomTag);
 
-        var isEnrolled = classRoomState.Payload switch
+        if (classRoomState.Payload is not ClassRoomState classRoom)
         {
-            EmptyTagStatePayload => throw new ApplicationException("ClassRoom does not exist"),
+            throw new ApplicationException("ClassRoom does not exist");
+        }
+
+        var isEnrolled = classRoom switch
+        {
             AvailableClassRoomState available => available.EnrolledStudentIds.Contains(command.StudentId),
-            FilledClassRoomState filled => filled.EnrolledStudentIds.Contains(command.StudentId),
-            _ => false
+            FilledClassRoomState filled => filled.EnrolledStudentIds.Contains(command.StudentId)
         };
 
         if (!isEnrolled)

@@ -40,7 +40,6 @@ public static class UserRoleGrantedDecider
             // Ignored: the user already has the role, or has no active access
             UserAccessState.UserAccessEmpty
                 or UserAccessState.UserAccessActive
-                or UserAccessState.UserAccessDeactivated => state,
-            _ => throw new InvalidOperationException($"Unknown user access state {state.GetType().Name}")
+                or UserAccessState.UserAccessDeactivated => state
         };
 }

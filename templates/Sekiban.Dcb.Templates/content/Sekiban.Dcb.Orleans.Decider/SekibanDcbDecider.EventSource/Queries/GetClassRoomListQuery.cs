@@ -43,11 +43,8 @@ public record GetClassRoomListQuery :
                     EnrolledCount = filled.EnrolledStudentIds.Count,
                     IsFull = true,
                     RemainingCapacity = 0
-                },
-                _ => null
+                }
             })
-            .Where(item => item != null)
-            .Cast<ClassRoomItem>()
             .AsEnumerable();
     }
 

@@ -53,7 +53,7 @@ public record GetUserAccessListQuery :
                 deactivated.Roles,
                 false,
                 deactivated.GrantedAt),
-            _ => null
+            UserAccessState.UserAccessEmpty => null
         })
         .Where(x => x != null)
         .Cast<UserAccessListItem>()

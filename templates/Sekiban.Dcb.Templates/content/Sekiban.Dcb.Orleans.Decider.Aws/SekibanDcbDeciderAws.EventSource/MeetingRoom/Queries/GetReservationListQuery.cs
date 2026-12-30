@@ -117,7 +117,7 @@ public record GetReservationListQuery :
                     rejected.ApprovalRequestId,
                     rejected.ApprovalRequestComment,
                     rejected.Reason),
-                _ => null!
+                ReservationState.ReservationEmpty => null!
             })
             .Where(item => item != null && item.ReservationId != Guid.Empty);
 

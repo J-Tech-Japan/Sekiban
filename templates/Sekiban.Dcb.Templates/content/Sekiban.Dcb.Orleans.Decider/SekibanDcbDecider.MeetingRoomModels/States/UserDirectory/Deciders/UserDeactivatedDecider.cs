@@ -32,7 +32,6 @@ public static class UserDeactivatedDecider
                 deactivated.DeactivatedAt),
             // Ignored: there is no active user to deactivate
             UserDirectoryState.UserDirectoryEmpty
-                or UserDirectoryState.UserDirectoryDeactivated => state,
-            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
+                or UserDirectoryState.UserDirectoryDeactivated => state
         };
 }

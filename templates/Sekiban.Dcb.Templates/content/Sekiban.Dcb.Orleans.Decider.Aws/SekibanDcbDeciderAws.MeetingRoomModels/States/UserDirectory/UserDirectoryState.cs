@@ -8,11 +8,8 @@ namespace Dcb.MeetingRoomModels.States.UserDirectory;
 [JsonDerivedType(typeof(UserDirectoryEmpty), nameof(UserDirectoryEmpty))]
 [JsonDerivedType(typeof(UserDirectoryActive), nameof(UserDirectoryActive))]
 [JsonDerivedType(typeof(UserDirectoryDeactivated), nameof(UserDirectoryDeactivated))]
-public abstract record UserDirectoryState : ITagStatePayload
+public closed record UserDirectoryState : ITagStatePayload
 {
-    // Only the records nested here can be a state.
-    private UserDirectoryState() { }
-
     public const int DefaultMonthlyReservationLimit = 5;
 
     public static UserDirectoryState Empty => new UserDirectoryEmpty();

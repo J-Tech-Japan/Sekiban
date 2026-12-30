@@ -68,7 +68,6 @@ public static class ApprovalDecisionRecordedDecider
             ApprovalRequestState.ApprovalRequestEmpty
                 or ApprovalRequestState.ApprovalRequestApproved
                 or ApprovalRequestState.ApprovalRequestRejected
-                or ApprovalRequestState.ApprovalRequestWithdrawn => state,
-            _ => throw new InvalidOperationException($"Unknown approval request state {state.GetType().Name}")
+                or ApprovalRequestState.ApprovalRequestWithdrawn => state
         };
 }

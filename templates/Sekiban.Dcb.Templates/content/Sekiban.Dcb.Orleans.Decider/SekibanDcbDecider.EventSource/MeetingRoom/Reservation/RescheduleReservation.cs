@@ -41,13 +41,18 @@ public record RescheduleReservation : ICommandWithHandler<RescheduleReservation>
         RescheduleReservation command,
         ICommandContext context)
     {
-        var state = (await context.GetStateAsync<ReservationProjector>(new ReservationTag(command.ReservationId))).Payload;
+        var state = (await context.GetStateAsync<ReservationProjector>(new ReservationTag(command.ReservationId))).Payload
+            as ReservationState ?? ReservationState.Empty;
         var confirmed = state switch
         {
             ReservationState.ReservationConfirmed value => value,
-            EmptyTagStatePayload or ReservationState.ReservationEmpty =>
+            ReservationState.ReservationEmpty =>
                 throw new CommandRejectedException($"Reservation {command.ReservationId} not found"),
-            _ => throw new CommandRejectedException($"Reservation {command.ReservationId} cannot be moved from state: {state.GetType().Name}")
+            ReservationState.ReservationDraft
+                or ReservationState.ReservationHeld
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected =>
+                throw new CommandRejectedException($"Reservation {command.ReservationId} cannot be moved from state: {state.GetType().Name}")
         };
 
         if (!ReservationAccessRules.IsOrganizerOrAdmin(command.RequestedByUserId, command.ActingUserIsAdmin, confirmed.OrganizerId))
