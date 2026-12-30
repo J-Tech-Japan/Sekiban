@@ -37,6 +37,7 @@ public sealed class ActingUser
                 context.Response.Cookies.Append(Cookie, id.ToString(), new CookieOptions
                 {
                     HttpOnly = true,
+                    Secure = context.Request.IsHttps,
                     SameSite = SameSiteMode.Lax,
                     MaxAge = TimeSpan.FromDays(365)
                 });
