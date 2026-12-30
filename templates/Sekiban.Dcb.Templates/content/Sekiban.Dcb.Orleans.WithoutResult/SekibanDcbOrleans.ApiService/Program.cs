@@ -1,6 +1,5 @@
 using Sekiban.Dcb.Orleans.ServiceId;
 using Azure.Storage.Queues;
-using System.Net;
 using SekibanDcbOrleans.ApiService;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
@@ -220,9 +219,8 @@ builder.UseOrleans(config =>
                 {
                     options.Configure<IServiceProvider>((queueOptions, sp) =>
                     {
-                        queueOptions.QueueServiceClient = new QueueServiceClient(
-                            builder.Configuration.GetConnectionString("DcbOrleansQueue") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:DcbOrleansQueue is missing."));
+                        queueOptions.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue") ??
+                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansQueue was not resolved.");
                         queueOptions.QueueNames =
                         [
                             "dcborleans-eventstreamprovider-0",
@@ -252,9 +250,8 @@ builder.UseOrleans(config =>
                 {
                     options.Configure<IServiceProvider>((queueOptions, sp) =>
                     {
-                        queueOptions.QueueServiceClient = new QueueServiceClient(
-                            builder.Configuration.GetConnectionString("DcbOrleansQueue") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:DcbOrleansQueue is missing."));
+                        queueOptions.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue") ??
+                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansQueue was not resolved.");
                         queueOptions.QueueNames =
                         [
                             "dcborleans-queue-0",
@@ -450,30 +447,7 @@ builder.UseOrleans(config =>
     }
 
     // Orleans will automatically discover grains in the same assembly
-    // Check for VNet IP Address from environment variable APP Service specific setting
-    if (!string.IsNullOrWhiteSpace(builder.Configuration["WEBSITE_PRIVATE_IP"]) &&
-        !string.IsNullOrWhiteSpace(builder.Configuration["WEBSITE_PRIVATE_PORTS"]))
-    {
-        // Get IP and ports from environment variables
-        var ip = IPAddress.Parse(builder.Configuration["WEBSITE_PRIVATE_IP"]!);
-        var ports = builder.Configuration["WEBSITE_PRIVATE_PORTS"]!.Split(',');
-        if (ports.Length < 2) throw new Exception("Insufficient number of private ports");
-        int siloPort = int.Parse(ports[0]), gatewayPort = int.Parse(ports[1]);
-        config.ConfigureEndpoints(ip, siloPort, gatewayPort, true);
-    }
-
-    else if (!builder.Environment.IsDevelopment())
-    {
-        // Container Apps ports match the shipped additionalPortMappings.
-        config.Configure<EndpointOptions>(options =>
-        {
-            options.SiloPort = 11111;
-            options.GatewayPort = 30000;
-            options.AdvertisedIPAddress = GetPrivateIpAddress();
-            options.SiloListeningEndpoint = new IPEndPoint(IPAddress.Any, 11111);
-            options.GatewayListeningEndpoint = new IPEndPoint(IPAddress.Any, 30000);
-        });
-    }
+    SiloEndpoints.Configure(config, builder.Configuration, builder.Environment);
 
     config.ConfigureServices(services =>
     {
@@ -1329,23 +1303,6 @@ if (app.Services.GetService<IMvOrleansQueryAccessor>() is not null)
 app.MapDefaultEndpoints();
 
 app.Run();
-
-static IPAddress GetPrivateIpAddress()
-{
-    // Get the first non-loopback IPv4 address
-    var host = System.Net.Dns.GetHostEntry(System.Net.Dns.GetHostName());
-    foreach (var ip in host.AddressList)
-    {
-        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
-            !IPAddress.IsLoopback(ip))
-        {
-            return ip;
-        }
-    }
-
-    // Last resort: return loopback
-    return IPAddress.Loopback;
-}
 
 // Response shape for /api/weatherforecast-uwmv. Declared as a file-scoped record so the
 // endpoint can avoid `SELECT *` (which would couple the API to framework-managed metadata

@@ -1,0 +1,190 @@
+using System.Net;
+using System.Net.Sockets;
+using Aspire.Hosting.Azure;
+using Aspire.Hosting.Dotnet;
+using Aspire.Hosting.JavaScript;
+using Azure.Core;
+using Azure.Provisioning;
+using Azure.Provisioning.AppContainers;
+using Azure.Provisioning.Network;
+using Azure.Provisioning.PrivateDns;
+using Azure.Provisioning.Resources;
+using Azure.Provisioning.Storage;
+using Microsoft.Extensions.Configuration;
+
+#pragma warning disable ASPIREAZURE003, AZPROVISION001 // Virtual networks and private endpoints are marked as experimental.
+
+/// <summary>
+///     The Azure side of the AppHost. It is used only by <c>aspire deploy</c> and <c>aspire publish</c>;
+///     a local run never comes here. The settings are in the section <c>Azure deployment</c> of the README.
+/// </summary>
+internal static class AzureDeployment
+{
+    private const string ApiOnContainerApps = "aca";
+    private const string ApiOnAppService = "appservice-api";
+
+    public static void Configure(
+        IDistributedApplicationBuilder builder,
+        IResourceBuilder<AzureStorageResource> storage,
+        IResourceBuilder<AzurePostgresFlexibleServerResource> postgres,
+        IResourceBuilder<DotnetProjectResource> api,
+        IReadOnlyList<IResourceBuilder<DotnetProjectResource>> projectFrontends,
+        IReadOnlyList<IResourceBuilder<NextJsAppResource>> nextJsFrontends)
+    {
+        var settings = builder.Configuration.GetSection("AzureDeployment");
+        var shape = settings["Shape"] ?? ApiOnContainerApps;
+        if (shape is not (ApiOnContainerApps or ApiOnAppService))
+        {
+            throw new InvalidOperationException(
+                $"AzureDeployment:Shape is '{shape}'. Use '{ApiOnContainerApps}' or '{ApiOnAppService}'.");
+        }
+
+        var allowedIpRanges = ReadAllowedIpRanges(settings);
+        var network = builder.AddAzureVirtualNetwork("network");
+        var containerApps = builder.AddAzureContainerAppEnvironment("apps")
+            .WithDelegatedSubnet(network.AddSubnet("container-apps", "10.0.0.0/23"));
+        var privateEndpoints = network.AddSubnet("private-endpoints", "10.0.2.0/24");
+
+        // The database has no public address. Only this network reaches it.
+        privateEndpoints.AddPrivateEndpoint(postgres);
+
+        storage.ConfigureInfrastructure(infrastructure =>
+            infrastructure.GetProvisionableResources().OfType<StorageAccount>().Single().Sku =
+                new StorageSku { Name = StorageSkuName.StandardLrs });
+
+        if (shape == ApiOnAppService)
+        {
+            DeployApiToAppService(builder, network, privateEndpoints, api);
+        }
+        else
+        {
+            api.WithComputeEnvironment(containerApps);
+        }
+
+        foreach (var frontend in projectFrontends)
+        {
+            frontend.WithComputeEnvironment(containerApps)
+                .PublishAsAzureContainerApp((_, app) => RestrictAccess(app, allowedIpRanges));
+        }
+
+        foreach (var frontend in nextJsFrontends)
+        {
+            frontend.WithComputeEnvironment(containerApps)
+                .PublishAsAzureContainerApp((_, app) => RestrictAccess(app, allowedIpRanges));
+        }
+    }
+
+    private static void DeployApiToAppService(
+        IDistributedApplicationBuilder builder,
+        IResourceBuilder<AzureVirtualNetworkResource> network,
+        IResourceBuilder<AzureSubnetResource> privateEndpoints,
+        IResourceBuilder<DotnetProjectResource> api)
+    {
+        var appService = builder.AddAzureAppServiceEnvironment("api-plan")
+            .WithDashboard(false)
+            .WithDelegatedSubnet(network.AddSubnet("app-service", "10.0.3.0/24"));
+
+        // App Service has no additional TCP endpoints. The silos use the private ports of the site instead
+        // (WEBSITE_PRIVATE_IP and WEBSITE_PRIVATE_PORTS).
+        foreach (var endpoint in api.Resource.Annotations.OfType<EndpointAnnotation>()
+                     .Where(endpoint => endpoint.Name.StartsWith("orleans-", StringComparison.Ordinal)).ToList())
+        {
+            api.Resource.Annotations.Remove(endpoint);
+        }
+
+        api.WithComputeEnvironment(appService)
+            .WithExternalHttpEndpoints()
+            .WithEnvironment(context =>
+            {
+                context.EnvironmentVariables.Remove("Orleans__Endpoints__SiloPort");
+                context.EnvironmentVariables.Remove("Orleans__Endpoints__GatewayPort");
+            })
+            .PublishAsAzureAppServiceWebsite((infrastructure, site) =>
+            {
+                site.SiteConfig.VnetPrivatePortsCount = 2;
+                site.SiteConfig.IsVnetRouteAllEnabled = true;
+                site.SiteConfig.IsAlwaysOn = true;
+                site.SiteConfig.HealthCheckPath = "/health";
+                site.PublicNetworkAccess = "Disabled";
+                AddPrivateEndpoint(infrastructure, network, privateEndpoints, site);
+            });
+    }
+
+    // The front end reaches the API through this endpoint. The public address of the site answers 403.
+    private static void AddPrivateEndpoint(
+        AzureResourceInfrastructure infrastructure,
+        IResourceBuilder<AzureVirtualNetworkResource> network,
+        IResourceBuilder<AzureSubnetResource> subnet,
+        Azure.Provisioning.AppService.WebSite site)
+    {
+        var zone = new PrivateDnsZone("apiDnsZone")
+        {
+            Name = "privatelink.azurewebsites.net",
+            Location = new AzureLocation("global")
+        };
+        var link = new VirtualNetworkLink("apiDnsLink")
+        {
+            Name = "api",
+            Parent = zone,
+            Location = new AzureLocation("global"),
+            RegistrationEnabled = false,
+            VirtualNetworkId = network.Resource.Id.AsProvisioningParameter(infrastructure)
+        };
+        var endpoint = new PrivateEndpoint("apiPrivateEndpoint")
+        {
+            Subnet = new SubnetResource("apiPrivateEndpointSubnet") { Id = subnet.Resource.Id.AsProvisioningParameter(infrastructure) },
+            PrivateLinkServiceConnections =
+            {
+                new NetworkPrivateLinkServiceConnection { Name = "api", PrivateLinkServiceId = site.Id, GroupIds = { "sites" } }
+            }
+        };
+        var records = new PrivateDnsZoneGroup("apiDnsRecords")
+        {
+            Name = "default",
+            Parent = endpoint,
+            PrivateDnsZoneConfigs = { new PrivateDnsZoneConfig { Name = "api", PrivateDnsZoneId = zone.Id } }
+        };
+        infrastructure.Add(zone);
+        infrastructure.Add(link);
+        infrastructure.Add(endpoint);
+        infrastructure.Add(records);
+    }
+
+    private static void RestrictAccess(ContainerApp app, IReadOnlyList<string> allowedIpRanges)
+    {
+        var ingress = app.Configuration.Ingress;
+        // Blazor keeps a connection to one replica.
+        ingress.StickySessionsAffinity = StickySessionAffinity.Sticky;
+        for (var i = 0; i < allowedIpRanges.Count; i++)
+        {
+            ingress.IPSecurityRestrictions.Add(new ContainerAppIPSecurityRestrictionRule
+            {
+                Name = $"allowed-{i + 1}",
+                IPAddressRange = allowedIpRanges[i],
+                Action = ContainerAppIPRuleAction.Allow
+            });
+        }
+    }
+
+    private static List<string> ReadAllowedIpRanges(IConfigurationSection settings)
+    {
+        var ranges = settings.GetSection("AllowedIpRanges").Get<List<string>>() ?? [];
+        if (ranges.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "Set AzureDeployment:AllowedIpRanges to the IPv4 ranges that may open the pages, for example " +
+                "\"203.0.113.7/32\". The application has no login. Use \"0.0.0.0/0\" only when everybody may use it.");
+        }
+
+        foreach (var range in ranges)
+        {
+            if (!IPNetwork.TryParse(range, out var network) || network.BaseAddress.AddressFamily != AddressFamily.InterNetwork)
+            {
+                throw new InvalidOperationException(
+                    $"AzureDeployment:AllowedIpRanges has '{range}'. Container Apps accepts IPv4 ranges such as \"203.0.113.0/24\".");
+            }
+        }
+
+        return ranges;
+    }
+}

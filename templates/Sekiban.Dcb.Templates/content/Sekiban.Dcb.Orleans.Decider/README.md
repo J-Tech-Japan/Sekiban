@@ -88,11 +88,38 @@ The AppHost runs WebNext with `next dev`. Its server uses `NODE_ENV` to gate the
 
 Meeting-room rules: only the organizer or an administrator can hold, cancel or reschedule a reservation. An administrator is exempt from the booking window and the monthly limit. Cancelled reservations still count toward the monthly limit. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
 
-`Orleans:UseInMemoryStreams` selects memory streams locally. For deployed Azure Queue or Event Hub streams, supply the existing storage/queue configuration in the infrastructure guides; PubSubStore must be persistent.
+`Orleans:UseInMemoryStreams` selects memory streams locally. A deployed application uses Azure Queue streams with a persistent PubSubStore.
+
+## Deploy to Azure
+
+The AppHost describes the Azure resources too (`AzureDeployment.cs`). Install the [Aspire CLI](https://aspire.dev/get-started/install-cli/) 17.0.2 and the Azure CLI, start Docker, and set who may open the pages in `appsettings.json` of the AppHost:
+
+```json
+"AzureDeployment": {
+  "Shape": "aca",
+  "AllowedIpRanges": [ "203.0.113.7/32" ]
+}
+```
+
+```bash
+az login
+aspire deploy     # asks for the subscription, the region and the resource group, builds the images and deploys them
+aspire publish    # only writes the Bicep files, to look at them
+aspire destroy    # deletes the whole resource group; read what it lists before you confirm
+```
+
+| `Shape` | API with Orleans | Pages (Blazor and Next.js) |
+|---|---|---|
+| `aca` (default) | Container Apps | Container Apps |
+| `appservice-api` | App Service (plan P0v3) | Container Apps |
+
+- `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
+- Only the two page applications have a public address. The API is reached inside the virtual network.
+- PostgreSQL holds the events and the materialized views, and is reached only through a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role, which the API has through its managed identity.
+- The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`, and look at the prices of the resources before you deploy.
+- Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
 ## Before production
-
-> **Azure:** the files in `infrastructure/azure_*` still configure a .NET 10 runtime. Change it to .NET 11 before you use them, or this application does not start there.
 
 `/health` answers 503 until the first build of the materialized views is finished.
 
@@ -101,8 +128,7 @@ Meeting-room rules: only the organizer or an administrator can hold, cancel or r
 - Configure durable storage, clustering, stream delivery, snapshot access and allowed CORS origins for your deployment. Test restart recovery and your multi-silo topology.
 - Keep debug and maintenance routes disabled. If operators need them, explicitly map them behind your own authenticated operator policy, for example `.RequireAuthorization("Operators")`; define the policy and its permissions before exposing routes.
 - Grant only the database and blob permissions required by the configured stores, bootstrap schemas with an appropriate deployment identity, then review runtime schema permissions.
-- The files in `infrastructure` create no PostgreSQL server for the materialized views. Set the connection string `DcbMaterializedViewPostgres` by hand (see [infrastructure](infrastructure/README.md)).
-- Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
+- Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. `aspire deploy` builds the image of WebNext. Commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start), so that the image gets the same package versions.
 - Configure the bundled CLI with the same `Sekiban:ServiceId` (environment variable `Sekiban__ServiceId` or CLI user secrets) and store connection as the API. Its SQLite cache path includes the service identity and a keyed hash of the connection settings (connection string, database and PG* environment variables; the key lives in `.cache-key` in the cache root), so a cache is only reused for exactly the connection it was synced from; a password change starts a new cache. The CLI user secrets ID is unique to each generated application. Commands exit with code 1 and write the error to stderr on failure; `delete` and `cache-clear` need `--yes` when stdin is not interactive. The CLI can also read the SQLite event store (`-d sqlite --sqlite-path <ApiService>/events.db`).
 
 ## State machines

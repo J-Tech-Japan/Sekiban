@@ -24,7 +24,7 @@ DCB を本番運用する際のポイントをまとめます。DCB は Azure �
 
 | コンポーネント | Azure | AWS |
 |--------------|-------|-----|
-| コンテナホスティング | App Service / AKS | ECS Fargate |
+| コンテナホスティング | Container Apps / App Service | ECS Fargate |
 | イベントストア | Postgres / Cosmos DB | DynamoDB |
 | Orleans クラスタリング | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
 | Orleans ストリーム | Azure Queue | Amazon SQS |
@@ -41,6 +41,10 @@ DCB を本番運用する際のポイントをまとめます。DCB は Azure �
 ---
 
 ## Azure デプロイ
+
+Azure テンプレートは `aspire deploy` でデプロイします。生成されたプロジェクトの AppHost が Azure のリソースも定義します（`AzureDeployment.cs`）。
+API は Container Apps か App Service、画面は Container Apps で動き、イベントは PostgreSQL に入ります。手順は生成されたプロジェクトの README に
+あります。この節の残りは、デプロイの定義を自分で書く場合の説明です。
 
 ### インフラ構成
 
@@ -138,8 +142,6 @@ cp lib/config/dev.sample.json lib/config/dev.json
 - 予約スタック: 手動でキャンセルするスクリプトやドキュメントを用意。
 
 ## 自動化
-
-> **Azure:** `infrastructure/azure_*` の設定集は、まだ .NET 10 のランタイムを指定しています。置き換えるまで、生成された .NET 11 のアプリケーションは動きません。
 
 - CI/CD で `dotnet publish` もしくはコンテナビルド。
 - インフラは Bicep/Terraform など IaC で管理。

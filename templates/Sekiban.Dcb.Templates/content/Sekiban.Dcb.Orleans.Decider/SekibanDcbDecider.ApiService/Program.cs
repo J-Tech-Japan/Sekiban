@@ -1,5 +1,4 @@
 using Sekiban.Dcb.Orleans.ServiceId;
-using System.Net;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
@@ -134,7 +133,7 @@ if (useInMemoryGrainStorage)
         ConfigureClusterOptions(siloBuilder, builder.Configuration);
         // Restoring a large multi-projection snapshot can take longer than the default 30 s activation timeout.
         siloBuilder.Configure<Orleans.Configuration.GrainCollectionOptions>(options => options.ActivationTimeout = TimeSpan.FromMinutes(5));
-        ConfigureEndpoints(siloBuilder, builder.Environment);
+        SiloEndpoints.Configure(siloBuilder, builder.Configuration, builder.Environment);
         ConfigureClusteringAndStorage(siloBuilder, builder.Configuration, builder.Environment);
         ConfigureStreaming(siloBuilder, builder.Configuration, orleansQueueType);
         ConfigureGrainStorage(siloBuilder, builder.Configuration);
@@ -150,8 +149,7 @@ else
         // Restoring a large multi-projection snapshot can take longer than the default 30 s activation timeout.
         siloBuilder.Configure<Orleans.Configuration.GrainCollectionOptions>(options => options.ActivationTimeout = TimeSpan.FromMinutes(5));
 
-        // Configure endpoints for Azure Container Apps (non-development environments)
-        ConfigureEndpoints(siloBuilder, context.HostingEnvironment);
+        SiloEndpoints.Configure(siloBuilder, context.Configuration, context.HostingEnvironment);
 
         ConfigureClusteringAndStorage(siloBuilder, context.Configuration, context.HostingEnvironment);
         ConfigureStreaming(siloBuilder, context.Configuration, orleansQueueType);
@@ -664,50 +662,4 @@ void ConfigureOrleansServices(ISiloBuilder siloBuilder, IHostEnvironment environ
         };
         services.AddTransient(_ => dynamicOptions);
     });
-}
-
-void ConfigureEndpoints(ISiloBuilder siloBuilder, IHostEnvironment environment)
-{
-    // In development, Orleans uses localhost clustering which handles endpoints automatically
-    if (environment.IsDevelopment())
-    {
-        Console.WriteLine("[Orleans] Development mode - using default endpoint configuration");
-        return;
-    }
-
-    // For Azure Container Apps, configure explicit endpoints
-    // These ports must match the additionalPortMappings in the Bicep configuration
-    const int siloPort = 11111;
-    const int gatewayPort = 30000;
-    var advertisedIp = GetPrivateIpAddress();
-
-    Console.WriteLine($"[Orleans] Configuring endpoints - SiloPort: {siloPort}, GatewayPort: {gatewayPort}, AdvertisedIP: {advertisedIp}");
-
-    siloBuilder.Configure<Orleans.Configuration.EndpointOptions>(options =>
-    {
-        options.SiloPort = siloPort;
-        options.GatewayPort = gatewayPort;
-        options.AdvertisedIPAddress = advertisedIp;
-        // Listen on all interfaces
-        options.SiloListeningEndpoint = new IPEndPoint(IPAddress.Any, siloPort);
-        options.GatewayListeningEndpoint = new IPEndPoint(IPAddress.Any, gatewayPort);
-    });
-}
-
-// Helper method to get private IP address for Azure Container Apps
-static IPAddress GetPrivateIpAddress()
-{
-    // Get the first non-loopback IPv4 address
-    var host = System.Net.Dns.GetHostEntry(System.Net.Dns.GetHostName());
-    foreach (var ip in host.AddressList)
-    {
-        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
-            !IPAddress.IsLoopback(ip))
-        {
-            return ip;
-        }
-    }
-
-    // Last resort: return loopback
-    return IPAddress.Loopback;
 }

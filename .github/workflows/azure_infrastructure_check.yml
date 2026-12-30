@@ -1,0 +1,74 @@
+name: Azure infrastructure check
+
+# Generates the Azure files of the templates with `aspire publish` and compiles them. It does not use an Azure account.
+on:
+  pull_request:
+    paths:
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans/**'
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.WithoutResult/**'
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/**'
+      - 'templates/Sekiban.Dcb.Templates/verification/common/check-azure-output.py'
+      - '.github/workflows/azure_infrastructure_check.yml'
+  schedule:
+    - cron: '51 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Generate ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Orleans template
+            template: Sekiban.Dcb.Orleans
+            shortName: sekiban-dcb-orleans
+            pages: webfrontend
+          - name: WithoutResult template
+            template: Sekiban.Dcb.Orleans.WithoutResult
+            shortName: sekiban-dcb-orleans-withoutresult
+            pages: webfrontend
+          - name: Decider template
+            template: Sekiban.Dcb.Orleans.Decider
+            shortName: sekiban-dcb-decider
+            pages: webfrontend webnext
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 11.0.1xx
+      - name: Generate the application under another name
+        run: |
+          dotnet new install "templates/Sekiban.Dcb.Templates/content/${{ matrix.template }}"
+          dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app"
+          dotnet tool install Aspire.Cli --version 17.0.2 --tool-path "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Publishing stops without valid settings
+        working-directory: ${{ runner.temp }}/app/Acme.Booking.AppHost
+        run: |
+          stops() {
+            if aspire publish --non-interactive --nologo --output-path "$RUNNER_TEMP/none" > stop.log 2>&1; then
+              echo "Publishing must stop: $1"; exit 1
+            fi
+            grep -q "$1" stop.log || { cat stop.log; exit 1; }
+          }
+          stops 'Set AzureDeployment:AllowedIpRanges'
+          AzureDeployment__AllowedIpRanges__0=example.com stops "AzureDeployment:AllowedIpRanges has 'example.com'"
+          AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__Shape=vm stops "AzureDeployment:Shape is 'vm'"
+      - name: Generate, check and compile both shapes
+        working-directory: ${{ runner.temp }}/app/Acme.Booking.AppHost
+        env:
+          AzureDeployment__AllowedIpRanges__0: 203.0.113.7/32
+        run: |
+          az bicep install
+          for shape in aca appservice-api; do
+            out="$RUNNER_TEMP/out/$shape"
+            AzureDeployment__Shape=$shape aspire publish --non-interactive --nologo --output-path "$out"
+            python3 "$GITHUB_WORKSPACE/templates/Sekiban.Dcb.Templates/verification/common/check-azure-output.py" \
+              "$out" "$shape" "$AzureDeployment__AllowedIpRanges__0" ${{ matrix.pages }}
+            find "$out" -name '*.bicep' -print0 | xargs -0 -n1 -I{} az bicep build --file {} --stdout > /dev/null
+          done

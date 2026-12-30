@@ -37,11 +37,38 @@ and [unsafe-window `Erase`](https://github.com/J-Tech-Japan/Sekiban/blob/main/do
 
 Debug event inspection and projection persist, deactivate, refresh, snapshot and overwrite-version routes exist only in Development. Any-origin CORS is limited to Development. Local streams use memory; they do not guarantee durable delivery on restart.
 
-`Orleans:UseInMemoryStreams` selects memory streams locally. For deployed Azure Queue or Event Hub streams, supply the existing storage/queue configuration in the infrastructure guides; PubSubStore must be persistent.
+`Orleans:UseInMemoryStreams` selects memory streams locally. A deployed application uses Azure Queue streams with a persistent PubSubStore.
+
+## Deploy to Azure
+
+The AppHost describes the Azure resources too (`AzureDeployment.cs`). Install the [Aspire CLI](https://aspire.dev/get-started/install-cli/) 17.0.2 and the Azure CLI, start Docker, and set who may open the pages in `appsettings.json` of the AppHost:
+
+```json
+"AzureDeployment": {
+  "Shape": "aca",
+  "AllowedIpRanges": [ "203.0.113.7/32" ]
+}
+```
+
+```bash
+az login
+aspire deploy     # asks for the subscription, the region and the resource group, builds the images and deploys them
+aspire publish    # only writes the Bicep files, to look at them
+aspire destroy    # deletes the whole resource group; read what it lists before you confirm
+```
+
+| `Shape` | API with Orleans | Pages (Blazor) |
+|---|---|---|
+| `aca` (default) | Container Apps | Container Apps |
+| `appservice-api` | App Service (plan P0v3) | Container Apps |
+
+- `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
+- Only the Blazor application has a public address. The API is reached inside the virtual network.
+- PostgreSQL holds the events and the materialized views, and is reached only through a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role, which the API has through its managed identity.
+- The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`, and look at the prices of the resources before you deploy.
+- Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
 ## Before production
-
-> **Azure:** the files in `infrastructure/azure_*` still configure a .NET 10 runtime. Change it to .NET 11 before you use them, or this application does not start there.
 
 - Set and keep `Sekiban:ServiceId` stable. Its default is `sekiban-app`; it partitions events, projections, streams and materialized views. Use a distinct identity when applications share a backend. `Orleans:ServiceId` is a separate cluster setting. For a project generated earlier with data under `default`, retain its existing identity.
 - Configure durable storage, clustering, stream delivery, snapshot access and allowed CORS origins for your deployment. Test restart recovery and your multi-silo topology.
