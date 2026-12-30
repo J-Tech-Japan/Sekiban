@@ -201,7 +201,7 @@ function ReservationsContent() {
     selectedEquipment: [] as string[],
   });
   const [cancelReason, setCancelReason] = useState("");
-  const [newTime, setNewTime] = useState({ date: "", startTime: "", endTime: "" });
+  const [newTime, setNewTime] = useState({ startDate: "", startTime: "", endDate: "", endTime: "" });
   const [formError, setFormError] = useState("");
 
   const weekDays = useMemo(() => getWeekDays(currentWeek), [currentWeek]);
@@ -499,8 +499,8 @@ function ReservationsContent() {
   const handleRescheduleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedReservation) return;
-    const start = new Date(`${newTime.date}T${newTime.startTime}:00`);
-    const end = new Date(`${newTime.date}T${newTime.endTime}:00`);
+    const start = new Date(`${newTime.startDate}T${newTime.startTime}:00`);
+    const end = new Date(`${newTime.endDate}T${newTime.endTime}:00`);
     if (end <= start) {
       setFormError("End time must be after start time");
       return;
@@ -540,13 +540,25 @@ function ReservationsContent() {
     setFormError("");
   };
 
+  // Another start date moves the end date by the same number of days.
+  const changeNewTime = (field: keyof typeof newTime, value: string) => {
+    const next = { ...newTime, [field]: value };
+    if (field === "startDate" && value && newTime.startDate && newTime.endDate) {
+      const days = (Date.parse(value) - Date.parse(newTime.startDate)) / 86_400_000;
+      next.endDate = new Date(Date.parse(newTime.endDate) + days * 86_400_000).toISOString().slice(0, 10);
+    }
+    setNewTime(next);
+  };
+
   const openRescheduleModal = () => {
     if (!selectedReservation) return;
     const start = new Date(selectedReservation.startTime);
+    const end = new Date(selectedReservation.endTime);
     setNewTime({
-      date: formatDate(start),
+      startDate: formatDate(start),
       startTime: toTimeInput(start),
-      endTime: toTimeInput(new Date(selectedReservation.endTime)),
+      endDate: formatDate(end),
+      endTime: toTimeInput(end),
     });
     setIsDetailsModalOpen(false);
     setIsRescheduleModalOpen(true);
@@ -1642,8 +1654,13 @@ function ReservationsContent() {
                     {formatDateTime(selectedReservation.startTime)} - {formatTime(selectedReservation.endTime)}
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {([["date", "Date", "date"], ["startTime", "Start", "time"], ["endTime", "End", "time"]] as const).map(
+                <div className="grid grid-cols-2 gap-2">
+                  {([
+                    ["startDate", "Start date", "date"],
+                    ["startTime", "Start time", "time"],
+                    ["endDate", "End date", "date"],
+                    ["endTime", "End time", "time"],
+                  ] as const).map(
                     ([field, label, type]) => (
                       <div key={field} className="space-y-2">
                         <label className="text-sm font-medium" htmlFor={`reschedule-${field}`}>{label} *</label>
@@ -1651,7 +1668,7 @@ function ReservationsContent() {
                           id={`reschedule-${field}`}
                           type={type}
                           value={newTime[field]}
-                          onChange={(e) => setNewTime({ ...newTime, [field]: e.target.value })}
+                          onChange={(e) => changeNewTime(field, e.target.value)}
                           required
                         />
                       </div>

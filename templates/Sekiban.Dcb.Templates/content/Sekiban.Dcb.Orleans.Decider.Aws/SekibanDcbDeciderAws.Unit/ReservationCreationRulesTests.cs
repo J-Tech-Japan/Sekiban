@@ -112,6 +112,28 @@ public class ReservationCreationRulesTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task AdministratorWithoutADirectoryEntry_CanReserve(bool quick)
+    {
+        _userId = Guid.CreateVersion7();
+        await CreateAsync(quick, NextMonth(), isAdmin: true);
+        Assert.That(await CountAsync(NextMonth()), Is.EqualTo(1));
+    }
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task DeactivatedUser_IsRejected(bool quick, bool isAdmin)
+    {
+        await _executor.ExecuteAsync(new DeactivateUser { UserId = _userId });
+        var before = await _store.GetEventCountAsync();
+        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(quick, NextMonth(), isAdmin: isAdmin));
+        Assert.That(error!.Message, Is.EqualTo("User is deactivated."));
+        Assert.That(await _store.GetEventCountAsync(), Is.EqualTo(before));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task DomainAdminRole_WithoutTheAuthenticatedAdminFlag_IsNotExempt(bool quick)
     {
         // The domain UserAccess role is not used for authorization
