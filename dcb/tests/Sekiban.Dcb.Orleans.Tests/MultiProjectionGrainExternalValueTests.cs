@@ -714,7 +714,7 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
             committed.RemoveAt(1);
             if (lazyStore != null) lazyStore.FailEnumeration = true;
             else store.AfterRead = () => Task.FromException(new IOException("Store unavailable"));
-            await grain.RefreshAsync();
+            await Assert.ThrowsAsync<IOException>(() => grain.RefreshAsync());
             Assert.Equal(0, (await grain.GetCatchUpStatusAsync()).ConsecutiveEmptyBatches);
             if (lazyStore != null) lazyStore.FailEnumeration = false;
             var timer = GetPrivateField<ManuallyTickedCatchUpTimer>(grain, "_catchUpTimer");
