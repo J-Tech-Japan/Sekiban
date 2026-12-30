@@ -216,7 +216,7 @@ theorem awaiting_iff_pending {es s} (h : History es s) :
   have := history_consistent h
   revert this; rcases s with ⟨r, q⟩; cases r <;> cases q <;> simp [State.consistent]
 
-/-- What a history must contain for its state: which hold came first, and whether approval was given. -/
+/-- What a history must contain for its state: which kind of hold it had, and whether approval was given. -/
 def State.explainedBy (s : State) (es : List Event) : Prop :=
   match s.reservation with
   | .empty | .draft => .holdCommitted true ∉ es
@@ -240,7 +240,7 @@ theorem history_explained {es s} (h : History es s) : s.explainedBy es := by
   | @step es s c new s' hist hd he ih =>
     exact run_explained s c (history_consistent hist) es new s' ih hd he
 
-/-- A confirmed reservation was held first. -/
+/-- A confirmed reservation has a hold in its history. -/
 theorem confirmed_was_held {es s} (h : History es s) (hc : s.reservation = .confirmed) :
     ∃ requiresApproval, .holdCommitted requiresApproval ∈ es := by
   have := history_explained h
@@ -249,7 +249,7 @@ theorem confirmed_was_held {es s} (h : History es s) (hc : s.reservation = .conf
   · exact ⟨false, h.1⟩
   · exact ⟨true, h.1⟩
 
-/-- A reservation that required approval is confirmed only after the approval was granted. -/
+/-- A confirmed reservation that required approval has the approval in its history. -/
 theorem no_confirmation_without_approval {es s} (h : History es s)
     (needed : .holdCommitted true ∈ es) (hc : s.reservation = .confirmed) : .approvalGranted ∈ es := by
   have := history_explained h

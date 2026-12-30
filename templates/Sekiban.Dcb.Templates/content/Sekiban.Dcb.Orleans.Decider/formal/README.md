@@ -11,8 +11,8 @@ state, command and history, not only about examples. You do not need Lean to bui
 | `never_stuck` | There is no dead end. A reservation that has not ended can always be cancelled. |
 | `ended_accepts_nothing` | After the end, every command is rejected. |
 | `awaiting_iff_pending` | A reservation awaits approval exactly while its request is pending. |
-| `confirmed_was_held` | A confirmed reservation was held first. |
-| `no_confirmation_without_approval` | If approval was required, it was granted before the confirmation. |
+| `confirmed_was_held` | A confirmed reservation has a hold in its history. |
+| `no_confirmation_without_approval` | A confirmed reservation that required approval has the approval in its history. |
 | `corrections_work` | Every event has an answer to "what if this was a mistake?", and the answer works. |
 
 The `match` expressions list their cases. When you add a state, a command or an event, the build stops at
