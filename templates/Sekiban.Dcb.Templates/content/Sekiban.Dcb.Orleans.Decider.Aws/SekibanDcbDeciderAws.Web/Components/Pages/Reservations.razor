@@ -306,6 +306,8 @@ else if (selected is { } reservation)
 
     protected override async Task OnInitializedAsync()
     {
+        // Taken now: the page can be closed while the first load is running.
+        var closing = closed.Token;
         Directory.Changed += Refresh;
         await Time.InitializeAsync();
         day = DateOnly.FromDateTime(Time.Now);
@@ -314,7 +316,7 @@ else if (selected is { } reservation)
         {
             await LoadAsync(id);
             StateHasChanged();
-        }), closed.Token);
+        }), closing);
     }
 
     private async Task LoadAsync(string? waitFor = null)

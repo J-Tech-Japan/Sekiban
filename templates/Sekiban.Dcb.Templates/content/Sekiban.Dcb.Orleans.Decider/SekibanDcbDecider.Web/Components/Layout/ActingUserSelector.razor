@@ -22,7 +22,12 @@
 </form>
 
 @code {
-    protected override void OnInitialized() => Directory.Changed += Refresh;
+    protected override void OnInitialized()
+    {
+        Directory.Changed += Refresh;
+        // The hidden field returns to the page that is open now.
+        Navigation.LocationChanged += OnLocationChanged;
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -34,5 +39,11 @@
 
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Directory.Changed -= Refresh;
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args) => Refresh();
+
+    public void Dispose()
+    {
+        Directory.Changed -= Refresh;
+        Navigation.LocationChanged -= OnLocationChanged;
+    }
 }

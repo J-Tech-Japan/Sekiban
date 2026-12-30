@@ -99,6 +99,8 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        // Taken now: the page can be closed while the first load is running.
+        var closing = closed.Token;
         Directory.Changed += Refresh;
         await Time.InitializeAsync();
         await LoadAsync();
@@ -106,7 +108,7 @@ else
         {
             await LoadAsync(id);
             StateHasChanged();
-        }), closed.Token);
+        }), closing);
     }
 
     private async Task LoadAsync(string? waitFor = null)

@@ -98,4 +98,6 @@ VPC origins do not work in every availability zone. In Tokyo (`ap-northeast-1`) 
 
 Deploying this version over it deletes the RDS instance of the login in `dev`, with its accounts. In `prod` the instance stays, outside the stack. The load balancer is replaced, because an internet-facing one cannot become internal.
 
+<!--#if (react) -->
 The section `webnext` of the configuration file, the ECR repository and the ECS service are now named `web`. Rename the section, without `httpPort`. The old repository stays until you delete it.
+<!--#endif -->

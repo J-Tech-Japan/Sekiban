@@ -16,9 +16,9 @@ public sealed class BrowserTime(IJSRuntime js)
             zone ??= TimeZoneInfo.FindSystemTimeZoneById(
                 await js.InvokeAsync<string>("eval", "Intl.DateTimeFormat().resolvedOptions().timeZone"));
         }
-        catch (JSDisconnectedException)
+        catch (Exception exception) when (exception is JSDisconnectedException or TimeZoneNotFoundException)
         {
-            // The browser is gone, so nobody sees the times.
+            // The browser is gone, or this server does not know its time zone.
             zone = TimeZoneInfo.Utc;
         }
     }

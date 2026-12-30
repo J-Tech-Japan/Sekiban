@@ -228,6 +228,24 @@ template_specs=(
   'sekiban-dcb-decider-aws|TemplateDeciderAwsBlazor|SekibanDcbDeciderAws.slnx|--Frontend blazor --IncludeTests false'
 )
 
+# A project generated with one page application must not contain or name the other one.
+check_one_frontend() {
+  local directory="$1" name="$2" frontend="$3" present absent traces
+  if [[ "$frontend" == blazor ]]; then
+    present=Web absent=WebNext traces='webnext|next\.?js|Hosting\.JavaScript'
+  else
+    present=WebNext absent=Web traces="${name}\.Web([^A-Za-z]|\$)|webfrontend|blazor"
+  fi
+  if [[ ! -d "$directory/$name.$present" || -e "$directory/$name.$absent" ]]; then
+    echo "Expected $name.$present and no $name.$absent in the ${frontend} output." >&2
+    return 1
+  fi
+  if grep -rniE "$traces" "$directory" --exclude-dir=wwwroot --exclude=package-lock.json >&2; then
+    echo "The ${frontend} output of $name names the other page application." >&2
+    return 1
+  fi
+}
+
 test_project_count=0
 for spec in "${template_specs[@]}"; do
   IFS='|' read -r short_name output_name _solution_name options <<< "$spec"
@@ -247,6 +265,11 @@ for spec in "${template_specs[@]}"; do
     --debug:custom-hive "$template_hive" ${template_options[@]+"${template_options[@]}"}
   run_net10 "$validator" generated --output "$output_directory" --expected-version "$version" \
     --parent-sentinel "${output_name}-parent-sentinel"
+  if [[ "$short_name" == sekiban-dcb-decider* ]]; then
+    frontend=react
+    if [[ "$options" == *'--Frontend blazor'* ]]; then frontend=blazor; fi
+    check_one_frontend "$output_directory" "$output_name" "$frontend"
+  fi
 
   solution="$(find "$output_directory" -maxdepth 1 -name '*.slnx' -print -quit)"
   if [[ -z "$solution" ]]; then
