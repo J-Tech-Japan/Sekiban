@@ -165,7 +165,6 @@ function UsersContent() {
                   <TableHead>Status</TableHead>
                   <TableHead>Roles</TableHead>
                   <TableHead className="w-[160px]">Monthly Limit</TableHead>
-                  <TableHead>Providers</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -204,19 +203,6 @@ function UsersContent() {
                         onChange={(event) => handleLimitChange(user.userId, event.target.value)}
                         className="h-9"
                       />
-                    </TableCell>
-                    <TableCell>
-                      {user.externalProviders.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {user.externalProviders.map((provider) => (
-                            <Badge key={provider} variant="outline">
-                              {provider}
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : (
-                        "—"
-                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button

@@ -7,12 +7,14 @@ namespace Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 public static class UserAccessGrantedDecider
 {
     /// <summary>
-    ///     Validate preconditions for granting access
+    ///     Give a user access, with a first role.
     /// </summary>
-    public static void Validate(this UserAccessState.UserAccessEmpty state)
-    {
-        // The parameter type enforces the only precondition.
-    }
+    public static UserAccessGranted Grant(
+        this UserAccessState.UserAccessEmpty _,
+        Guid userId,
+        string initialRole,
+        DateTime grantedAt) =>
+        new(userId, initialRole, grantedAt);
 
     /// <summary>
     ///     Create a new UserAccessState from UserAccessGranted event
@@ -27,5 +29,12 @@ public static class UserAccessGrantedDecider
     ///     Apply UserAccessGranted event to UserAccessState
     /// </summary>
     public static UserAccessState Evolve(this UserAccessState state, UserAccessGranted granted) =>
-        Create(granted);
+        state switch
+        {
+            UserAccessState.UserAccessEmpty => Create(granted),
+            // Ignored: the user already has access
+            UserAccessState.UserAccessActive
+                or UserAccessState.UserAccessDeactivated => state,
+            _ => throw new InvalidOperationException($"Unknown user access state {state.GetType().Name}")
+        };
 }

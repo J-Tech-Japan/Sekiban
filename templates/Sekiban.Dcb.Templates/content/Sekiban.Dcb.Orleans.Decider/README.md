@@ -57,7 +57,7 @@ If the auth database cannot be initialized, `/health` stays unhealthy and the in
 
 ## State machines
 
-Reservations and approval requests are state machines: each state is its own record type, and an
+Reservations, approval requests and users are state machines: each state is its own record type, and an
 operation is an extension method on exactly the states that allow it. The operation checks the rules
 of that state and returns the event:
 
@@ -90,12 +90,33 @@ What each command does in each state (`x` = rejected, nothing is written):
 `RescheduleReservation` is the correction for a wrong time. Cancelling and booking again would count twice
 toward the monthly limit. When you add an event, ask what a user does when it was a mistake.
 
-The table is not written by hand. [formal/Reservation.lean](formal/README.md) models the state machine in
+A user has two states: the directory entry and the access.
+
+| Directory / access | Register | Change limit | Deactivate | Reactivate | Grant access | Grant role | Revoke role |
+|---|---|---|---|---|---|---|---|
+| Empty / Empty | Active | x | x | x | x | x | x |
+| Active / Empty | x | Active | Deactivated | x | Active access | x | x |
+| Active / Active | x | Active | both Deactivated | x | x | role added | role removed |
+| Deactivated / Empty | x | x | x | Active | x | x | x |
+| Deactivated / Deactivated | x | x | x | both Active | x | x | x |
+
+`DeactivateUser` and `ReactivateUser` write the events of both in one command, and a reactivated user has the
+same roles as before. Granting a role that the user has, or revoking one that the user does not have, writes
+nothing. The template has no API route or page for `DeactivateUser`, `ReactivateUser` and `RevokeUserRole`.
+Decide these before you add one:
+
+- A deactivated user cannot make new reservations, but can still sign in, because the sign-in belongs to
+  ASP.NET Core Identity.
+- The reservations that the user already has stay as they are.
+
+The tables are not written by hand. [formal/Reservation.lean](formal/README.md) models the reservations in
 [Lean](https://lean-lang.org/) and proves that every combination has an answer, that no reservation gets
 stuck, that nothing is confirmed without a required approval, and that every event has an answer to "what if
-this was a mistake?". It generates `formal/transitions.json`, and `ReservationStateMachineTests` runs every
-entry through the real handlers and projectors. When you add a state, an event or a command, the tests fail
-until the table covers it. You need Lean only to change the model.
+this was a mistake?". `formal/User.lean` does the same for users, and `formal/Enrollment.lean` proves that a
+student and a classroom never disagree about an enrollment. The models generate `formal/transitions.json`, and
+`ReservationStateMachineTests`, `UserStateMachineTests` and `EnrollmentStateTests` run every entry through the
+real handlers and projectors. `EveryEventIsWrittenByACommand` finds an event without a command. When you add a
+state, an event or a command, the tests fail until the table covers it. You need Lean only to change a model.
 
 ## Command validation
 
@@ -104,7 +125,9 @@ then create the event. The framework does not call or enforce `Validate` or the 
 MeetingRoom rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
 
 Concurrency checks cover only tags the command writes. Reading another tag for a
-business rule does not protect it against concurrent changes.
+business rule does not protect it against concurrent changes. For example, `GrantUserAccess` reads the user
+and writes only the access. When it runs at the same moment as the `DeactivateUser` of a user without access,
+the deactivated user ends up with active access. Reactivate and deactivate the user again to repair this.
 
 ## Design guidance
 

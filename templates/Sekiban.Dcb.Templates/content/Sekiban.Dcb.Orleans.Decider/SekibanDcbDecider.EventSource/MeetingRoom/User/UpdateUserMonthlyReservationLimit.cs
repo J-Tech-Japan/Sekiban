@@ -43,14 +43,6 @@ public record UpdateUserMonthlyReservationLimit : ICommandWithHandler<UpdateUser
             _ => throw new CommandRejectedException("User is not active.")
         };
 
-        UserProfileUpdatedDecider.Validate(active);
-
-        return new UserProfileUpdated(
-            active.UserId,
-            active.DisplayName,
-            active.Email,
-            active.Department,
-            command.MonthlyReservationLimit)
-            .GetEventWithTags();
+        return active.ChangeMonthlyReservationLimit(command.MonthlyReservationLimit).GetEventWithTags();
     }
 }

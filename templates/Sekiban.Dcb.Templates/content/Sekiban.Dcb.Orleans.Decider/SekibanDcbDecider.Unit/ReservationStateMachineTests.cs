@@ -12,16 +12,16 @@ using Dcb.MeetingRoomModels.Tags;
 using NUnit.Framework;
 using Sekiban.Dcb;
 using Sekiban.Dcb.Commands;
-using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using System.Text.Json;
+using static SekibanDcbDecider.Unit.TransitionTable;
 
 namespace SekibanDcbDecider.Unit;
 
 /// <summary>
-///     Runs every entry of <c>formal/transitions.json</c> through the real handlers and projectors.
+///     Runs every reservation entry of <c>formal/transitions.json</c> through the real handlers and projectors.
 ///     The table is generated from the Lean model, which proves that it is complete and has no dead ends.
 ///     A state, event or command that exists only on one side fails a test.
 /// </summary>
@@ -35,9 +35,6 @@ public class ReservationStateMachineTests
     private static readonly Guid ApprovalId = Guid.CreateVersion7();
     private static readonly Guid RoomId = Guid.CreateVersion7();
     private static readonly Guid UserId = Guid.CreateVersion7();
-
-    private static readonly JsonElement Table = JsonDocument.Parse(
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "transitions.json"))).RootElement;
 
     private static readonly ReservationState[] ReservationStates =
     [
@@ -114,16 +111,16 @@ public class ReservationStateMachineTests
 
     [Test]
     public void EveryReservationEventInEveryState() =>
-        AssertEvents("reservationEvents", ReservationStates, ReservationProjector.Project);
+        AssertEvents("reservationEvents", ReservationStates, Events, NameOf, NameOf, ReservationProjector.Project);
 
     [Test]
     public void EveryApprovalEventInEveryState() =>
-        AssertEvents("approvalEvents", ApprovalStates, ApprovalRequestProjector.Project);
+        AssertEvents("approvalEvents", ApprovalStates, Events, NameOf, NameOf, ApprovalRequestProjector.Project);
 
     [TestCaseSource(nameof(CommandCells))]
     public async Task EveryReservationCommandInEveryState(string state, string command)
     {
-        var entry = Table.GetProperty("commands").GetProperty(state);
+        var entry = Root.GetProperty("commands").GetProperty(state);
         var path = entry.GetProperty("path").EnumerateArray().Select(step => step.GetString()!).ToList();
         var expected = entry.GetProperty("results").GetProperty(command);
 
@@ -192,62 +189,22 @@ public class ReservationStateMachineTests
             .Select(type => type.Name);
         Assert.That(Commands.Keys.Select(name => name.Split(':')[0]).Distinct(), Is.EquivalentTo(commandTypes));
         // Every state occurs at every time. Only a reservation that does not exist has no time.
-        foreach (var state in NamesIn(Table.GetProperty("commands")).GroupBy(name => name[..name.LastIndexOf('/')]))
+        foreach (var state in NamesIn(Root.GetProperty("commands")).GroupBy(name => name[..name.LastIndexOf('/')]))
         {
             var times = state.Select(name => name.Split('/')[2]);
             Assert.That(times, Is.EquivalentTo(state.Key == "Empty/Empty" ? Times[..1] : Times), state.Key);
         }
-        foreach (var state in Table.GetProperty("commands").EnumerateObject())
+        foreach (var state in Root.GetProperty("commands").EnumerateObject())
         {
             Assert.That(NamesIn(state.Value.GetProperty("results")), Is.EquivalentTo(Commands.Keys), state.Name);
         }
     }
 
     [Test]
-    public void EveryStateSurvivesJson()
-    {
-        var options = DomainType.GetDomainTypes().JsonSerializerOptions;
-        foreach (ITagStatePayload state in ReservationStates.Concat<ITagStatePayload>(ApprovalStates))
-        {
-            var json = JsonSerializer.Serialize(state, state.GetType(), options);
-            var restored = JsonSerializer.Deserialize(json, state.GetType(), options);
-            Assert.That(JsonSerializer.Serialize(restored, state.GetType(), options), Is.EqualTo(json));
-        }
-    }
+    public void EveryStateSurvivesJson() => AssertSurvivesJson(
+        ReservationStates.Concat<ITagStatePayload>(ApprovalStates), DomainType.GetDomainTypes().JsonSerializerOptions);
 
-    private static IEnumerable<TestCaseData> CommandCells() =>
-        from state in Table.GetProperty("commands").EnumerateObject()
-        from command in state.Value.GetProperty("results").EnumerateObject()
-        select new TestCaseData(state.Name, command.Name);
-
-    private static void AssertEvents(
-        string section, IReadOnlyList<ITagStatePayload> states, Func<ITagStatePayload, Event, ITagStatePayload> project)
-    {
-        var table = Table.GetProperty(section);
-        Assert.That(NamesIn(table), Is.EquivalentTo(states.Select(NameOf)));
-        Assert.Multiple(() =>
-        {
-            foreach (var state in states)
-            {
-                var row = table.GetProperty(NameOf(state));
-                Assert.That(NamesIn(row), Is.EquivalentTo(Events.Select(NameOf)));
-                foreach (var payload in Events)
-                {
-                    var next = project(state, Wrap(payload));
-                    var expected = row.GetProperty(NameOf(payload)).GetString();
-                    if (expected is null)
-                    {
-                        Assert.That(next, Is.SameAs(state), $"{NameOf(state)} ignores {NameOf(payload)}");
-                    }
-                    else
-                    {
-                        Assert.That(NameOf(next), Is.EqualTo(expected), $"{NameOf(state)} + {NameOf(payload)}");
-                        Assert.That(next, Is.Not.EqualTo(state), $"{NameOf(state)} must apply {NameOf(payload)}");
-                    }
-                }
-            }
-        });
-    }
+    private static IEnumerable<TestCaseData> CommandCells() => TransitionTable.CommandCells("commands");
 
     // The names that the Lean model uses
 
@@ -335,19 +292,6 @@ public class ReservationStateMachineTests
     private static ReservationHoldCommitted Hold(bool requiresApproval) => new(
         ReservationId, RoomId, UserId, "Alice", Start, Start.AddHours(1), "Sync", requiresApproval,
         requiresApproval ? ApprovalId : null, null);
-
-    private static Event Wrap(IEventPayload payload) =>
-        new(payload, SortableUniqueId.GenerateNew(), payload.GetType().Name, Guid.CreateVersion7(),
-            new EventMetadata("test", "test", "test"), []);
-
-    private static IEnumerable<string> NamesIn(JsonElement json) => json.EnumerateObject().Select(entry => entry.Name);
-
-    private static IEnumerable<Type> EventTypesNextTo(Type sample) =>
-        sample.Assembly.GetTypes().Where(type => type.Namespace == sample.Namespace
-            && type.IsAssignableTo(typeof(IEventPayload)));
-
-    private static void AssertCovers(IEnumerable<Type> types, IEnumerable<object> samples) =>
-        Assert.That(samples.Select(sample => sample.GetType()).Distinct(), Is.EquivalentTo(types));
 
     private static DateTime NextMonthAt(int hour)
     {
