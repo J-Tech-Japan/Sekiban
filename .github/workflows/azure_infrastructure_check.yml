@@ -24,13 +24,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Orleans template
+          - name: Orleans template (React)
             template: Sekiban.Dcb.Orleans
             shortName: sekiban-dcb-orleans
+            options: --Frontend react
+            pages: webnext
+          - name: Orleans template (Blazor)
+            template: Sekiban.Dcb.Orleans
+            shortName: sekiban-dcb-orleans
+            options: --Frontend blazor
             pages: webfrontend
-          - name: WithoutResult template
+          - name: WithoutResult template (React)
             template: Sekiban.Dcb.Orleans.WithoutResult
             shortName: sekiban-dcb-orleans-withoutresult
+            options: --Frontend react
+            pages: webnext
+          - name: WithoutResult template (Blazor)
+            template: Sekiban.Dcb.Orleans.WithoutResult
+            shortName: sekiban-dcb-orleans-withoutresult
+            options: --Frontend blazor
             pages: webfrontend
           - name: Decider template (React)
             template: Sekiban.Dcb.Orleans.Decider

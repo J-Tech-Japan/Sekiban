@@ -7,5 +7,7 @@
   <!--#if (IncludeTests) -->
   <Project Path="SekibanDcbOrleansAws.Unit/SekibanDcbOrleansAws.Unit.csproj" />
   <!--#endif -->
+  <!--#if (blazor) -->
   <Project Path="SekibanDcbOrleansAws.Web/SekibanDcbOrleansAws.Web.csproj" />
+  <!--#endif -->
 </Solution>

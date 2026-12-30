@@ -26,19 +26,22 @@ DCB ships with .NET templates that scaffold an Aspire+Orleans solution wired for
 # Install the Sekiban DCB templates
 dotnet new install Sekiban.Dcb.Templates
 
-# Generate a full Orleans host, API, and Blazor front-end
+# Generate a full Orleans host, API, and React (Next.js) pages
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb
+
+# The same with Blazor Server pages
+dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
 ```
 
 The .NET 11 SDK is required: the templates generate .NET 11 projects that use C# 15. The published templates 11.2.1 still
-generate .NET 10 projects. The libraries support both `net10.0` and `net11.0`.
+generate .NET 10 projects with Blazor pages and have no `--Frontend` option. The libraries support both `net10.0` and `net11.0`.
 
 The template provisions:
 
 - Orleans silo + Aspire AppHost preconfigured for Azure Queue streams
 - PostgreSQL container (with migrations project) and Cosmos DB option toggles
 - API service exposing command/query endpoints
-- Blazor UI that consumes the generated API
+- Pages in React (Next.js, the default) or Blazor Server. The browser calls only the server of the pages, which calls the API
 - ServiceDefaults project for health checks, logging, and OpenTelemetry
 
 Template reference: `templates/Sekiban.Dcb.Templates/README.md`.
@@ -48,7 +51,7 @@ Template reference: `templates/Sekiban.Dcb.Templates/README.md`.
 ```
 Contoso.Dcb.Domain/         // Commands, events, tags, projectors, queries
 Contoso.Dcb.ApiService/     // Minimal API endpoints, dependency injection
-Contoso.Dcb.Web/            // Blazor Server UI
+Contoso.Dcb.WebNext/        // React (Next.js) pages, or Contoso.Dcb.Web/ with --Frontend blazor
 Contoso.Dcb.AppHost/        // Aspire orchestration for silo + dependencies
 Contoso.Dcb.ServiceDefaults// Shared hosting extensions
 Contoso.Dcb.Tests/          // Unit/integration tests scaffold
@@ -118,7 +121,7 @@ dotnet restore
 dotnet run --project Contoso.Dcb.AppHost
 ```
 
-The AppHost spins up the silo, API, Blazor frontend, and backing stores. Navigate to the Aspire dashboard to inspect the
+The AppHost spins up the silo, API, pages, and backing stores. Navigate to the Aspire dashboard to inspect the
 orchestrated services.
 
 ## Next Steps

@@ -7,7 +7,7 @@ dotnet build SekibanDcbOrleans.slnx
 dotnet run --project SekibanDcbOrleans.AppHost --launch-profile http
 ```
 
-Use the Aspire dashboard for the API, Blazor Web and database endpoints. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost configures the event store and the separate PostgreSQL MV target; `/api/mv/status`, `/api/mv/students`, `/api/mv/classrooms` and `/api/mv/enrollments` demonstrate the read model. `waitForSortableUniqueId` can wait for a command's position. `/api/weatherforecast-uwmv` demonstrates unsafe-window reads.
+Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost configures the event store and the separate PostgreSQL MV target; `/api/mv/status`, `/api/mv/students`, `/api/mv/classrooms` and `/api/mv/enrollments` demonstrate the read model. `waitForSortableUniqueId` can wait for a command's position. `/api/weatherforecast-uwmv` demonstrates unsafe-window reads.
 
 [DCB 11.2.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.en.md) fixes bugs in commits, storage providers and materialized views ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.ja.md)).
 
@@ -57,14 +57,14 @@ aspire publish    # only writes the Bicep files, to look at them
 aspire destroy    # deletes the whole resource group; read what it lists before you confirm
 ```
 
-| `Shape` | API with Orleans | Pages (Blazor) |
+| `Shape` | API with Orleans | Pages |
 |---|---|---|
 | `aca` (default) | Container Apps | Container Apps |
 | `appservice-api` | App Service | Container Apps |
 
 - `AppServicePlan` is used with `appservice-api` only: `B1` (default), `B2` or `P0v3`. A Basic plan has at most three instances and no autoscaling. Use `B2` or `P0v3` when the API needs more memory.
 - `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
-- Only the Blazor application has a public address. The API is reached inside the virtual network.
+- Only the application with the pages has a public address. The API is reached inside the virtual network.
 - PostgreSQL holds the events and the materialized views, and is reached only through a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role, which the API has through its managed identity.
 - The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`, and look at the prices of the resources before you deploy.
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
@@ -75,6 +75,9 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 - Configure durable storage, clustering, stream delivery and snapshot access for your deployment. Test restart recovery and your multi-silo topology.
 - Keep debug and maintenance routes disabled. If operators need them, explicitly map them behind your own authenticated operator policy, for example `.RequireAuthorization("Operators")`; define the policy and its permissions before exposing routes.
 - Grant only the database and blob permissions required by the configured stores, bootstrap schemas with an appropriate deployment identity, then review runtime schema permissions.
+<!--#if (react) -->
+- Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. `aspire deploy` builds the image of WebNext. Commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start), so that the image gets the same package versions.
+<!--#endif -->
 - Configure the bundled CLI with the same `Sekiban:ServiceId` (environment variable `Sekiban__ServiceId` or CLI user secrets) and store connection as the API. Its SQLite cache path includes the service identity and a keyed hash of the connection settings (connection string, database and PG* environment variables; the key lives in `.cache-key` in the cache root), so a cache is only reused for exactly the connection it was synced from; a password change starts a new cache. The CLI user secrets ID is unique to each generated application. Commands exit with code 1 and write the error to stderr on failure; `delete` and `cache-clear` need `--yes` when stdin is not interactive. The CLI can also read the SQLite event store (`-d sqlite --sqlite-path <ApiService>/events.db`).
 
 ## Design guidance

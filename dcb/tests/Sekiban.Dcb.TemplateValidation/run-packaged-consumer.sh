@@ -224,6 +224,9 @@ template_specs=(
   'sekiban-dcb-decider|TemplateDecider|SekibanDcbDecider.slnx'
   'sekiban-dcb-decider-aws|TemplateDeciderAws|SekibanDcbDeciderAws.slnx'
   # The test projects are the same for both page applications, so they run only above.
+  'sekiban-dcb-orleans|TemplateOrleansBlazor|SekibanDcbOrleans.slnx|--Frontend blazor --IncludeTests false'
+  'sekiban-dcb-orleans-withoutresult|TemplateWithoutResultBlazor|SekibanDcbOrleans.slnx|--Frontend blazor --IncludeTests false'
+  'sekiban-dcb-orleans-aws|TemplateWithoutResultAwsBlazor|SekibanDcbOrleansAws.slnx|--Frontend blazor --IncludeTests false'
   'sekiban-dcb-decider|TemplateDeciderBlazor|SekibanDcbDecider.slnx|--Frontend blazor --IncludeTests false'
   'sekiban-dcb-decider-aws|TemplateDeciderAwsBlazor|SekibanDcbDeciderAws.slnx|--Frontend blazor --IncludeTests false'
 )

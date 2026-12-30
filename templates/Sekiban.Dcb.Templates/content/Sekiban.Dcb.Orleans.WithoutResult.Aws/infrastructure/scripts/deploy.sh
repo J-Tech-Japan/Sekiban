@@ -120,8 +120,19 @@ build_and_push "API" \
     "$PROJECT_ROOT/SekibanDcbOrleansAws.ApiService/Dockerfile" \
     "$API_REPO"
 
+#if (react)
+# The Dockerfile of the pages runs `npm ci`, which needs the lock file.
+if [[ ! -f "$PROJECT_ROOT/SekibanDcbOrleansAws.WebNext/package-lock.json" ]]; then
+    (cd "$PROJECT_ROOT/SekibanDcbOrleansAws.WebNext" && npm install --package-lock-only --ignore-scripts)
+fi
+#endif
 build_and_push "Web" \
+#if (react)
+    "$PROJECT_ROOT/SekibanDcbOrleansAws.WebNext/Dockerfile" \
+#endif
+#if (blazor)
     "$PROJECT_ROOT/SekibanDcbOrleansAws.Web/Dockerfile" \
+#endif
     "$WEB_REPO"
 echo ""
 

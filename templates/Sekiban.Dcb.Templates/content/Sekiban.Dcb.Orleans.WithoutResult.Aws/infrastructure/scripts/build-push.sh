@@ -60,8 +60,19 @@ if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
 fi
 
 if [[ "$SERVICE" = "web" || "$SERVICE" = "all" ]]; then
+#if (react)
+    # The Dockerfile runs `npm ci`, which needs the lock file.
+    if [[ ! -f "$PROJECT_ROOT/SekibanDcbOrleansAws.WebNext/package-lock.json" ]]; then
+        (cd "$PROJECT_ROOT/SekibanDcbOrleansAws.WebNext" && npm install --package-lock-only --ignore-scripts)
+    fi
+#endif
     build_and_push "Web" \
+#if (react)
+        "$PROJECT_ROOT/SekibanDcbOrleansAws.WebNext/Dockerfile" \
+#endif
+#if (blazor)
         "$PROJECT_ROOT/SekibanDcbOrleansAws.Web/Dockerfile" \
+#endif
         "${PREFIX}-web-${ENV}"
 fi
 

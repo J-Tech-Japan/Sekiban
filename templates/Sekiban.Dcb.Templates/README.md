@@ -30,7 +30,7 @@ Azure テンプレートは `aspire deploy` でデプロイします。すべて
 dotnet new sekiban-dcb-orleans -n YourProjectName
 ```
 
-Decider の 2 つのテンプレートは、画面のアプリケーションを `--Frontend` で選べます。機能は同じで、どちらもブラウザーは画面のサーバーだけを呼び、API はそのサーバーが呼びます (BFF)。
+どのテンプレートも、画面のアプリケーションを `--Frontend` で選べます。機能は同じで、どちらもブラウザーは画面のサーバーだけを呼び、API はそのサーバーが呼びます (BFF)。
 
 | `--Frontend` | 画面 |
 |---|---|
@@ -38,15 +38,17 @@ Decider の 2 つのテンプレートは、画面のアプリケーションを
 | `blazor` | Blazor Server |
 
 ```bash
-dotnet new sekiban-dcb-decider -n YourProjectName --Frontend blazor
+dotnet new sekiban-dcb-orleans -n YourProjectName --Frontend blazor
 ```
+
+11.2.1 までの `sekiban-dcb-orleans`、`sekiban-dcb-orleans-withoutresult`、`sekiban-dcb-orleans-aws` は、常に Blazor の画面を生成しました。同じものが必要なときは `--Frontend blazor` を指定してください。React の画面には Node.js 20 以降と npm が必要です。
 
 プロジェクト名には、`Program` などの C# の型名を使用しないでください。
 
 各テンプレートに共通して含まれるもの:
 
 - Orleans クラスタ + .NET Aspire AppHost
-- API Service / 画面 (Blazor Server。Decider は React か Blazor を選択) / ServiceDefaults
+- API Service / 画面 (React か Blazor を選択) / ServiceDefaults
 - ドメインモデルとマルチプロジェクション、マテリアライズドビュー
 - ユニットテストプロジェクト (`--IncludeTests false` で除外可能)
 
