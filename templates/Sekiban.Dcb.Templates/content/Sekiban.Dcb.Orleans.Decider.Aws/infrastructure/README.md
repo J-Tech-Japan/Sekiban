@@ -24,14 +24,14 @@ The materialized views are in the database `DcbMaterializedViewPostgres` on the 
 | Service | Purpose |
 |---------|---------|
 | CloudFront | HTTPS entrance with caching disabled. A CloudFront function answers 403 to addresses outside `access.allowedCidrs` |
-| ALB | Load balancer for the WebNext service. It is internal: only CloudFront reaches it, through a VPC origin |
+| ALB | Load balancer for the service with the pages. It is internal: only CloudFront reaches it, through a VPC origin |
 | RDS PostgreSQL | Orleans cluster membership and reminders, and the materialized views; grain state is in memory |
 | DynamoDB | DCB Event Store (auto-created by app) |
 | SQS | Provisioned but unused by the application; streams are in memory |
 | S3 | Snapshot Offload |
 | ECS Fargate (API) | Orleans Silos + REST API (internal only) |
-| ECS Fargate (WebNext) | Next.js Frontend (external) |
-| Cloud Map | Internal Service Discovery (WebNext → API) |
+| ECS Fargate (Web) | The pages (external) |
+| Cloud Map | Internal Service Discovery (pages → API) |
 
 **RDS storage encryption:** the stack creates RDS storage encrypted. AWS cannot encrypt an existing DB instance in place, so adding `storageEncrypted: true` to a stack deployed without it replaces the database with an empty one. Before you deploy the change, take a manual snapshot and plan the restore, or leave the setting out for that stack.
 
@@ -56,7 +56,7 @@ The script bootstraps CDK, creates the ECR repositories, builds and pushes the c
 | `region` | The AWS region |
 | `access.allowedCidrs` | **Required.** The IPv4 and IPv6 ranges that may use the application, for example `["203.0.113.7/32"]`. The deployment stops when it is empty |
 | `alb.certificateArn`, `alb.domainName` | Optional. An ACM certificate in the same region, and a name in it. CloudFront then connects to the ALB with HTTPS. Without them the connection inside the VPC is HTTP |
-| `ecs`, `webnext` | Size and number of the tasks of the API and of WebNext |
+| `ecs`, `web` | Size and number of the tasks of the API and of the pages |
 
 ### Scripts
 
@@ -79,7 +79,7 @@ dotnet run
 | Component | Monthly Cost (Est.) |
 |-----------|---------------------|
 | ECS Fargate API | ~$28-40 |
-| ECS Fargate WebNext | ~$8-12 |
+| ECS Fargate Web | ~$8-12 |
 | RDS PostgreSQL | ~$12 |
 | ALB | ~$18-24 |
 | CloudFront | ~$1-5 |

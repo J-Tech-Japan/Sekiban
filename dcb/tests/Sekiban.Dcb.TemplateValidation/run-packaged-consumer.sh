@@ -223,11 +223,15 @@ template_specs=(
   'sekiban-dcb-orleans-aws|TemplateWithoutResultAws|SekibanDcbOrleansAws.slnx'
   'sekiban-dcb-decider|TemplateDecider|SekibanDcbDecider.slnx'
   'sekiban-dcb-decider-aws|TemplateDeciderAws|SekibanDcbDeciderAws.slnx'
+  # The test projects are the same for both page applications, so they run only above.
+  'sekiban-dcb-decider|TemplateDeciderBlazor|SekibanDcbDecider.slnx|--Frontend blazor --IncludeTests false'
+  'sekiban-dcb-decider-aws|TemplateDeciderAwsBlazor|SekibanDcbDeciderAws.slnx|--Frontend blazor --IncludeTests false'
 )
 
 test_project_count=0
 for spec in "${template_specs[@]}"; do
-  IFS='|' read -r short_name output_name _solution_name <<< "$spec"
+  IFS='|' read -r short_name output_name _solution_name options <<< "$spec"
+  read -r -a template_options <<< "$options"
   parent_directory="$work_root/parent-${output_name}"
   output_directory="$parent_directory/$output_name"
   mkdir -p "$parent_directory"
@@ -240,7 +244,7 @@ for spec in "${template_specs[@]}"; do
     '</Project>' > "$parent_directory/Directory.Build.props"
 
   run_net10 new "$short_name" --name "$output_name" --output "$output_directory" \
-    --debug:custom-hive "$template_hive"
+    --debug:custom-hive "$template_hive" ${template_options[@]+"${template_options[@]}"}
   run_net10 "$validator" generated --output "$output_directory" --expected-version "$version" \
     --parent-sentinel "${output_name}-parent-sentinel"
 

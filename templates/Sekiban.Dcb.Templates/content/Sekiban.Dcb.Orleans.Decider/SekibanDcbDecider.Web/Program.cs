@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Components.Web;
 using SekibanDcbOrleans.Web;
 using SekibanDcbOrleans.Web.Components;
 
@@ -7,45 +8,32 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 
 // Add services to the container.
-builder.Services.AddRazorComponents().AddInteractiveServerComponents();
+builder.Services
+    .AddRazorComponents()
+    .AddInteractiveServerComponents()
+    .RegisterPersistentService<ActingUser>(RenderMode.InteractiveServer);
 
-// Add HttpClient for API calls
-builder.Services.AddHttpClient(
-    "ApiService",
-    client =>
+// The browser calls only this server. This server calls the API.
+builder.Services.AddScoped<BrowserTime>();
+builder.Services.AddScoped<ActingUser>();
+builder.Services.AddScoped<UserDirectory>();
+
+var api = new Uri("https+http://apiservice");
+builder.Services.AddHttpClient<WeatherApiClient>(client => client.BaseAddress = api);
+builder.Services.AddHttpClient<StudentApiClient>(client => client.BaseAddress = api);
+builder.Services.AddHttpClient<ClassRoomApiClient>(client => client.BaseAddress = api);
+builder.Services.AddHttpClient<EnrollmentApiClient>(client => client.BaseAddress = api);
+builder.Services.AddHttpClient<MeetingRoomApiClient>(client => client.BaseAddress = api);
+// An event stream stays open, so the time limits for requests do not fit.
+#pragma warning disable EXTEXP0001 // RemoveAllResilienceHandlers is marked as experimental
+builder.Services
+    .AddHttpClient<EventStreamClient>(client =>
     {
-        // Use explicit http endpoint for apiservice
-        client.BaseAddress = new Uri("https+http://apiservice");
-    });
-
-// Add WeatherApiClient
-builder.Services.AddHttpClient<WeatherApiClient>(client =>
-{
-    // Use explicit http endpoint for apiservice
-    client.BaseAddress = new Uri("https+http://apiservice");
-});
-
-// Add StudentApiClient
-builder.Services.AddHttpClient<StudentApiClient>(client =>
-{
-    // Use explicit http endpoint for apiservice
-    client.BaseAddress = new Uri("https+http://apiservice");
-});
-
-// Add ClassRoomApiClient
-builder.Services.AddHttpClient<ClassRoomApiClient>(client =>
-{
-    // Use explicit http endpoint for apiservice
-    client.BaseAddress = new Uri("https+http://apiservice");
-});
-
-// Add EnrollmentApiClient
-builder.Services.AddHttpClient<EnrollmentApiClient>(client =>
-{
-    // Use explicit http endpoint for apiservice
-    client.BaseAddress = new Uri("https+http://apiservice");
-});
-
+        client.BaseAddress = api;
+        client.Timeout = Timeout.InfiniteTimeSpan;
+    })
+    .RemoveAllResilienceHandlers();
+#pragma warning restore EXTEXP0001
 
 var app = builder.Build();
 
@@ -63,6 +51,8 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapRazorComponents<global::SekibanDcbOrleans.Web.Components.App>().AddInteractiveServerRenderMode();
+
+ActingUser.MapEndpoint(app);
 
 app.MapDefaultEndpoints();
 

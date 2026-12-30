@@ -582,18 +582,6 @@ builder.Services.AddScoped<IActorObjectAccessor, OrleansActorObjectAccessor>();
 // Note: TagStatePersistent is not needed when using Orleans as Orleans grains have their own persistence
 // IEventStoreとDbContextFactoryは既にAddSekibanDcbPostgresWithAspireで登録済み
 
-if (builder.Environment.IsDevelopment())
-{
-    // Add CORS services
-    builder.Services.AddCors(options =>
-    {
-        options.AddDefaultPolicy(policy =>
-        {
-            // Allow any origin in development for easier testing
-            policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod();
-        });
-    });
-}
 // Fail-closed startup guard: in Production, refuses to start on a testing executor (always — no override) or a
 // Volatile/Unknown store (Volatile authorisable by name via AllowVolatileStorageInProduction, storage only).
 // Development only logs the banner. Must come AFTER the Sekiban registrations. Contract:
@@ -624,12 +612,6 @@ if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
     app.MapScalarApiReference();
-}
-
-// Use CORS middleware only in development (where AddCors is called)
-if (app.Environment.IsDevelopment())
-{
-    app.UseCors();
 }
 
 // Student endpoints

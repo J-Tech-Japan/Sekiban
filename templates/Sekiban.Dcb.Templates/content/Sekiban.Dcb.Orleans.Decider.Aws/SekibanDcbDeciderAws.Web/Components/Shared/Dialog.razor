@@ -1,0 +1,46 @@
+@* A dialog that is in the page only while it is open. Escape closes it. *@
+<div class="modal d-block bg-dark bg-opacity-50" role="dialog" aria-modal="true" aria-label="@Title" tabindex="-1"
+     @ref="element" @onkeydown="CloseOnEscape">
+    <div class="modal-dialog modal-dialog-scrollable @(Wide ? "modal-xl" : "")">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">@Title</h5>
+                <button type="button" class="btn-close" aria-label="Close" @onclick="OnClose"></button>
+            </div>
+            <div class="modal-body">
+                @ChildContent
+                @if (!string.IsNullOrEmpty(Error))
+                {
+                    <div class="alert alert-danger mt-3 mb-0" role="alert">@Error</div>
+                }
+            </div>
+            <div class="modal-footer">@Buttons</div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private ElementReference element;
+
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+    [Parameter] public bool Wide { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public RenderFragment? Buttons { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await element.FocusAsync();
+        }
+    }
+
+    private Task CloseOnEscape(KeyboardEventArgs args) => args.Key == "Escape" ? OnClose.InvokeAsync() : Task.CompletedTask;
+}

@@ -1,0 +1,456 @@
+@page "/reservations"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IDisposable
+@using System.Globalization
+@inject MeetingRoomApiClient Api
+@inject EventStreamClient Stream
+@inject UserDirectory Directory
+@inject BrowserTime Time
+
+<PageTitle>Reservations</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1>Reservations</h1>
+    <button class="btn btn-primary" disabled="@(reservations is null)" @onclick="() => OpenNew(DateOnly.FromDateTime(Time.Now))">New Reservation</button>
+</div>
+
+@if (loadError is not null)
+{
+    <div class="alert alert-danger" role="alert">@loadError</div>
+}
+
+@if (reservations is null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <div class="row g-3 mb-3">
+        @if (Directory.IsAdmin)
+        {
+            <div class="col"><CountCard Label="Total Reservations" Count="reservations.Length" OnClick="@(() => OpenList("All Reservations", _ => true))"/></div>
+            <div class="col"><CountCard Label="Confirmed" Count="@reservations.Count(item => item.Status == "Confirmed")" OnClick="@(() => OpenList("Confirmed Reservations", item => item.Status == "Confirmed"))"/></div>
+            <div class="col"><CountCard Label="Pending" Count="reservations.Count(item => item.IsPending)" OnClick="@(() => OpenList("Pending Reservations", item => item.IsPending))"/></div>
+        }
+        <div class="col"><CountCard Label="My Reservations" Count="Upcoming(IsMine).Count" OnClick="@(() => OpenList("My Reservations", IsMine))"/></div>
+    </div>
+
+    <div class="d-flex flex-wrap gap-3 align-items-center mb-2">
+        <strong class="me-auto">@day.ToString(isWeekly ? "MMMM yyyy" : "MMMM d, yyyy", CultureInfo.InvariantCulture)</strong>
+        <label>
+            View:
+            <select class="form-select d-inline-block w-auto" value="@(isWeekly ? "weekly" : "daily")"
+                    @onchange="@(args => isWeekly = args.Value?.ToString() == "weekly")">
+                <option value="weekly">Weekly</option>
+                <option value="daily">Daily</option>
+            </select>
+        </label>
+        <label>
+            Room:
+            <select class="form-select d-inline-block w-auto" @bind="roomFilter" @bind:after="() => LoadAsync()">
+                <option value="">All Rooms</option>
+                @foreach (var room in rooms)
+                {
+                    <option value="@room.RoomId">@room.Name</option>
+                }
+            </select>
+        </label>
+        <div class="btn-group">
+            <button class="btn btn-outline-secondary" aria-label="Previous" @onclick="() => Move(-1)">‹</button>
+            <button class="btn btn-outline-secondary" @onclick="() => day = DateOnly.FromDateTime(Time.Now)">Today</button>
+            <button class="btn btn-outline-secondary" aria-label="Next" @onclick="() => Move(1)">›</button>
+        </div>
+        @if (!isWeekly)
+        {
+            <input class="form-control w-auto" type="date" aria-label="Date" @bind="day"/>
+        }
+    </div>
+
+    <div class="overflow-x-auto mb-2">
+        <table class="table table-bordered calendar">
+            <thead>
+            <tr>
+                <th class="time">Time</th>
+                @foreach (var column in Columns())
+                {
+                    <th class="text-center @(column.IsToday ? "table-primary" : "")">@column.Title<div class="fw-normal small">@column.Subtitle</div></th>
+                }
+            </tr>
+            </thead>
+            <tbody>
+            @{ var columns = Columns(); }
+            @foreach (var slot in ReservationCalendar.Slots)
+            {
+                <tr>
+                    <td>@slot.ToString("HH:mm", CultureInfo.InvariantCulture)</td>
+                    @foreach (var column in columns)
+                    {
+                        <td class="slot" @onclick="() => OpenSlot(column, slot)">
+                            @foreach (var (item, style) in column.Calendar.Blocks(slot))
+                            {
+                                <button type="button" class="block @item.Status.ToLowerInvariant()" style="@style" @key="item.ReservationId"
+                                        @onclick="() => OpenDetails(item)" @onclick:stopPropagation="true">
+                                    <strong>@item.Purpose</strong>
+                                    @if (isWeekly && roomFilter is null)
+                                    {
+                                        <span>@RoomName(item.RoomId)</span>
+                                    }
+                                    <span>@item.Organizer</span>
+                                </button>
+                            }
+                            @if (column.Calendar.Hidden(slot) is > 0 and var hidden)
+                            {
+                                <button type="button" class="hidden-count badge text-bg-secondary" @onclick:stopPropagation="true"
+                                        @onclick="@(() => OpenList($"Reservations at {column.Title} {slot:HH:mm}", null, column.Calendar.At(slot)))">
+                                    +@hidden
+                                </button>
+                            }
+                        </td>
+                    }
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    <p class="small"><span class="legend confirmed">Confirmed</span> <span class="legend held">Held (Pending)</span> <span class="legend draft">Draft</span></p>
+}
+
+@if (dialog == DialogKind.New)
+{
+    var room = rooms.FirstOrDefault(candidate => candidate.RoomId == newRoomId);
+    <Dialog Title="New Reservation" Error="@error" OnClose="Close">
+        <ChildContent>
+            <form id="reservation-form" @onsubmit="ReserveAsync">
+                <label class="form-label" for="new-room">Room *</label>
+                <select id="new-room" class="form-select mb-3" required @bind="newRoomId" @bind:after="() => newEquipment.Clear()">
+                    <option value="">Select a room...</option>
+                    @foreach (var candidate in rooms.Where(candidate => candidate.IsActive))
+                    {
+                        <option value="@candidate.RoomId">@candidate.Name (Capacity: @candidate.Capacity)</option>
+                    }
+                </select>
+                <div class="row mb-3">
+                    <div class="col"><label class="form-label" for="new-date">Date</label><input id="new-date" class="form-control" type="date" required @bind="startDate"/></div>
+                    <div class="col"><label class="form-label" for="new-start">Start Time</label><input id="new-start" class="form-control" type="time" required @bind="startTime"/></div>
+                    <div class="col"><label class="form-label" for="new-end">End Time</label><input id="new-end" class="form-control" type="time" required @bind="endTime"/></div>
+                </div>
+                <label class="form-label" for="new-purpose">Purpose *</label>
+                <input id="new-purpose" class="form-control mb-3" required placeholder="e.g., Team Meeting, Client Presentation" @bind="purpose"/>
+                @if (room is { Equipment.Length: > 0 })
+                {
+                    <div class="mb-3">
+                        Equipment (optional):
+                        @foreach (var item in room.Equipment)
+                        {
+                            <label class="me-3">
+                                <input class="form-check-input" type="checkbox" checked="@newEquipment.Contains(item)" @onchange="() => Toggle(item)"/> @item
+                            </label>
+                        }
+                    </div>
+                }
+                @if (room is { RequiresApproval: true })
+                {
+                    <label class="form-label" for="new-comment">Approval Request (optional)</label>
+                    <input id="new-comment" class="form-control" placeholder="Reason for approval request" @bind="comment"/>
+                }
+            </form>
+        </ChildContent>
+        <Buttons>
+            <button type="button" class="btn btn-secondary" @onclick="Close">Cancel</button>
+            <button type="submit" form="reservation-form" class="btn btn-primary" disabled="@isBusy">@(isBusy ? "Booking..." : "Book Room")</button>
+        </Buttons>
+    </Dialog>
+}
+else if (dialog == DialogKind.List)
+{
+    <Dialog Title="@listTitle" Wide="true" OnClose="Close">
+        <ChildContent>
+            @if (ListItems() is { Count: > 0 } items)
+            {
+                <table class="table align-middle">
+                    <thead>
+                    <tr><th>Room</th><th>Organizer</th><th>When</th><th>Purpose</th><th>Equipment</th><th>Status</th><th>Approval Request</th><th>Admin Comment</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var item in items)
+                    {
+                        <tr @key="item.ReservationId">
+                            <td>@RoomName(item.RoomId)</td>
+                            <td>@item.Organizer</td>
+                            <td>@When(item)</td>
+                            <td>@item.Purpose</td>
+                            <td>@(item.SelectedEquipment.Length > 0 ? string.Join(", ", item.SelectedEquipment) : "—")</td>
+                            <td><StatusBadge Text="@item.Status"/></td>
+                            <td>@(item.ApprovalRequestComment ?? "—")</td>
+                            <td>@(item.ApprovalDecisionComment ?? "—")</td>
+                            <td><button class="btn btn-sm btn-outline-secondary" @onclick="() => OpenDetails(item)">Details</button></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <p>No reservations found.</p>
+            }
+        </ChildContent>
+        <Buttons><button type="button" class="btn btn-secondary" @onclick="Close">Close</button></Buttons>
+    </Dialog>
+}
+else if (selected is { } reservation)
+{
+    var now = DateTimeOffset.UtcNow;
+    var mayChange = Directory.IsAdmin || IsMine(reservation);
+    <Dialog @key="dialog" Title="@(dialog switch { DialogKind.Cancel => "Cancel Reservation", DialogKind.Reschedule => "Change Time", _ => "Reservation Details" })"
+            Error="@error" OnClose="Close">
+        <ChildContent>
+            <dl class="row mb-0">
+                <dt class="col-4">Status</dt><dd class="col-8"><StatusBadge Text="@reservation.Status"/></dd>
+                <dt class="col-4">Room</dt><dd class="col-8">@RoomName(reservation.RoomId)</dd>
+                <dt class="col-4">When</dt><dd class="col-8">@When(reservation)</dd>
+                <dt class="col-4">Purpose</dt><dd class="col-8">@reservation.Purpose</dd>
+                <dt class="col-4">Organizer</dt><dd class="col-8">@reservation.Organizer</dd>
+                @if (reservation.SelectedEquipment.Length > 0)
+                {
+                    <dt class="col-4">Equipment</dt><dd class="col-8">@string.Join(", ", reservation.SelectedEquipment)</dd>
+                }
+                @if (reservation.ApprovalRequestComment is { } request)
+                {
+                    <dt class="col-4">Approval request</dt><dd class="col-8">@request</dd>
+                }
+            </dl>
+            @if (dialog == DialogKind.Cancel)
+            {
+                <form id="cancel-form" class="mt-3" @onsubmit="() => SaveAsync(() => Api.CancelAsync(reservation, comment))">
+                    <p>Are you sure you want to cancel this reservation? This action cannot be undone.</p>
+                    <label class="form-label" for="cancel-reason">Cancellation Reason *</label>
+                    <input id="cancel-reason" class="form-control" required placeholder="e.g., Meeting rescheduled" @bind="comment"/>
+                </form>
+            }
+            else if (dialog == DialogKind.Reschedule)
+            {
+                <form id="reschedule-form" class="row g-2 mt-3" @onsubmit="RescheduleAsync">
+                    <p>Move this reservation within the same month. It still counts once toward the monthly limit.</p>
+                    <div class="col-6"><label class="form-label" for="move-start-date">Start date *</label><input id="move-start-date" class="form-control" type="date" required @bind:get="startDate" @bind:set="MoveStartDate"/></div>
+                    <div class="col-6"><label class="form-label" for="move-start-time">Start time *</label><input id="move-start-time" class="form-control" type="time" required @bind="startTime"/></div>
+                    <div class="col-6"><label class="form-label" for="move-end-date">End date *</label><input id="move-end-date" class="form-control" type="date" required @bind="endDate"/></div>
+                    <div class="col-6"><label class="form-label" for="move-end-time">End time *</label><input id="move-end-time" class="form-control" type="time" required @bind="endTime"/></div>
+                </form>
+            }
+            else if (Directory.IsAdmin && reservation is { Status: "Held", RequiresApproval: true })
+            {
+                <label class="form-label" for="decision-comment">Decision comment (optional)</label>
+                <input id="decision-comment" class="form-control" @bind="comment"/>
+            }
+        </ChildContent>
+        <Buttons>
+            <button type="button" class="btn btn-secondary" @onclick="Close">Close</button>
+            @if (dialog == DialogKind.Cancel)
+            {
+                <button type="submit" form="cancel-form" class="btn btn-danger" disabled="@isBusy">Cancel Reservation</button>
+            }
+            else if (dialog == DialogKind.Reschedule)
+            {
+                <button type="submit" form="reschedule-form" class="btn btn-primary" disabled="@isBusy">Change Time</button>
+            }
+            else
+            {
+                @if (Directory.IsAdmin && reservation is { Status: "Held", ApprovalRequestId: { } approvalRequestId })
+                {
+                    <button type="button" class="btn btn-primary" disabled="@isBusy" @onclick="() => SaveAsync(() => Api.DecideAsync(approvalRequestId, true, comment))">Approve</button>
+                    <button type="button" class="btn btn-danger" disabled="@isBusy" @onclick="() => SaveAsync(() => Api.DecideAsync(approvalRequestId, false, comment))">Reject</button>
+                }
+                else if (Directory.IsAdmin && reservation is { Status: "Held", RequiresApproval: false })
+                {
+                    <button type="button" class="btn btn-primary" disabled="@isBusy" @onclick="() => SaveAsync(() => Api.ConfirmAsync(reservation))">Confirm</button>
+                }
+                @if (mayChange && reservation.CanReschedule(now))
+                {
+                    <button type="button" class="btn btn-outline-primary" @onclick="() => OpenReschedule(reservation)">Change time</button>
+                }
+                @if (mayChange && reservation.CanCancel(now))
+                {
+                    <button type="button" class="btn btn-outline-danger" @onclick="() => { dialog = DialogKind.Cancel; comment = string.Empty; error = null; }">Cancel Reservation</button>
+                }
+            }
+        </Buttons>
+    </Dialog>
+}
+
+@code {
+    private enum DialogKind { None, New, List, Details, Cancel, Reschedule }
+
+    private sealed record Column(string Title, string Subtitle, bool IsToday, DateOnly Day, Guid? RoomId, ReservationCalendar Calendar);
+
+    private readonly CancellationTokenSource closed = new();
+    private readonly HashSet<string> newEquipment = [];
+    private RoomItem[] rooms = [];
+    private ReservationItem[]? reservations;
+    private string? loadError;
+    private bool isWeekly = true;
+    private DateOnly day;
+    private Guid? roomFilter;
+
+    private DialogKind dialog;
+    private string? error;
+    private bool isBusy;
+    private ReservationItem? selected;
+    private string listTitle = "";
+    private Func<ReservationItem, bool>? listFilter;
+    private IReadOnlyList<ReservationItem> listOfSlot = [];
+
+    private Guid? newRoomId;
+    private DateOnly startDate, endDate;
+    private TimeOnly startTime, endTime;
+    private string purpose = "", comment = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Directory.Changed += Refresh;
+        await Time.InitializeAsync();
+        day = DateOnly.FromDateTime(Time.Now);
+        await LoadAsync();
+        _ = Stream.FollowAsync("reservations", id => InvokeAsync(async () =>
+        {
+            await LoadAsync(id);
+            StateHasChanged();
+        }), closed.Token);
+    }
+
+    private async Task LoadAsync(string? waitFor = null)
+    {
+        try
+        {
+            rooms = await Api.GetRoomsAsync();
+            reservations = await Api.GetReservationsAsync(roomFilter, waitFor);
+            loadError = null;
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            loadError = exception.Message;
+        }
+    }
+
+    private List<Column> Columns()
+    {
+        var today = DateOnly.FromDateTime(Time.Now);
+        if (!isWeekly)
+        {
+            return [.. rooms.Where(room => roomFilter is null || room.RoomId == roomFilter).Select(room => new Column(
+                room.Name, $"Cap {room.Capacity}", false, day, room.RoomId,
+                new ReservationCalendar(reservations!.Where(item => item.RoomId == room.RoomId), day, Time)))];
+        }
+
+        var monday = day.AddDays(-(((int)day.DayOfWeek + 6) % 7));
+        return [.. Enumerable.Range(0, 7).Select(monday.AddDays).Select(date => new Column(
+            date.ToString("ddd d", CultureInfo.InvariantCulture), "", date == today, date, roomFilter,
+            new ReservationCalendar(reservations!, date, Time)))];
+    }
+
+    private void Move(int direction) => day = day.AddDays(direction * (isWeekly ? 7 : 1));
+
+    private string RoomName(Guid roomId) => rooms.FirstOrDefault(room => room.RoomId == roomId)?.Name ?? "Unknown Room";
+
+    private string When(ReservationItem item) => $"{Time.DateAndTime(item.StartTime)} - {Time.Time(item.EndTime)}";
+
+    private bool IsMine(ReservationItem item) => Directory.Current is { } user && item.OrganizerId == user.UserId;
+
+    private IReadOnlyList<ReservationItem> Upcoming(Func<ReservationItem, bool> filter) =>
+        [.. reservations!.Where(filter).Where(item => item.EndTime >= DateTimeOffset.UtcNow).OrderBy(item => item.StartTime)];
+
+    private IReadOnlyList<ReservationItem> ListItems() => listFilter is null ? listOfSlot : Upcoming(listFilter);
+
+    private void OpenList(string title, Func<ReservationItem, bool>? filter, IReadOnlyList<ReservationItem>? ofSlot = null)
+    {
+        (listTitle, listFilter, listOfSlot, dialog) = (title, filter, ofSlot ?? [], DialogKind.List);
+    }
+
+    private void OpenDetails(ReservationItem item)
+    {
+        (selected, comment, error, dialog) = (item, "", null, DialogKind.Details);
+    }
+
+    private void OpenSlot(Column column, TimeOnly slot)
+    {
+        if (column.Calendar.At(slot).Count == 0)
+        {
+            OpenNew(column.Day, slot, column.RoomId);
+        }
+    }
+
+    private void OpenNew(DateOnly date, TimeOnly? time = null, Guid? roomId = null)
+    {
+        newRoomId = roomId ?? roomFilter;
+        startDate = date;
+        startTime = time ?? new TimeOnly(9, 0);
+        endTime = startTime.AddHours(1);
+        (purpose, comment, error, dialog) = ("", "", null, DialogKind.New);
+        newEquipment.Clear();
+    }
+
+    private void OpenReschedule(ReservationItem item)
+    {
+        var (start, end) = (Time.ToLocal(item.StartTime), Time.ToLocal(item.EndTime));
+        (startDate, startTime) = (DateOnly.FromDateTime(start), TimeOnly.FromDateTime(start));
+        (endDate, endTime) = (DateOnly.FromDateTime(end), TimeOnly.FromDateTime(end));
+        (error, dialog) = (null, DialogKind.Reschedule);
+    }
+
+    /// <summary>Another start date moves the end date by the same number of days.</summary>
+    private void MoveStartDate(DateOnly date)
+    {
+        endDate = endDate.AddDays(date.DayNumber - startDate.DayNumber);
+        startDate = date;
+    }
+
+    private void Toggle(string item)
+    {
+        if (!newEquipment.Remove(item))
+        {
+            newEquipment.Add(item);
+        }
+    }
+
+    private void Close() => (dialog, selected, error) = (DialogKind.None, null, null);
+
+    private Task ReserveAsync() => SaveAsync(() =>
+        newRoomId is { } roomId
+            ? Api.ReserveAsync(
+                roomId,
+                Time.ToUtc(startDate, startTime),
+                Time.ToUtc(startDate, endTime),
+                purpose,
+                newEquipment,
+                string.IsNullOrWhiteSpace(comment) ? null : comment)
+            : throw new ApiException("Select a room."));
+
+    private Task RescheduleAsync() => SaveAsync(() =>
+        Api.RescheduleAsync(selected!, Time.ToUtc(startDate, startTime), Time.ToUtc(endDate, endTime)));
+
+    private async Task SaveAsync(Func<Task<string?>> command)
+    {
+        isBusy = true;
+        error = null;
+        try
+        {
+            var id = await command();
+            Close();
+            await LoadAsync(id);
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            error = exception.Message;
+        }
+
+        isBusy = false;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Directory.Changed -= Refresh;
+        closed.Cancel();
+        closed.Dispose();
+    }
+}

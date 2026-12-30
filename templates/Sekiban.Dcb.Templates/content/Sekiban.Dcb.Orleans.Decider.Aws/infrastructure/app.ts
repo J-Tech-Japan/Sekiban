@@ -18,7 +18,7 @@ if (!imageTag) {
   throw new Error('Pass the tag of the container images: -c imageTag=<tag>. scripts/deploy.sh does this.');
 }
 
-for (const section of ['region', 'vpc', 'rds', 'ecs', 'webnext', 'orleans', 'dynamodb', 'sqs', 's3']) {
+for (const section of ['region', 'vpc', 'rds', 'ecs', 'web', 'orleans', 'dynamodb', 'sqs', 's3']) {
   if (!config[section]) {
     throw new Error(`"${section}" is missing in ${configPath}.`);
   }

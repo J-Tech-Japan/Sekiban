@@ -1,0 +1,38 @@
+@implements IDisposable
+@inject MeetingRoomApiClient Api
+@inject ActingUser ActingUser
+@inject UserDirectory Directory
+@inject NavigationManager Navigation
+
+<form class="d-flex align-items-center gap-2 small" method="post" action="/acting-user">
+    <AntiforgeryToken/>
+    <input type="hidden" name="returnUrl" value="@Navigation.ToBaseRelativePath(Navigation.Uri)"/>
+    <span class="text-muted d-none d-md-inline">This is not a login. <a class="m-0" href="users">Register a user</a></span>
+    <label class="text-nowrap" for="acting-user">Acting as</label>
+    <select id="acting-user" name="userId" class="form-select form-select-sm" disabled="@(Directory.Users is null)"
+            onchange="this.form.submit()">
+        <option value="">@(Directory.Users is null ? "Loading users..." : "Choose a user")</option>
+        @foreach (var user in Directory.Users ?? [])
+        {
+            <option value="@user.UserId" selected="@(user.UserId == ActingUser.UserId)">
+                @user.DisplayName@(user.IsAdmin ? " (administrator)" : "")
+            </option>
+        }
+    </select>
+</form>
+
+@code {
+    protected override void OnInitialized() => Directory.Changed += Refresh;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await Directory.LoadAsync(Api);
+        }
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Directory.Changed -= Refresh;
+}

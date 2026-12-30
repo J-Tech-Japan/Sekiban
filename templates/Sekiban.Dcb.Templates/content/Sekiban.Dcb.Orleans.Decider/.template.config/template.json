@@ -15,6 +15,18 @@
   "preferNameDirectory": true,
   "guids": ["86ab8d85-7d41-472b-905c-bb7335c6a144", "de180821-cdc3-4caa-b4d3-264001d99ad3"],
   "symbols": {
+    "Frontend": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "react",
+      "description": "The application with the pages. It calls the API from its server; the browser never does",
+      "choices": [
+        { "choice": "react", "description": "React with Next.js" },
+        { "choice": "blazor", "description": "Blazor Server" }
+      ]
+    },
+    "react": { "type": "computed", "value": "Frontend == \"react\"" },
+    "blazor": { "type": "computed", "value": "Frontend == \"blazor\"" },
     "IncludeTests": {
       "type": "parameter",
       "datatype": "bool",
@@ -31,9 +43,13 @@
         ".idea",
         "**/bin/**",
         "**/obj/**",
-        "**/.lake/**"
+        "**/.lake/**",
+        "**/node_modules/**",
+        "**/.next/**"
       ],
       "modifiers": [
+        { "condition": "(!react)", "exclude": [ "SekibanDcbDecider.WebNext/**/*" ] },
+        { "condition": "(!blazor)", "exclude": [ "SekibanDcbDecider.Web/**/*" ] },
         {
           "condition": "(!IncludeTests)",
           "exclude": [

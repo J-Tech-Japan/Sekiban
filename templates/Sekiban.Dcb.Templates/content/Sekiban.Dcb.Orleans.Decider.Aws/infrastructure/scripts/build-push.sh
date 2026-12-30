@@ -2,7 +2,7 @@
 # ============================================================================
 # Build and Push Container Images to ECR
 # ============================================================================
-# Usage: ./build-push.sh [dev|prod] [api|webnext|all] [tag]
+# Usage: ./build-push.sh [dev|prod] [api|web|all] [tag]
 # ============================================================================
 
 set -euo pipefail
@@ -59,14 +59,21 @@ if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
         "${PREFIX}-api-${ENV}"
 fi
 
-if [[ "$SERVICE" = "webnext" || "$SERVICE" = "all" ]]; then
+if [[ "$SERVICE" = "web" || "$SERVICE" = "all" ]]; then
+#if (react)
     # The Dockerfile runs `npm ci`, which needs the lock file.
     if [[ ! -f "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/package-lock.json" ]]; then
         (cd "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext" && npm install --package-lock-only --ignore-scripts)
     fi
-    build_and_push "WebNext" \
+#endif
+    build_and_push "Web" \
+#if (react)
         "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/Dockerfile" \
-        "${PREFIX}-webnext-${ENV}"
+#endif
+#if (blazor)
+        "$PROJECT_ROOT/SekibanDcbDeciderAws.Web/Dockerfile" \
+#endif
+        "${PREFIX}-web-${ENV}"
 fi
 
 echo -e "${GREEN}Done!${NC}"

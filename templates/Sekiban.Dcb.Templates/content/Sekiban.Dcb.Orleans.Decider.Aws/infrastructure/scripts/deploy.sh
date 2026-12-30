@@ -84,7 +84,7 @@ echo ""
 echo -e "${YELLOW}[4/6] Creating ECR repositories...${NC}"
 ECR_URI="${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com"
 API_REPO="${PREFIX}-api-${ENV}"
-WEBNEXT_REPO="${PREFIX}-webnext-${ENV}"
+WEB_REPO="${PREFIX}-web-${ENV}"
 
 create_ecr_repo() {
     local repo_name=$1
@@ -97,7 +97,7 @@ create_ecr_repo() {
 }
 
 create_ecr_repo "$API_REPO"
-create_ecr_repo "$WEBNEXT_REPO"
+create_ecr_repo "$WEB_REPO"
 echo ""
 
 # Build and push container images
@@ -128,13 +128,20 @@ build_and_push "API" \
     "$PROJECT_ROOT/SekibanDcbDeciderAws.ApiService/Dockerfile" \
     "$API_REPO"
 
-# Build WebNext (Next.js). Its Dockerfile runs `npm ci`, which needs the lock file.
+#if (react)
+# The Dockerfile of the pages runs `npm ci`, which needs the lock file.
 if [[ ! -f "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/package-lock.json" ]]; then
     (cd "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext" && npm install --package-lock-only --ignore-scripts)
 fi
-build_and_push "WebNext" \
+#endif
+build_and_push "Web" \
+#if (react)
     "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/Dockerfile" \
-    "$WEBNEXT_REPO"
+#endif
+#if (blazor)
+    "$PROJECT_ROOT/SekibanDcbDeciderAws.Web/Dockerfile" \
+#endif
+    "$WEB_REPO"
 
 echo ""
 

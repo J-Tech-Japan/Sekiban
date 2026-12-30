@@ -19,5 +19,7 @@
   <!--#if (IncludeTests) -->
   <Project Path="SekibanDcbDeciderAws.Unit\SekibanDcbDeciderAws.Unit.csproj" />
   <!--#endif -->
+  <!--#if (blazor) -->
   <Project Path="SekibanDcbDeciderAws.Web\SekibanDcbDeciderAws.Web.csproj" />
+  <!--#endif -->
 </Solution>

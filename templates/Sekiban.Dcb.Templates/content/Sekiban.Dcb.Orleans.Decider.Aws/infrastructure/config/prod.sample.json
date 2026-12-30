@@ -31,13 +31,12 @@
     "maxCount": 6
   },
 
-  "webnext": {
+  "web": {
     "cpu": 512,
     "memory": 1024,
     "desiredCount": 2,
     "minCount": 1,
-    "maxCount": 4,
-    "httpPort": 3000
+    "maxCount": 4
   },
 
   "orleans": {
