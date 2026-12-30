@@ -44,7 +44,7 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
 fi
 
 # The application has no login, so the stack needs the addresses that may use it.
-if [ "$(jq '(.access.allowedCidrs // []) | length' "$CONFIG_FILE")" = "0" ]; then
+if [[ "$(jq '(.access.allowedCidrs // []) | length' "$CONFIG_FILE")" = "0" ]]; then
     echo -e "${RED}Error: access.allowedCidrs is empty in ${CONFIG_FILE}${NC}"
     echo "Enter the address ranges that may use the application, for example \"203.0.113.7/32\"."
     exit 1

@@ -48,7 +48,7 @@ Commands decide on tag states. Lists come from PostgreSQL tables that are built 
   the list answers when the view contains the change. An event enters a view when it is older than
   `MaterializedView:SafeWindowMs` (1000), so this takes a little more than a second. Without the parameter a list
   answers at once and may be a moment behind. After 10 seconds the API answers 504.
-- **Paging.** `pageNumber` and `pageSize` (default 100) run in SQL, like the filters and the sorting.
+- **Paging.** `pageNumber` and `pageSize` (default 100, at most 1000) run in SQL, like the filters and the sorting.
 - **Changing a view.** The tables can always be built again. When you change what an event does to a row, raise
   `ViewVersion`: the new version builds its own tables from the first event.
 - `/api/views/status` shows how far each view is.

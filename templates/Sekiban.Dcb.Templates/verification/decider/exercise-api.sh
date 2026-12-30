@@ -19,7 +19,7 @@ as() { case $1 in anon) ACT="";; user1) ACT=$U1ID;; user2) ACT=$U2ID;; admin) AC
 # req METHOD PATH [BODY] -> sets CODE, BODY_OUT (retries 503 up to 15x)
 req() {
   local m=$1 p=$2 d=${3:-} i out args=(-q -s -m 60 -w '\n%{http_code}' -X "$1")
-  [ -n "$ACT" ] && args+=(-H "X-Acting-User: $ACT")
+  [[ -n "$ACT" ]] && args+=(-H "X-Acting-User: $ACT")
   [ -n "$d" ] && args+=(-H 'Content-Type: application/json' --data-binary "$d")
   for i in $(seq 1 15); do
     out=$(curl "${args[@]}" "$B$p")
@@ -325,8 +325,8 @@ fi
 # ---------- SSE results ----------
 sleep 3; kill $SSE1 $SSE2 2>/dev/null; wait $SSE1 $SSE2 2>/dev/null
 n1=$(grep -c '^data:' "$P-sse-reservations.txt"); n2=$(grep -c '^data:' "$P-sse-approvals.txt")
-[ "$n1" -gt 0 ] && note PASS "SSE /api/stream/reservations received $n1 events" "$(grep -m1 '^data:' "$P-sse-reservations.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/reservations received no events" "$(head -c 300 "$P-sse-reservations.txt")"
-[ "$n2" -gt 0 ] && note PASS "SSE /api/stream/approvals received $n2 events" "$(grep -m1 '^data:' "$P-sse-approvals.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/approvals received no events" "$(head -c 300 "$P-sse-approvals.txt")"
+[[ "$n1" -gt 0 ]] && note PASS "SSE /api/stream/reservations received $n1 events" "$(grep -m1 '^data:' "$P-sse-reservations.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/reservations received no events" "$(head -c 300 "$P-sse-reservations.txt")"
+[[ "$n2" -gt 0 ]] && note PASS "SSE /api/stream/approvals received $n2 events" "$(grep -m1 '^data:' "$P-sse-approvals.txt" | cut -c1-200)" || note FAIL "SSE /api/stream/approvals received no events" "$(head -c 300 "$P-sse-approvals.txt")"
 
 # ---------- test data (Development only, admin only) ----------
 as anon; check "FAIL test-data without an acting user" 400 POST /api/test-data/generate-rooms

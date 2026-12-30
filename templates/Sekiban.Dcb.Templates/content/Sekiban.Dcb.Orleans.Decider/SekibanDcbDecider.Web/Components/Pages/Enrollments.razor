@@ -185,7 +185,7 @@
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Error loading {list}: {ex.Message}");
+            await Console.Error.WriteLineAsync($"Error loading {list}: {ex.Message}");
             return [];
         }
     }

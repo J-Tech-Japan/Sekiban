@@ -27,7 +27,9 @@ public sealed record ActingUser(Guid UserId, string DisplayName, bool IsAdmin)
 
         // The state of the tag, not the view of the users: it is up to date right after a registration.
         var executor = context.RequestServices.GetRequiredService<ISekibanExecutor>();
-        var state = await executor.GetTagStateAsync(new TagStateId(new UserTag(userId), nameof(UserDirectoryProjector)));
+        var state = await executor.GetTagStateAsync(
+            new TagStateId(new UserTag(userId), nameof(UserDirectoryProjector)),
+            context.RequestAborted);
         return state.Payload is UserDirectoryState.UserDirectoryActive user
             ? new ActingUser(user.UserId, user.DisplayName, user.IsAdmin)
             : throw new BadHttpRequestException($"User {userId} is not registered or not active.");

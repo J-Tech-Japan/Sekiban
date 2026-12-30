@@ -185,7 +185,7 @@ export default function UsersPage() {
                 checked={newUser.isAdmin}
                 onChange={(event) => setNewUser({ ...newUser, isAdmin: event.target.checked })}
               />
-              Administrator
+              <span>Administrator</span>
             </label>
             <Button type="submit" disabled={registerMutation.isPending}>
               Register
