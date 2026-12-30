@@ -51,6 +51,18 @@
 
 **対処**: `Sekiban.Dcb.Postgres.MigrationHost` を実行。接続文字列と権限を確認。
 
+### 起動はしたのに `relation "dcb_events" does not exist` になる
+
+**症状**: `AddSekibanDcbPostgresWithAspire(connectionName)` を使うアプリケーションが正常に起動するのに、書き込みがすべて失敗する。データベースには別のテーブルがあり、`dcb_projection_statuses` だけのことが多い。再起動しても直らない。
+
+**原因**: 11.2.1 までの初期化処理は、テーブルが 1 つもないデータベースにだけイベント用のテーブルを作っていた。hosted service、マテリアライズドビュー、アプリケーション自身などが先にテーブルを作ると、何も作られない。以降のバージョンでは、イベント用のテーブルが 1 つもなければ作成する。
+
+**対処**:
+- バージョンを上げて、アプリケーションを再起動する。
+- 11.2.1 以前では、マイグレーションを 1 回実行する（`Sekiban.Dcb.Postgres.MigrationHost`、または `app.Run()` の前に `await app.MigrateSekibanDcbDatabaseAsync()`）。
+
+テーブルをマイグレーションで管理する場合は、最初の起動より前に実行する。型引数を取るオーバーロードと `AddSekibanDcbPostgres` には初期化処理がなく、常にマイグレーションが必要になる。イベントストアのテーブルか `__EFMigrationsHistory` が 1 つでもあれば、初期化処理は何も変更しない。
+
 ## Cosmos RU 超過
 
 **症状**: 429 (Request rate too large)。
