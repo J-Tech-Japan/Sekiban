@@ -551,9 +551,23 @@ The catch-up timer keeps a running view active even when idle. Set `PollInterval
 collection age so the timer fires before collection. Orleans may collect halted, retired or verify-only views.
 
 After settlement, the grain continues to probe the durable event store without requiring a new stream notification.
-Idle probes run no faster than `max(PollInterval, max(0, SafeWindowMs))`; pending hints and active work use
-`PollInterval`. The default `SafeWindowMs` remains 5000. This adds provider reads while idle and is not an absolute
-latency guarantee. Each tick retains G57's `BatchSize` limit, scalar hint state, single-flight guard and process
+Views follow the stream; the idle probe only finds events whose notification was lost. It runs every
+`MvOptions.IdleProbeInterval`, 60 seconds by default, and no faster than `max(PollInterval, max(0, SafeWindowMs))`.
+Pending hints and active work use `PollInterval`, so the option does not change how fast a notified event is applied.
+A probe that finds an event still inside the safe window is followed by the next one after that shorter interval.
+Up to 11.2.1 the probe always used the shorter interval, 5 seconds by default.
+
+- Each probe reads the event store once per view. On stores that charge per read (Cosmos DB, DynamoDB) a short interval
+  costs money while nobody uses the application.
+- A longer interval delays an event whose notification was lost. An idle grain also notices a change of the active
+  version, generation or target made elsewhere at the next probe, notification or `RefreshAsync`.
+- `IdleProbeInterval = TimeSpan.Zero` gives the interval of 11.2.1.
+- Only the Orleans grain uses the option. The hosted worker has no notifications and reads every `PollInterval`.
+- An unsafe-window view has no notifications either and reads every second when idle. Pass a longer `idleDelay` to its
+  registration, for example `AddSekibanDcbUnsafeWindowMvSqlServer`, on a store that charges per read; new events then
+  appear in the view up to that much later.
+
+The default `SafeWindowMs` remains 5000. The probe is not an absolute latency guarantee. Each tick retains G57's `BatchSize` limit, scalar hint state, single-flight guard and process
 semaphore. Failed reads, unsafe-window waits and permanent or exhausted failures retain their existing distinct
 outcomes and halt diagnostics; an idle probe cannot fabricate successful completion.
 

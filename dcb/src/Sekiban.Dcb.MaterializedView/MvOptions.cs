@@ -16,6 +16,16 @@ public sealed class MvOptions
 
     public int BatchSize { get; set; } = 100;
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    ///     How often a settled Orleans materialized view reads the event store without a stream notification, to find
+    ///     events whose notification was lost. The default is 60 seconds. The read never runs more often than
+    ///     <see cref="PollInterval" /> or <see cref="SafeWindowMs" />, so zero or a negative value means the larger of
+    ///     those two. Views follow the stream; this setting does not change how fast a notified event is applied.
+    ///     The hosted worker has no notifications and uses <see cref="PollInterval" /> only.
+    /// </summary>
+    public TimeSpan IdleProbeInterval { get; set; } = TimeSpan.FromSeconds(60);
+
     public TimeSpan StreamReorderWindow { get; set; } = DefaultStreamReorderWindow;
     public int SafeWindowMs { get; set; } = 5000;
     public int MaxConsecutiveFailuresBeforeStop { get; set; } = 3;

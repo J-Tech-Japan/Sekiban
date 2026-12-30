@@ -228,6 +228,7 @@ public sealed class MaterializedViewPostgresOrleansFixture : IAsyncLifetime
                         options.BatchSize = 100;
                         options.SafeWindowMs = 0;
                         options.PollInterval = TimeSpan.FromMilliseconds(50);
+                        options.IdleProbeInterval = TimeSpan.Zero;
                         options.StreamReorderWindow = TimeSpan.FromSeconds(1);
                     });
                     services.AddMaterializedView<G161StartupProjector>();

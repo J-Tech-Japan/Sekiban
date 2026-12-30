@@ -162,7 +162,7 @@ internal sealed class WindowProcessor<TRow, TConnection>(
             resume = await tables.ReadOrSeedAsync(new WindowSession(tables, connection, null, ct)).ConfigureAwait(false);
         }
         var since = string.IsNullOrEmpty(resume) ? null : new SortableUniqueId(resume);
-        var events = (await store.ReadAllSerializableEventsAsync(since).ConfigureAwait(false)).Take(limit).ToList();
+        var events = (await store.ReadAllSerializableEventsAsync(since, limit).ConfigureAwait(false)).Take(limit).ToList();
         if (events.Count == 0) return 0;
         var prepared = _external is null ? null : await MvExternalValues.PrepareAsync(
             events.Select(item => item.ToEvent(types)).Where(ev => projector.GetProjectionKey(ev) is not null),
