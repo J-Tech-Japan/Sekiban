@@ -22,10 +22,11 @@ public class OrleansSchemaInitializer
     {
         _logger.LogInformation("Checking Orleans schema...");
 
-        await using var connection = new NpgsqlConnection(connectionString);
+        // Several tasks can start at the same time. Without pooling, closing the connection releases the lock.
+        var unpooled = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+        await using var connection = new NpgsqlConnection(unpooled.ConnectionString);
         await connection.OpenAsync(cancellationToken);
 
-        // Several tasks can start at the same time. The lock is released with the connection.
         await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_lock(7304913)", connection))
         {
             await lockCommand.ExecuteNonQueryAsync(cancellationToken);
