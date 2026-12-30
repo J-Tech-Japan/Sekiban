@@ -14,19 +14,28 @@ import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import { Construct } from 'constructs';
 
+// A project name can contain a dot, which several AWS resource names do not allow.
+export const awsName = (name: string): string => name.replace(/[^A-Za-z0-9-]/g, '-');
+
 export interface SekibanDynamoDbStackProps extends cdk.StackProps {
   config: any;
   envName: string;
+  imageTag: string;
 }
 
 export class SekibanDynamoDbStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: SekibanDynamoDbStackProps) {
     super(scope, id, props);
 
-    const { config, envName } = props;
+    const { config, envName, imageTag } = props;
+    const prefix = awsName('sekibandcborleansaws');
+    const queuePrefix = awsName(config.sqs.queueNamePrefix);
 
     // Check if HTTPS is enabled for external ALB (certificate ARN provided)
-    const httpsEnabled = config.alb?.certificateArn && config.alb.certificateArn !== '';
+    const httpsEnabled = Boolean(config.alb?.certificateArn);
+    if (httpsEnabled && !config.alb.domainName) {
+      throw new Error('alb.domainName is required with alb.certificateArn: CloudFront connects to the ALB with this name.');
+    }
 
     // ========================================
     // VPC
@@ -85,7 +94,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // RDS PostgreSQL (Orleans Clustering/State/Reminders)
     // ========================================
     const rdsSecret = new secretsmanager.Secret(this, 'RdsSecret', {
-      secretName: `sekibandcborleansaws-${envName}-rds`,
+      secretName: `${prefix}-${envName}-rds`,
       generateSecretString: {
         secretStringTemplate: JSON.stringify({ username: 'orleans' }),
         generateStringKey: 'password',
@@ -127,14 +136,14 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // SQS (Orleans Streams - reserved for future use)
     // ========================================
     const dlq = new sqs.Queue(this, 'OrleansDlq', {
-      queueName: `${config.sqs.queueNamePrefix}-dlq`,
+      queueName: `${queuePrefix}-dlq`,
       retentionPeriod: cdk.Duration.days(14),
     });
 
     const sqsQueues: sqs.Queue[] = [];
     for (let i = 0; i < config.sqs.queueCount; i++) {
       const queue = new sqs.Queue(this, `OrleansQueue${i}`, {
-        queueName: `${config.sqs.queueNamePrefix}-${i}`,
+        queueName: `${queuePrefix}-${i}`,
         visibilityTimeout: cdk.Duration.seconds(config.sqs.visibilityTimeoutSec),
         retentionPeriod: cdk.Duration.days(config.sqs.messageRetentionDays),
         deadLetterQueue: {
@@ -149,7 +158,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // S3 (Snapshots)
     // ========================================
     const snapshotBucket = new s3.Bucket(this, 'SnapshotBucket', {
-      bucketName: `${config.s3.snapshotBucketName}-${this.account}`,
+      bucketName: `${awsName(config.s3.snapshotBucketName)}-${this.account}`,
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       removalPolicy: envName === 'prod' ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
@@ -159,8 +168,8 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // ========================================
     // ECR Repositories (use existing or create new)
     // ========================================
-    const apiEcrRepoName = `sekibandcborleansaws-api-${envName}`;
-    const webEcrRepoName = `sekibandcborleansaws-web-${envName}`;
+    const apiEcrRepoName = `${prefix}-api-${envName}`;
+    const webEcrRepoName = `${prefix}-web-${envName}`;
 
     // Try to use existing repositories first (for cases where images are pre-pushed)
     // If not found, CDK will create new ones
@@ -172,13 +181,13 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // ========================================
     const cluster = new ecs.Cluster(this, 'Cluster', {
       vpc,
-      clusterName: `sekibandcborleansaws-${envName}`,
+      clusterName: `${prefix}-${envName}`,
       containerInsights: true,
     });
 
     // Cloud Map namespace for service discovery
     const namespace = new servicediscovery.PrivateDnsNamespace(this, 'Namespace', {
-      name: `sekibandcborleansaws-${envName}.internal`,
+      name: `${prefix}-${envName}.internal`,
       vpc,
     });
 
@@ -186,13 +195,13 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // Log Groups
     // ========================================
     const apiLogGroup = new logs.LogGroup(this, 'ApiLogGroup', {
-      logGroupName: `/ecs/sekibandcborleansaws-api-${envName}`,
+      logGroupName: `/ecs/${prefix}-api-${envName}`,
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
     const webLogGroup = new logs.LogGroup(this, 'WebLogGroup', {
-      logGroupName: `/ecs/sekibandcborleansaws-web-${envName}`,
+      logGroupName: `/ecs/${prefix}-web-${envName}`,
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
@@ -243,7 +252,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     apiTaskDefinition.addContainer('ApiService', {
-      image: ecs.ContainerImage.fromEcrRepository(apiEcrRepo, 'latest'),
+      image: ecs.ContainerImage.fromEcrRepository(apiEcrRepo, imageTag),
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: 'api',
         logGroup: apiLogGroup,
@@ -263,7 +272,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
         'DynamoDb__TagsTableName': `${config.dynamodb.eventsTableName}-tags`,
         'DynamoDb__ProjectionStatesTableName': `${config.dynamodb.eventsTableName}-projections`,
         'S3BlobStorage__BucketName': snapshotBucket.bucketName,
-        'Sqs__QueuePrefix': config.sqs.queueNamePrefix,
+        'Sqs__QueuePrefix': queuePrefix,
         'Sqs__QueueCount': config.sqs.queueCount.toString(),
       },
       secrets: {
@@ -294,10 +303,10 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     // API service URL via Cloud Map (internal HTTP communication)
-    const apiServiceUrl = `http://apiservice.sekibandcborleansaws-${envName}.internal:${config.orleans.httpPort}`;
+    const apiServiceUrl = `http://apiservice.${prefix}-${envName}.internal:${config.orleans.httpPort}`;
 
     webTaskDefinition.addContainer('WebService', {
-      image: ecs.ContainerImage.fromEcrRepository(webEcrRepo, 'latest'),
+      image: ecs.ContainerImage.fromEcrRepository(webEcrRepo, imageTag),
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: 'web',
         logGroup: webLogGroup,
@@ -329,6 +338,8 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       port: config.web.httpPort,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
+      // Blazor Server keeps the state of a browser session in one task.
+      stickinessCookieDuration: cdk.Duration.hours(8),
       healthCheck: {
         path: '/health',
         interval: cdk.Duration.seconds(30),
@@ -393,7 +404,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     apiService.node.addDependency(rdsInstance);
 
     // API service is internal only - no external ALB attachment
-    // Access via Cloud Map: apiservice.sekibandcborleansaws-{env}.internal
+    // Access via Cloud Map: apiservice.${prefix}-{env}.internal
 
     // API Auto Scaling
     const apiScaling = apiService.autoScaleTaskCount({
@@ -442,14 +453,22 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // ========================================
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
       defaultBehavior: {
-        origin: new origins.HttpOrigin(alb.loadBalancerDnsName, {
-          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-          httpPort: 80,
-        }),
+        // With a certificate the ALB redirects HTTP to HTTPS, so CloudFront must use HTTPS and the name in the certificate.
+        origin: httpsEnabled
+          ? new origins.HttpOrigin(config.alb.domainName, {
+              protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+            })
+          : new origins.HttpOrigin(alb.loadBalancerDnsName, {
+              protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+              httpPort: 80,
+            }),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
-        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+        // CloudFront checks the certificate against the Host header if it forwards that header.
+        originRequestPolicy: httpsEnabled
+          ? cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER
+          : cloudfront.OriginRequestPolicy.ALL_VIEWER,
       },
       // Use PriceClass_100 for lowest cost (US, Canada, Europe only)
       // Change to PriceClass_200 if you need Asia/Pacific edge locations
@@ -476,7 +495,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     new cdk.CfnOutput(this, 'InternalApiEndpoint', {
-      value: `http://apiservice.sekibandcborleansaws-${envName}.internal:${config.orleans.httpPort}`,
+      value: `http://apiservice.${prefix}-${envName}.internal:${config.orleans.httpPort}`,
       description: 'Internal API Endpoint (Cloud Map)',
     });
 

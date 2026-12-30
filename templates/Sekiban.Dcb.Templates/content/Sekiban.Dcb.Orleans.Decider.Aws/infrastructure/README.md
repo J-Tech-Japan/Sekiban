@@ -39,40 +39,33 @@ The local AppHost also supplies a PostgreSQL database for the MV sample. The dep
 
 ## Quick Start
 
-### 1. Install dependencies
+You need the AWS CLI with credentials, Docker with buildx, Node.js 22 or later, and `jq`.
 
 ```bash
-npm install
-```
-
-### 2. Configure
-
-```bash
-cp config/dev.sample.json config/dev.json
-# Edit config/dev.json with your settings
-```
-
-### 3. Build and Push Container Images
-
-```bash
-./scripts/build-push.sh dev all
-```
-
-### 4. Deploy
-
-```bash
+cd infrastructure
+cp config/dev.sample.json config/dev.json   # edit it, see below
 ./scripts/deploy.sh dev
 ```
 
-## Scripts
+The script bootstraps CDK, creates the ECR repositories, builds and pushes the container images with a new tag, and deploys the stack with that tag. The first deployment also creates the databases. Run the same command to deploy a new version of the application. It prints the CloudFront URL at the end. Commit the `package-lock.json` files that npm creates.
+
+**This creates resources that cost money.** To remove them: `npx cdk destroy -c env=dev -c imageTag=none`. The ECR repositories and the DynamoDB tables, which the script and the application create outside the stack, stay. In `prod` the databases and the snapshot bucket stay too.
+
+### Configuration
+
+| Setting | Meaning |
+|---|---|
+| `region` | The AWS region |
+| `auth.initialAdminEmail` | When set, the first start creates an administrator with this address. The password is generated in Secrets Manager; `deploy.sh` prints the command that reads it |
+| `alb.certificateArn`, `alb.domainName` | Optional. An ACM certificate in the same region, and a name in it that points to the ALB with a DNS record. CloudFront then connects to the ALB with HTTPS |
+| `ecs`, `webnext` | Size and number of the tasks of the API and of WebNext |
+
+### Scripts
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/deploy.sh dev` | Deploy to dev environment |
-| `scripts/deploy.sh prod` | Deploy to production environment |
-| `scripts/build-push.sh dev all` | Build and push all container images |
-| `scripts/build-push.sh dev api` | Build and push API service only |
-| `scripts/build-push.sh dev webnext` | Build and push WebNext service only |
+| `scripts/deploy.sh dev` or `prod` | Build, push and deploy |
+| `scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
 
 ## Local Development
 
@@ -96,4 +89,6 @@ dotnet run
 | DynamoDB/S3/SQS | ~$0-10 |
 | **Total** | **~$79-115** |
 
-Before deploying the API, supply `Jwt__SecretKey` (at least 32 characters) from a secret store. For Azure, add an App Service Key Vault reference or a Container Apps secret reference to that environment variable; for ECS, add a Secrets Manager reference in the task definition's `secrets`. The shipped infrastructure does not provision this secret. Startup fails without it. Sample users are created only in Development; to bootstrap the first administrator outside Development, also supply `Auth__InitialAdmin__Email` and `Auth__InitialAdmin__Password` from secrets. An existing account is never promoted by this setting. Identity tables and roles are initialized in every environment.
+## Accounts and secrets
+
+The stack generates the JWT signing key in Secrets Manager and passes it to the API as `Jwt__SecretKey`. An application that used another key before has to let its users sign in again. Sample users are created only in Development. With `auth.initialAdminEmail`, the first administrator is created when no administrator exists; an existing account is never promoted by this setting. Identity tables and roles are created in every environment.

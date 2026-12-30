@@ -37,24 +37,32 @@ The local AppHost also supplies a PostgreSQL database for the MV sample. The dep
 
 ## Quick Start
 
-### 1. Install dependencies
+You need the AWS CLI with credentials, Docker with buildx, Node.js 22 or later, and `jq`.
 
 ```bash
-npm install
-```
-
-### 2. Configure
-
-```bash
-cp config/dev.sample.json config/dev.json
-# Edit config/dev.json with your settings
-```
-
-### 3. Deploy
-
-```bash
+cd infrastructure
+cp config/dev.sample.json config/dev.json   # edit it, see below
 ./scripts/deploy.sh dev
 ```
+
+The script bootstraps CDK, creates the ECR repositories, builds and pushes the container images with a new tag, and deploys the stack with that tag. The first deployment also creates the databases. Run the same command to deploy a new version of the application. It prints the CloudFront URL at the end. Commit the `package-lock.json` files that npm creates.
+
+**This creates resources that cost money.** To remove them: `npx cdk destroy -c env=dev -c imageTag=none`. The ECR repositories and the DynamoDB tables, which the script and the application create outside the stack, stay. In `prod` the databases and the snapshot bucket stay too.
+
+### Configuration
+
+| Setting | Meaning |
+|---|---|
+| `region` | The AWS region |
+| `alb.certificateArn`, `alb.domainName` | Optional. An ACM certificate in the same region, and a name in it that points to the ALB with a DNS record. CloudFront then connects to the ALB with HTTPS |
+| `ecs`, `web` | Size and number of the tasks of the API and of Web |
+
+### Scripts
+
+| Script | Purpose |
+|--------|---------|
+| `scripts/deploy.sh dev` or `prod` | Build, push and deploy |
+| `scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
 
 ## Local Development
 

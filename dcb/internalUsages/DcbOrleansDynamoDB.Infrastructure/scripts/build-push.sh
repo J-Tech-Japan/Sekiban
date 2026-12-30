@@ -20,7 +20,7 @@ NC='\033[0m'
 
 ENV="${1:-dev}"
 SERVICE="${2:-all}"
-TAG="${3:-latest}"
+TAG="${3:-$(date -u +%Y%m%d%H%M%S)}"
 
 echo "Environment: ${ENV}"
 echo "Service: ${SERVICE}"
@@ -44,7 +44,6 @@ build_and_push() {
     docker buildx build \
         --platform linux/arm64 \
         --tag "${ECR_URI}/${repo_name}:${TAG}" \
-        --tag "${ECR_URI}/${repo_name}:$(git rev-parse --short HEAD)" \
         --push \
         -f "$dockerfile" \
         "$DCB_ROOT"
@@ -52,16 +51,19 @@ build_and_push() {
     echo -e "${GREEN}Image pushed: ${ECR_URI}/${repo_name}:${TAG}${NC}"
 }
 
-if [ "$SERVICE" = "api" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
     build_and_push "API" \
         "$DCB_ROOT/internalUsages/DcbOrleansDynamoDB.WithoutResult.ApiService/Dockerfile" \
         "sekiban-dynamodb-api-${ENV}"
 fi
 
-if [ "$SERVICE" = "web" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "web" || "$SERVICE" = "all" ]]; then
     build_and_push "Web" \
         "$DCB_ROOT/internalUsages/DcbOrleans.Web/Dockerfile" \
         "sekiban-dynamodb-web-${ENV}"
 fi
 
 echo -e "${GREEN}Done!${NC}"
+if [[ "$SERVICE" = "all" ]]; then
+    echo "To run these images: npx cdk deploy -c env=${ENV} -c imageTag=${TAG}"
+fi

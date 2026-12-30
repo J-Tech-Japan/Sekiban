@@ -18,16 +18,20 @@ import { Construct } from 'constructs';
 export interface SekibanDynamoDbStackProps extends cdk.StackProps {
   config: any;
   envName: string;
+  imageTag: string;
 }
 
 export class SekibanDynamoDbStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: SekibanDynamoDbStackProps) {
     super(scope, id, props);
 
-    const { config, envName } = props;
+    const { config, envName, imageTag } = props;
 
     // Check if HTTPS is enabled for external ALB (certificate ARN provided)
-    const httpsEnabled = config.alb?.certificateArn && config.alb.certificateArn !== '';
+    const httpsEnabled = Boolean(config.alb?.certificateArn);
+    if (httpsEnabled && !config.alb.domainName) {
+      throw new Error('alb.domainName is required with alb.certificateArn: CloudFront connects to the ALB with this name.');
+    }
 
     // ========================================
     // VPC
@@ -244,7 +248,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     apiTaskDefinition.addContainer('ApiService', {
-      image: ecs.ContainerImage.fromEcrRepository(apiEcrRepo, 'latest'),
+      image: ecs.ContainerImage.fromEcrRepository(apiEcrRepo, imageTag),
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: 'api',
         logGroup: apiLogGroup,
@@ -298,7 +302,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     const apiServiceUrl = `http://apiservice.sekiban-${envName}.internal:${config.orleans.httpPort}`;
 
     webTaskDefinition.addContainer('WebService', {
-      image: ecs.ContainerImage.fromEcrRepository(webEcrRepo, 'latest'),
+      image: ecs.ContainerImage.fromEcrRepository(webEcrRepo, imageTag),
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: 'web',
         logGroup: webLogGroup,
@@ -330,6 +334,8 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       port: config.web.httpPort,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
+      // Blazor Server keeps the state of a browser session in one task.
+      stickinessCookieDuration: cdk.Duration.hours(8),
       healthCheck: {
         path: '/health',
         interval: cdk.Duration.seconds(30),
@@ -443,14 +449,22 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // ========================================
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
       defaultBehavior: {
-        origin: new origins.HttpOrigin(alb.loadBalancerDnsName, {
-          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-          httpPort: 80,
-        }),
+        // With a certificate the ALB redirects HTTP to HTTPS, so CloudFront must use HTTPS and the name in the certificate.
+        origin: httpsEnabled
+          ? new origins.HttpOrigin(config.alb.domainName, {
+              protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+            })
+          : new origins.HttpOrigin(alb.loadBalancerDnsName, {
+              protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+              httpPort: 80,
+            }),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
-        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+        // CloudFront checks the certificate against the Host header if it forwards that header.
+        originRequestPolicy: httpsEnabled
+          ? cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER
+          : cloudfront.OriginRequestPolicy.ALL_VIEWER,
       },
       // Use PriceClass_100 for lowest cost (US, Canada, Europe only)
       // Change to PriceClass_200 if you need Asia/Pacific edge locations

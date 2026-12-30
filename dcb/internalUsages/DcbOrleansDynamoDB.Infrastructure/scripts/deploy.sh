@@ -34,9 +34,9 @@ echo ""
 
 # Check config file exists
 CONFIG_FILE="$INFRA_DIR/config/${ENV}.json"
-if [ ! -f "$CONFIG_FILE" ]; then
+if [[ ! -f "$CONFIG_FILE" ]]; then
     echo -e "${RED}Error: Configuration file not found: ${CONFIG_FILE}${NC}"
-    echo "Create it by copying from dev.sample.json"
+    echo "Create it by copying config/${ENV}.sample.json"
     exit 1
 fi
 
@@ -57,7 +57,8 @@ echo ""
 # Install dependencies
 echo -e "${YELLOW}[2/6] Installing dependencies...${NC}"
 cd "$INFRA_DIR"
-npm ci
+# npm creates package-lock.json on the first run. Commit it.
+if [[ -f package-lock.json ]]; then npm ci --ignore-scripts; else npm install --ignore-scripts; fi
 echo ""
 
 # Bootstrap CDK if needed
@@ -94,8 +95,8 @@ echo -e "${YELLOW}[5/6] Building and pushing container images...${NC}"
 echo "Logging in to ECR..."
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$ECR_URI"
 
-TAG="latest"
-GIT_TAG=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# A new tag for each run, so that ECS starts tasks with the new images.
+TAG="$(date -u +%Y%m%d%H%M%S)"
 
 build_and_push() {
     local service_name=$1
@@ -106,7 +107,6 @@ build_and_push() {
     docker buildx build \
         --platform linux/arm64 \
         --tag "${ECR_URI}/${repo_name}:${TAG}" \
-        --tag "${ECR_URI}/${repo_name}:${GIT_TAG}" \
         --push \
         -f "$dockerfile" \
         "$DCB_ROOT"
@@ -125,7 +125,7 @@ echo ""
 # Deploy CDK stack
 echo -e "${YELLOW}[6/6] Deploying CDK infrastructure...${NC}"
 cd "$INFRA_DIR"
-npx cdk deploy -c env="$ENV" --require-approval never
+npx cdk deploy -c env="$ENV" -c imageTag="$TAG" --require-approval never
 
 echo ""
 echo -e "${BOLD}${GREEN}============================================${NC}"

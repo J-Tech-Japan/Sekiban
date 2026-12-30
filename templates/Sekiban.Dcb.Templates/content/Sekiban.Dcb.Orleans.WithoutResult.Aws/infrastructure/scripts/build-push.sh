@@ -18,8 +18,11 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 ENV="${1:-dev}"
+# Same rule as awsName in lib/sekiban-dynamodb-stack.ts
+aws_name() { printf '%s' "$1" | sed 's/[^A-Za-z0-9-]/-/g'; }
+PREFIX="$(aws_name sekibandcborleansaws)"
 SERVICE="${2:-all}"
-TAG="${3:-latest}"
+TAG="${3:-$(date -u +%Y%m%d%H%M%S)}"
 
 echo "Environment: ${ENV}"
 echo "Service: ${SERVICE}"
@@ -43,7 +46,6 @@ build_and_push() {
     docker buildx build \
         --platform linux/arm64 \
         --tag "${ECR_URI}/${repo_name}:${TAG}" \
-        --tag "${ECR_URI}/${repo_name}:$(git rev-parse --short HEAD)" \
         --push \
         -f "$dockerfile" \
         "$PROJECT_ROOT"
@@ -51,16 +53,19 @@ build_and_push() {
     echo -e "${GREEN}Image pushed: ${ECR_URI}/${repo_name}:${TAG}${NC}"
 }
 
-if [ "$SERVICE" = "api" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
     build_and_push "API" \
         "$PROJECT_ROOT/SekibanDcbOrleansAws.ApiService/Dockerfile" \
-        "sekibandcborleansaws-api-${ENV}"
+        "${PREFIX}-api-${ENV}"
 fi
 
-if [ "$SERVICE" = "web" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "web" || "$SERVICE" = "all" ]]; then
     build_and_push "Web" \
         "$PROJECT_ROOT/SekibanDcbOrleansAws.Web/Dockerfile" \
-        "sekibandcborleansaws-web-${ENV}"
+        "${PREFIX}-web-${ENV}"
 fi
 
 echo -e "${GREEN}Done!${NC}"
+if [[ "$SERVICE" = "all" ]]; then
+    echo "To run these images: npx cdk deploy -c env=${ENV} -c imageTag=${TAG}"
+fi
