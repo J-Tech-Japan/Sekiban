@@ -53,19 +53,19 @@ build_and_push() {
     echo -e "${GREEN}Image pushed: ${ECR_URI}/${repo_name}:${TAG}${NC}"
 }
 
-if [ "$SERVICE" = "api" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
     build_and_push "API" \
         "$PROJECT_ROOT/SekibanDcbOrleansAws.ApiService/Dockerfile" \
         "${PREFIX}-api-${ENV}"
 fi
 
-if [ "$SERVICE" = "web" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "web" || "$SERVICE" = "all" ]]; then
     build_and_push "Web" \
         "$PROJECT_ROOT/SekibanDcbOrleansAws.Web/Dockerfile" \
         "${PREFIX}-web-${ENV}"
 fi
 
 echo -e "${GREEN}Done!${NC}"
-if [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "all" ]]; then
     echo "To run these images: npx cdk deploy -c env=${ENV} -c imageTag=${TAG}"
 fi

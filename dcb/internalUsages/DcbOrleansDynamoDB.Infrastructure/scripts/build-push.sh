@@ -51,19 +51,19 @@ build_and_push() {
     echo -e "${GREEN}Image pushed: ${ECR_URI}/${repo_name}:${TAG}${NC}"
 }
 
-if [ "$SERVICE" = "api" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
     build_and_push "API" \
         "$DCB_ROOT/internalUsages/DcbOrleansDynamoDB.WithoutResult.ApiService/Dockerfile" \
         "sekiban-dynamodb-api-${ENV}"
 fi
 
-if [ "$SERVICE" = "web" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "web" || "$SERVICE" = "all" ]]; then
     build_and_push "Web" \
         "$DCB_ROOT/internalUsages/DcbOrleans.Web/Dockerfile" \
         "sekiban-dynamodb-web-${ENV}"
 fi
 
 echo -e "${GREEN}Done!${NC}"
-if [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "all" ]]; then
     echo "To run these images: npx cdk deploy -c env=${ENV} -c imageTag=${TAG}"
 fi

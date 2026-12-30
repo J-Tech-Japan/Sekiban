@@ -37,7 +37,7 @@ echo ""
 
 # Check config file exists
 CONFIG_FILE="$INFRA_DIR/config/${ENV}.json"
-if [ ! -f "$CONFIG_FILE" ]; then
+if [[ ! -f "$CONFIG_FILE" ]]; then
     echo -e "${RED}Error: Configuration file not found: ${CONFIG_FILE}${NC}"
     echo "Create it by copying config/${ENV}.sample.json"
     exit 1
@@ -61,7 +61,7 @@ echo ""
 echo -e "${YELLOW}[2/6] Installing dependencies...${NC}"
 cd "$INFRA_DIR"
 # npm creates package-lock.json on the first run. Commit it.
-if [ -f package-lock.json ]; then npm ci; else npm install; fi
+if [[ -f package-lock.json ]]; then npm ci --ignore-scripts; else npm install --ignore-scripts; fi
 echo ""
 
 # Bootstrap CDK if needed
@@ -122,7 +122,7 @@ build_and_push "API" \
     "$API_REPO"
 
 # Build WebNext (Next.js). Its Dockerfile runs `npm ci`, which needs the lock file.
-if [ ! -f "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/package-lock.json" ]; then
+if [[ ! -f "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/package-lock.json" ]]; then
     (cd "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext" && npm install --package-lock-only --ignore-scripts)
 fi
 build_and_push "WebNext" \

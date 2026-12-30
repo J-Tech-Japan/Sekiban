@@ -53,15 +53,15 @@ build_and_push() {
     echo -e "${GREEN}Image pushed: ${ECR_URI}/${repo_name}:${TAG}${NC}"
 }
 
-if [ "$SERVICE" = "api" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "api" || "$SERVICE" = "all" ]]; then
     build_and_push "API" \
         "$PROJECT_ROOT/SekibanDcbDeciderAws.ApiService/Dockerfile" \
         "${PREFIX}-api-${ENV}"
 fi
 
-if [ "$SERVICE" = "webnext" ] || [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "webnext" || "$SERVICE" = "all" ]]; then
     # The Dockerfile runs `npm ci`, which needs the lock file.
-    if [ ! -f "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/package-lock.json" ]; then
+    if [[ ! -f "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext/package-lock.json" ]]; then
         (cd "$PROJECT_ROOT/SekibanDcbDeciderAws.WebNext" && npm install --package-lock-only --ignore-scripts)
     fi
     build_and_push "WebNext" \
@@ -70,6 +70,6 @@ if [ "$SERVICE" = "webnext" ] || [ "$SERVICE" = "all" ]; then
 fi
 
 echo -e "${GREEN}Done!${NC}"
-if [ "$SERVICE" = "all" ]; then
+if [[ "$SERVICE" = "all" ]]; then
     echo "To run these images: npx cdk deploy -c env=${ENV} -c imageTag=${TAG}"
 fi

@@ -1,6 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { SekibanDynamoDbStack, awsName } from './lib/sekiban-dynamodb-stack';
 
 const app = new cdk.App();
@@ -24,9 +24,11 @@ for (const section of ['region', 'vpc', 'rds', 'ecs', 'webnext', 'orleans', 'dyn
   }
 }
 
-new SekibanDynamoDbStack(app, awsName(`SekibanDcbDeciderAws-${envName}`), {
+const stack = new SekibanDynamoDbStack(app, awsName(`SekibanDcbDeciderAws-${envName}`), {
   config,
   envName,
   imageTag,
   env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: config.region },
 });
+
+cdk.Tags.of(stack).add('environment', envName);
