@@ -102,7 +102,6 @@ internal static class AzureDeployment
             .PublishAsAzureAppServiceWebsite((infrastructure, site) =>
             {
                 site.SiteConfig.VnetPrivatePortsCount = 2;
-                site.SiteConfig.IsVnetRouteAllEnabled = true;
                 site.SiteConfig.IsAlwaysOn = true;
                 site.SiteConfig.HealthCheckPath = "/health";
                 site.PublicNetworkAccess = "Disabled";
