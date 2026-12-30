@@ -45,6 +45,8 @@ Meeting-room rules: creating and updating rooms, confirming and rejecting reserv
 
 ## Before production
 
+> **Azure:** the files in `infrastructure/azure_*` still configure a .NET 10 runtime. Change it to .NET 11 before you use them, or this application does not start there.
+
 If the auth database cannot be initialized, `/health` stays unhealthy and the instance must be restarted. The shipped Azure Container Apps definition restarts it through its startup probe; the shipped App Service definitions configure no health probe, and a local run is not restarted.
 
 - Set and keep `Sekiban:ServiceId` stable. Its default is `sekiban-app`; it partitions events, projections, streams and materialized views. Use a distinct identity when applications share a backend. `Orleans:ServiceId` is a separate cluster setting. For a project generated earlier with data under `default`, retain its existing identity.
