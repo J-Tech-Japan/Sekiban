@@ -144,14 +144,19 @@ public class ReservationStateMachineTests
         }
         Assert.That(await StateNameAsync(executor, store), Is.EqualTo(state), "arranged state");
 
-        // Without a pending request, give a decision its own, so that it is refused because of the reservation.
+        // Without a pending request, a decision is refused twice: first because the request is not pending, and
+        // then, with a pending request of its own, because of the reservation.
         var approvalId = await ApprovalIdAsync(store);
         if (!state.Contains("/Pending/", StringComparison.Ordinal))
         {
+            var existingId = approvalId;
             approvalId = Guid.CreateVersion7();
             if (command.StartsWith(nameof(RecordApprovalDecision), StringComparison.Ordinal)
                 || command == nameof(RejectReservation))
             {
+                var count = (await store.ReadAllEventsAsync()).Count();
+                Assert.ThrowsAsync<CommandRejectedException>(() => Commands[command](executor, existingId));
+                Assert.That((await store.ReadAllEventsAsync()).Count(), Is.EqualTo(count), "a refused decision writes nothing");
                 await executor.ExecuteAsync(new SeedApproval(approvalId));
             }
         }

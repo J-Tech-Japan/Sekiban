@@ -4,6 +4,7 @@ using Dcb.MeetingRoomModels.States.UserDirectory;
 using Dcb.MeetingRoomModels.States.UserMonthlyReservation;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
+using Sekiban.Dcb.Tags;
 
 namespace Dcb.EventSource.MeetingRoom.Reservation;
 
@@ -34,11 +35,18 @@ internal static class ReservationCreationRules
     /// </param>
     internal static async Task ValidateAsync(ICommandContext context, Guid organizerId, DateTime startTime, bool organizerIsAdmin)
     {
+        // Nobody reserves with a deactivated account, not even an administrator.
+        var organizer = (await context.GetStateAsync<UserDirectoryProjector>(new UserTag(organizerId))).Payload;
+        if (organizer is UserDirectoryState.UserDirectoryDeactivated)
+        {
+            throw new CommandRejectedException("User is deactivated.");
+        }
+
         if (!organizerIsAdmin)
         {
             ValidateReservationMonth(startTime, DateTime.UtcNow);
 
-            var monthlyLimit = await GetMonthlyReservationLimitAsync(context, organizerId);
+            var monthlyLimit = GetMonthlyReservationLimit(organizer);
             var monthTag = UserMonthlyReservationTag.FromStartTime(organizerId, startTime);
             var monthlyStateTyped = await context.GetStateAsync<UserMonthlyReservationProjector>(monthTag);
             var monthlyState = monthlyStateTyped.Payload as UserMonthlyReservationState ?? UserMonthlyReservationState.Empty;
@@ -49,15 +57,11 @@ internal static class ReservationCreationRules
         }
     }
 
-    private static async Task<int> GetMonthlyReservationLimitAsync(ICommandContext context, Guid userId)
+    private static int GetMonthlyReservationLimit(ITagStatePayload organizer)
     {
-        var directoryState = await context.GetStateAsync<UserDirectoryProjector>(new UserTag(userId));
-        var limit = directoryState.Payload switch
-        {
-            UserDirectoryState.UserDirectoryActive active => active.MonthlyReservationLimit,
-            UserDirectoryState.UserDirectoryDeactivated => throw new CommandRejectedException("User is deactivated."),
-            _ => UserDirectoryState.DefaultMonthlyReservationLimit
-        };
+        var limit = organizer is UserDirectoryState.UserDirectoryActive active
+            ? active.MonthlyReservationLimit
+            : UserDirectoryState.DefaultMonthlyReservationLimit;
 
         if (limit <= 0)
         {
