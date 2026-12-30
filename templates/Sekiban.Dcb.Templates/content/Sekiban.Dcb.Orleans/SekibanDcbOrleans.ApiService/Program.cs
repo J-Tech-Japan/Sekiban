@@ -1,6 +1,5 @@
 using Sekiban.Dcb.Orleans.ServiceId;
 using SekibanDcbOrleans.ApiService;
-using System.Net;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
@@ -218,9 +217,8 @@ builder.UseOrleans(config =>
                 {
                     options.Configure<IServiceProvider>((queueOptions, sp) =>
                     {
-                        queueOptions.QueueServiceClient = new QueueServiceClient(
-                            builder.Configuration.GetConnectionString("DcbOrleansQueue") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:DcbOrleansQueue is missing."));
+                        queueOptions.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue") ??
+                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansQueue was not resolved.");
                         queueOptions.QueueNames =
                         [
                             "dcborleans-eventstreamprovider-0",
@@ -250,9 +248,8 @@ builder.UseOrleans(config =>
                 {
                     options.Configure<IServiceProvider>((queueOptions, sp) =>
                     {
-                        queueOptions.QueueServiceClient = new QueueServiceClient(
-                            builder.Configuration.GetConnectionString("DcbOrleansQueue") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:DcbOrleansQueue is missing."));
+                        queueOptions.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue") ??
+                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansQueue was not resolved.");
                         queueOptions.QueueNames =
                         [
                             "dcborleans-queue-0",
@@ -425,17 +422,7 @@ builder.UseOrleans(config =>
                 });
     }
 
-    // Check for VNet IP Address from environment variable APP Service specific setting
-    if (!string.IsNullOrWhiteSpace(builder.Configuration["WEBSITE_PRIVATE_IP"]) &&
-        !string.IsNullOrWhiteSpace(builder.Configuration["WEBSITE_PRIVATE_PORTS"]))
-    {
-        // Get IP and ports from environment variables
-        var ip = IPAddress.Parse(builder.Configuration["WEBSITE_PRIVATE_IP"]!);
-        var ports = builder.Configuration["WEBSITE_PRIVATE_PORTS"]!.Split(',');
-        if (ports.Length < 2) throw new Exception("Insufficient number of private ports");
-        int siloPort = int.Parse(ports[0]), gatewayPort = int.Parse(ports[1]);
-        config.ConfigureEndpoints(ip, siloPort, gatewayPort, true);
-    }
+    SiloEndpoints.Configure(config, builder.Configuration, builder.Environment);
 
     config.ConfigureServices(services =>
     {

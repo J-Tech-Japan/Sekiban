@@ -4,8 +4,6 @@ Sekiban DCB (Dynamic Consistency Boundary) 向けの .NET Aspire + Orleans ス�
 
 生成されるプロジェクトはすべて **.NET 11.0 (C# 15)** / **Aspire 17** / **Sekiban.Dcb 11.2.1** です。.NET 11 SDK が必要です。公開済みのテンプレート 11.2.1 は .NET 10 のプロジェクトを生成します。
 
-> **Azure:** `infrastructure/azure_*` の設定集は、まだ .NET 10 のランタイムを指定しています。置き換えるまで、生成された .NET 11 のアプリケーションは動きません。
-
 ## インストール
 
 ```bash
@@ -22,9 +20,11 @@ dotnet new install Sekiban.Dcb.Templates
 | `sekiban-dcb-decider` | WithoutResult (Decider パターン) | Cosmos DB / Postgres / SQLite | Azure Blob | Azure |
 | `sekiban-dcb-decider-aws` | WithoutResult (Decider パターン) | DynamoDB | Amazon S3 | AWS |
 
-Decider の 2 つのテンプレートは、部屋・予約・承認・利用者の一覧をマテリアライズドビューから読みます。そのため、イベントストアの種類にかかわらず PostgreSQL が必要です。ログイン機能はなく、操作する利用者を画面で選びます。公開する前に、ログインを追加するか、接続元を制限してください。`infrastructure/azure_*` の設定集はマテリアライズドビュー用の PostgreSQL を作らないので、接続文字列 `DcbMaterializedViewPostgres` を手で設定します。
+Decider の 2 つのテンプレートは、部屋・予約・承認・利用者の一覧をマテリアライズドビューから読みます。そのため、イベントストアの種類にかかわらず PostgreSQL が必要です。ログイン機能はなく、操作する利用者を画面で選びます。公開する前に、ログインを追加するか、接続元を制限してください。
 
 Azure テンプレートのイベントストアは生成後に `Sekiban:Database` 設定で切り替えます (既定は Postgres)。AWS テンプレートは DynamoDB のみをサポートし、既定も DynamoDB です。
+
+Azure テンプレートは `aspire deploy` でデプロイします。すべてを Container Apps に置く形と、API を App Service に置き画面を Container Apps に置く形を選べます。手順は生成されたプロジェクトの README にあります。
 
 ```bash
 dotnet new sekiban-dcb-orleans -n YourProjectName

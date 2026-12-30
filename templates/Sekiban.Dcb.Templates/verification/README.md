@@ -28,6 +28,8 @@ A full pass of all five templates takes about half a day. The Decider API script
 | `common/process-env.sh` | Print an environment variable of a running process, for example the event store connection string the AppHost gave the ApiService. |
 | `common/exercise-cli.sh` | Every CLI command against the Postgres event store (Orleans, WithoutResult, Decider templates), with exit-code checks. |
 | `common/exercise-cli-aws.sh` | The CLI of the AWS templates (only `list`). |
+| `common/check-azure-output.py` | Azure templates: network and secret rules in the files that `aspire publish` writes. CI runs it. |
+| `common/azure-containers.py` | Azure templates: run the images of `aspire do build` with the published settings on local Docker, as a cluster of two API containers with the pages. |
 | `common/offload-check.sh`, `common/bulk-forecast.sh` | AWS templates: grow a projection snapshot past the DynamoDB item limit and check that it is offloaded to S3. |
 | `samples/exercise-api.sh`, `samples/persist-check.sh` | API and restart checks for `sekiban-dcb-orleans`, `sekiban-dcb-orleans-withoutresult`, `sekiban-dcb-orleans-aws`. |
 | `decider/exercise-api.sh`, `decider/persist-check.sh` | API and restart checks for `sekiban-dcb-decider`, `sekiban-dcb-decider-aws`. |

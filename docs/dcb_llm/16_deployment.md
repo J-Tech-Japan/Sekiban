@@ -24,7 +24,7 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 
 | Component | Azure | AWS |
 |-----------|-------|-----|
-| Container Hosting | App Service / AKS | ECS Fargate |
+| Container Hosting | Container Apps / App Service | ECS Fargate |
 | Event Store | Postgres / Cosmos DB | DynamoDB |
 | Orleans Clustering | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
 | Orleans Streams | Azure Queue | Amazon SQS |
@@ -41,6 +41,11 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 ---
 
 ## Azure Deployment
+
+The Azure templates deploy with `aspire deploy`: the AppHost of the generated project describes the Azure resources
+(`AzureDeployment.cs`). The API runs on Container Apps or on App Service, the pages run on Container Apps, and
+PostgreSQL holds the events. The README of the generated project has the steps. The rest of this section is for a
+deployment that you write yourself.
 
 ### Infrastructure
 
@@ -140,10 +145,8 @@ cp lib/config/dev.sample.json lib/config/dev.json
 
 ## Automation
 
-> **Azure:** the sets under `infrastructure/azure_*` still configure a .NET 10 runtime. They do not run the generated .NET 11 application until they are replaced.
-
 - Use CI to run `dotnet publish` for API, Web, and Orleans projects.
-- Containerize using the template’s Dockerfiles or `dotnet publish /p:UseAppHost=false` for self-contained builds.
+- Containerize with `aspire deploy`, or with `dotnet publish /t:PublishContainer` when you deploy by yourself.
 - Deploy with GitHub Actions or Azure DevOps using Bicep/Terraform for infrastructure.
 
 ## Post-Deployment Validation
