@@ -2351,8 +2351,17 @@ public sealed partial class MultiProjectionGrainCatchUpProductionPathTests
         public IReadOnlyList<string?> ReadSinceValues => ReadSinceValuesStorage;
         public RecordingPersistentState<MultiProjectionGrainState> PersistentState { get; set; }
 
+        public int FailNextReads { get; set; }
+        public int FailedReads { get; private set; }
+
         protected IReadOnlyList<SerializableEvent> NextBatch()
         {
+            if (FailNextReads > 0)
+            {
+                FailNextReads--;
+                FailedReads++;
+                throw new TimeoutException("store read failed");
+            }
             var call = Interlocked.Increment(ref _readCalls);
             var batchIndex = call - 1;
             if (batchIndex >= _batchSizes.Count)

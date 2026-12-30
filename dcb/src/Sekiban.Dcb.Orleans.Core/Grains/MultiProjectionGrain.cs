@@ -2809,8 +2809,11 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
         return await _host.IsSortableUniqueIdReceivedAsync(sortableUniqueId);
     }
 
-    public async Task RefreshAsync() =>
-        _ = await RefreshWithAuthoritativeCursorAsync(forceEvenIfCatchUpActive: false);
+    public async Task RefreshAsync()
+    {
+        var result = await RefreshWithAuthoritativeCursorAsync(forceEvenIfCatchUpActive: false);
+        if (result.ReadFailure is { } failure) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
 
     // forceEvenIfCatchUpActive: the first-query barrier needs the in-call catch-up to RUN even when a background
     // catch-up (re)started by EnsureInitializedAsync has flipped IsActive on — otherwise the barrier would return
@@ -2915,6 +2918,8 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             if (!ReferenceEquals(refreshHost, _host)) return Skipped();
             var invocationProgress = _catchUpProgress;
             var invocationHost = _host;
+            Exception? readFailure = null;
+            var failedReads = 0;
 
             try
             {
@@ -2925,13 +2930,16 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 for (var i = 0; i < maxRefreshBatches && _catchUpProgress.IsActive &&
                     IsCurrentCatchUpBatch(invocationProgress, invocationHost); i++)
                 {
-                    if (applyLease != null) _catchUpReadException = null;
+                    _catchUpReadException = null;
                     var batch = await ProcessBatchUnderGateAsync(applyLease);
-                    if (applyLease != null && _catchUpReadException != null)
+                    if (_catchUpReadException is { } readError)
                     {
-                        // A failed read says nothing about the tail.
+                        // A failed read says nothing about the tail, so it never counts as an empty batch.
+                        if (applyLease == null && ++failedReads < MaxConsecutiveEmptyBatches) continue;
+                        readFailure = readError;
                         break;
                     }
+                    failedReads = 0;
                     if (!IsCurrentCatchUpBatch(invocationProgress, invocationHost) ||
                         (applyLease != null && (ReloadBlocked || !invocationProgress.IsActive))) break;
                     if (batch.LastFetchedPosition is { } batchCursor &&
@@ -2962,7 +2970,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 {
                     if (BoundedWaitPending)
                         invocationProgress.IsActive = false;
-                    else if (applyLease != null && invocationProgress.IsActive && !_isDeactivating &&
+                    else if ((applyLease != null || readFailure != null) && invocationProgress.IsActive && !_isDeactivating &&
                              !ReloadBlocked && !_restoreRetirementFailed && !HasLiveProjectionFault)
                         StartCatchUpTimer();
                 }
@@ -2973,7 +2981,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                     await CaptureAndPersistProjectionFaultIfAnyAsync();
             }
 
-            var result = new CatchUpInvocationResult(startLease, invocationReached);
+            var result = new CatchUpInvocationResult(startLease, invocationReached, readFailure);
             await CatchUpProductionTestHooks.PublishAsync(
                 CatchUpProductionHookPoint.InvocationCompleted,
                 new CatchUpProductionObservation(_serviceId, projectorName, result.Start, result.AuthoritativeReachedPosition));
@@ -5353,14 +5361,14 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
             }
 
             // Process one batch
-            if (external || BoundedWaitPending) _catchUpReadException = null;
+            _catchUpReadException = null;
             var batch = await ProcessBatchUnderGateAsync(applyLease);
             if (external && (ReloadBlocked || !scheduledRun.IsActive)) return;
             if (!ReferenceEquals(scheduledRun, _catchUpProgress)) return;
             if (_catchUpReadException is { } readError)
             {
                 RecordBackgroundCatchUpFailure(readError, generation);
-                if (external) return; // Retry on the next tick without counting an empty tail.
+                return; // Retry on the next tick without counting an empty tail.
             }
             ResetCatchUpFailureTracking();
 
@@ -5369,7 +5377,7 @@ public partial class MultiProjectionGrain : Grain, IMultiProjectionGrain, ILifec
                 _catchUpProgress.ConsecutiveEmptyBatches++;
                 // A clean empty read at the captured head only advances the timer to
                 // normal completion. Ensure still has to prove its own traversal.
-                if (_catchUpReadException is null && BoundedWaitPending &&
+                if (BoundedWaitPending &&
                     generation == _firstQueryGate.ArmGeneration &&
                     _boundedWaiters?.ReachedHead(generation, scheduledRun.CurrentPosition?.Value) == true)
                 {

@@ -79,7 +79,8 @@ internal sealed class CatchUpStartPositionLeaseResolver
 /// </summary>
 internal sealed record CatchUpInvocationResult(
     CatchUpStartPositionLease Start,
-    SortableUniqueId? AuthoritativeReachedPosition);
+    SortableUniqueId? AuthoritativeReachedPosition,
+    Exception? ReadFailure = null);
 
 internal readonly record struct CatchUpBatchResult(
     int FetchedCount,
