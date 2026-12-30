@@ -1,10 +1,106 @@
 @page "/"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IDisposable
+@inject MeetingRoomApiClient Api
+@inject WeatherApiClient WeatherApi
+@inject StudentApiClient StudentApi
+@inject ClassRoomApiClient ClassRoomApi
+@inject UserDirectory Directory
+@inject BrowserTime Time
+@inject IHostEnvironment Environment
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Dashboard</PageTitle>
 
-<h1>Sekiban DCB Decider</h1>
+<h1>Dashboard</h1>
 
-<p>This sample demonstrates event sourcing with Sekiban DCB and Orleans.</p>
+<div class="row g-3 mb-4">
+    @foreach (var (href, label, count) in links)
+    {
+        <div class="col-md-4">
+            <a class="text-decoration-none text-body" href="@href"><CountCard Label="@label" Count="count"/></a>
+        </div>
+    }
+</div>
 
-<p>Explore the sample student, classroom, enrollment and weather pages here.
-    The meeting-room application is the Next.js front-end.</p>
+@if (error is not null)
+{
+    <div class="alert alert-danger" role="alert">@error</div>
+}
+
+@if (Environment.IsDevelopment())
+{
+    <h3>Test data</h3>
+    <p>Creates sample rooms and reservations. Only an administrator can do this, and only in Development.</p>
+    <button class="btn btn-primary" disabled="@(!Directory.IsAdmin || isGenerating)" @onclick="GenerateAsync">
+        @(isGenerating ? "Generating..." : "Generate Test Data")
+    </button>
+    @if (result is not null)
+    {
+        <p class="text-success mt-2">Created @result.RoomsCreated rooms and @result.ReservationsCreated reservations.</p>
+    }
+}
+
+@code {
+    private (string Href, string Label, int? Count)[] links =
+    [
+        ("meeting-rooms", "Meeting Rooms", null), ("reservations", "Reservations", null), ("weather", "Weather Forecasts", null),
+        ("students", "Students", null), ("classrooms", "Classrooms", null), ("enrollments", "Enrollments", null)
+    ];
+
+    private string? error;
+    private bool isGenerating;
+    private TestDataResult? result;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Directory.Changed += Refresh;
+        await Time.InitializeAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var rooms = Api.GetRoomsAsync();
+            var reservations = Api.GetReservationsAsync();
+            var weather = WeatherApi.GetWeatherAsync(1, 1000);
+            var students = StudentApi.GetStudentsAsync(1, 1000);
+            var classRooms = ClassRoomApi.GetClassRoomsAsync(1, 1000);
+            await Task.WhenAll(rooms, reservations, weather, students, classRooms);
+            int[] counts =
+            [
+                (await rooms).Length, (await reservations).Length, (await weather).Length,
+                (await students).Length, (await classRooms).Length, (await classRooms).Sum(room => room.EnrolledCount)
+            ];
+            links = [.. links.Zip(counts, (link, count) => (link.Href, link.Label, (int?)count))];
+            error = null;
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            error = exception.Message;
+        }
+    }
+
+    private async Task GenerateAsync()
+    {
+        isGenerating = true;
+        result = null;
+        error = null;
+        try
+        {
+            result = await Api.GenerateTestDataAsync(Time.OffsetMinutes);
+            await LoadAsync();
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            error = exception.Message;
+        }
+
+        isGenerating = false;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Directory.Changed -= Refresh;
+}

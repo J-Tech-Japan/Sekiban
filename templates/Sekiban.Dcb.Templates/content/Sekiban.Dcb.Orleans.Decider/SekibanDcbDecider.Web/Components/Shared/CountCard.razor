@@ -1,0 +1,22 @@
+@if (OnClick.HasDelegate)
+{
+    <button type="button" class="card text-start w-100 h-100" @onclick="OnClick">@content</button>
+}
+else
+{
+    <div class="card h-100">@content</div>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [Parameter] public int? Count { get; set; }
+
+    [Parameter] public EventCallback OnClick { get; set; }
+
+    private RenderFragment content =>
+        @<div class="card-body">
+            <div class="fs-3 fw-bold">@(Count?.ToString() ?? "...")</div>
+            <div class="text-muted">@Label</div>
+        </div>;
+}

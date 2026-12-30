@@ -1,0 +1,173 @@
+@page "/meeting-rooms"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IDisposable
+@inject MeetingRoomApiClient Api
+@inject UserDirectory Directory
+
+<PageTitle>Meeting Rooms</PageTitle>
+
+<h1>Meeting Rooms</h1>
+
+@if (Directory.IsAdmin)
+{
+    <button class="btn btn-primary mb-3" @onclick="() => Open(null)">Add Room</button>
+}
+else
+{
+    <p>Act as an administrator to add or change rooms.</p>
+}
+
+@if (loadError is not null)
+{
+    <div class="alert alert-danger" role="alert">@loadError</div>
+}
+
+@if (rooms is null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <div class="row g-3 mb-3">
+        <div class="col-md-4"><CountCard Label="Total Rooms" Count="rooms.Length"/></div>
+        <div class="col-md-4"><CountCard Label="Active Rooms" Count="rooms.Count(room => room.IsActive)"/></div>
+        <div class="col-md-4"><CountCard Label="Total Capacity" Count="rooms.Sum(room => room.Capacity)"/></div>
+    </div>
+
+    <table class="table align-middle">
+        <thead>
+        <tr><th>Room Name</th><th>Location</th><th>Capacity</th><th>Equipment</th><th>Approval</th><th>Status</th><th></th></tr>
+        </thead>
+        <tbody>
+        @foreach (var room in rooms)
+        {
+            <tr @key="room.RoomId">
+                <td>@room.Name</td>
+                <td>@room.Location</td>
+                <td>@room.Capacity</td>
+                <td>@(room.Equipment.Length > 0 ? string.Join(", ", room.Equipment) : "No equipment")</td>
+                <td><StatusBadge Text="@(room.RequiresApproval ? "Required" : "Auto")"/></td>
+                <td><StatusBadge Text="@(room.IsActive ? "Active" : "Inactive")"/></td>
+                <td>
+                    @if (Directory.IsAdmin)
+                    {
+                        <button class="btn btn-sm btn-outline-primary" @onclick="() => Open(room)">Edit</button>
+                    }
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+}
+
+@if (isOpen)
+{
+    <Dialog Title="@(roomId is null ? "Add Meeting Room" : "Edit Meeting Room")" Error="@error" OnClose="Close">
+        <ChildContent>
+            <form id="room-form" @onsubmit="SaveAsync">
+                <label class="form-label" for="room-name">Room Name *</label>
+                <input id="room-name" class="form-control mb-3" required placeholder="e.g., Conference Room A" @bind="name"/>
+                <label class="form-label" for="room-location">Location *</label>
+                <input id="room-location" class="form-control mb-3" required placeholder="e.g., Building 1, Floor 3" @bind="location"/>
+                <label class="form-label" for="room-capacity">Capacity</label>
+                <input id="room-capacity" class="form-control mb-3" type="number" min="1" max="500" @bind="capacity"/>
+                <label class="mb-3"><input class="form-check-input" type="checkbox" @bind="requiresApproval"/> Requires approval</label>
+            </form>
+            <label class="form-label" for="room-equipment">Equipment</label>
+            <form class="input-group mb-2" @onsubmit="AddEquipment">
+                <input id="room-equipment" class="form-control" placeholder="e.g., Projector" @bind="newEquipment"/>
+                <button class="btn btn-outline-secondary" type="submit">Add</button>
+            </form>
+            @foreach (var item in equipment)
+            {
+                <button type="button" class="btn btn-sm btn-secondary me-1" aria-label="Remove @item" @onclick="() => equipment.Remove(item)">@item ×</button>
+            }
+        </ChildContent>
+        <Buttons>
+            <button type="button" class="btn btn-secondary" @onclick="Close">Cancel</button>
+            <button type="submit" form="room-form" class="btn btn-primary" disabled="@isBusy">@(roomId is null ? "Add Room" : "Update Room")</button>
+        </Buttons>
+    </Dialog>
+}
+
+@code {
+    private RoomItem[]? rooms;
+    private string? loadError;
+    private string? error;
+    private bool isOpen;
+    private bool isBusy;
+    private Guid? roomId;
+    private string name = "", location = "", newEquipment = "";
+    private int capacity;
+    private bool requiresApproval;
+    private List<string> equipment = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        Directory.Changed += Refresh;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync(string? waitFor = null)
+    {
+        try
+        {
+            rooms = await Api.GetRoomsAsync(waitFor);
+            loadError = null;
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            loadError = exception.Message;
+        }
+    }
+
+    private void Open(RoomItem? room)
+    {
+        roomId = room?.RoomId;
+        name = room?.Name ?? "";
+        location = room?.Location ?? "";
+        capacity = room?.Capacity ?? 10;
+        requiresApproval = room?.RequiresApproval ?? false;
+        equipment = [.. room?.Equipment ?? []];
+        newEquipment = "";
+        error = null;
+        isOpen = true;
+    }
+
+    private void Close() => isOpen = false;
+
+    private void AddEquipment()
+    {
+        var item = newEquipment.Trim();
+        if (item.Length > 0 && !equipment.Contains(item))
+        {
+            equipment.Add(item);
+        }
+
+        newEquipment = "";
+    }
+
+    private async Task SaveAsync()
+    {
+        isBusy = true;
+        error = null;
+        try
+        {
+            var id = roomId is { } existing
+                ? await Api.UpdateRoomAsync(existing, name, capacity, location, equipment, requiresApproval)
+                : await Api.CreateRoomAsync(name, capacity, location, equipment, requiresApproval);
+            Close();
+            await LoadAsync(id);
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            error = exception.Message;
+        }
+
+        isBusy = false;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Directory.Changed -= Refresh;
+}

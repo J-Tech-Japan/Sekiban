@@ -19,5 +19,7 @@
   <!--#if (IncludeTests) -->
   <Project Path="SekibanDcbDecider.Unit\SekibanDcbDecider.Unit.csproj" />
   <!--#endif -->
+  <!--#if (blazor) -->
   <Project Path="SekibanDcbDecider.Web\SekibanDcbDecider.Web.csproj" />
+  <!--#endif -->
 </Solution>

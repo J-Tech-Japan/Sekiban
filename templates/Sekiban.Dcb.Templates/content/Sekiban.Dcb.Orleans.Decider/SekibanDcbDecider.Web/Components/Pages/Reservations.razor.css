@@ -1,0 +1,61 @@
+.calendar {
+    table-layout: fixed;
+    min-width: 800px;
+}
+
+.time {
+    width: 5rem;
+}
+
+.slot {
+    position: relative;
+    height: 60px;
+    padding: 0;
+    cursor: pointer;
+}
+
+.block {
+    position: absolute;
+    z-index: 1;
+    overflow: hidden;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: .7rem;
+    line-height: 1.2;
+    text-align: left;
+}
+
+.block > * {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.legend {
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+
+.confirmed {
+    border: 1px solid #198754;
+    background: #d1e7dd;
+}
+
+.held {
+    border: 1px solid #ffc107;
+    background: #fff3cd;
+}
+
+.draft {
+    border: 1px solid #6c757d;
+    background: #e9ecef;
+}
+
+.hidden-count {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    z-index: 2;
+    border: 0;
+}

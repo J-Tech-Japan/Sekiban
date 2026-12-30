@@ -134,8 +134,8 @@ falls back to its profile or user secrets, which can point at a real database.
 | `sekiban-dcb-orleans` | `VOrleans` | `http://localhost:5010` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID` | ResultBox flavour; `temperatureC` is a plain integer from -50 to 50 |
 | `sekiban-dcb-orleans-withoutresult` | `VWithoutResult` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | same as above | |
 | `sekiban-dcb-orleans-aws` | `VWithoutResultAws` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | DynamoDB + S3 on LocalStack; run `offload-check.sh` |
-| `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | acting user, meeting rooms, WebNext on 3000 |
-| `sekiban-dcb-decider-aws` | `VDeciderAws` | `http://localhost:5141` | 5234 | `decider/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | Decider on LocalStack; run `offload-check.sh` |
+| `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | acting user, meeting rooms. `--Frontend react` (default): WebNext on 3000 and no Blazor Web; `--Frontend blazor`: Blazor Web and no WebNext. Check both |
+| `sekiban-dcb-decider-aws` | `VDeciderAws` | `http://localhost:5141` | 5234 | `decider/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | Decider on LocalStack, with both values of `--Frontend`; run `offload-check.sh` |
 
 The dashboard (`http://localhost:15258`) lists every resource with its URL. Check it when a port differs.
 
@@ -170,12 +170,12 @@ script repeats the persist call for up to about 90 seconds, because events newer
 By hand or with Playwright, with the app running. Every page must load without an error overlay or a failing request
 in the browser console.
 
-- Blazor Web (all templates): home, counter, weather (add, edit location, remove), students (add), classrooms (add),
+- Blazor Web: home, counter (not in the Decider templates), weather (add, edit location, remove), students (add), classrooms (add),
   enrollments (enroll, drop).
-- WebNext (Decider templates, `http://localhost:3000`): register a user and choose it in the selector; meeting rooms (admin: create and
+- Pages of the Decider templates (WebNext on `http://localhost:3000`, or Blazor Web with `--Frontend blazor`): register a user and choose it in the selector; meeting rooms (admin: create and
   edit; user: no create button); reservations (quick reservation, draft, hold, cancel, confirm as admin); approvals
   (admin: approve and reject, pending count updates); users (admin: monthly limit); weather, students,
-  classrooms, enrollments.
+  classrooms, enrollments. A reservation made through the API appears on an open calendar without a reload.
 
 ## Reading the results
 

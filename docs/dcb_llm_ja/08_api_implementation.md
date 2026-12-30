@@ -68,7 +68,8 @@ apiRoute.MapGet("/students", async (ISekibanExecutor executor, int? pageNumber, 
 ## 共通機能
 
 - **ProblemDetails**: `AddProblemDetails()` を有効化し、検証エラーを 400 で返却。
-- **CORS**: Blazor クライアント向けに CORS を許可。
+- **CORS**: テンプレートでは有効にしない。ブラウザーは画面のサーバーだけを呼び、API はそのサーバーが呼ぶ。別オリジンの画面から
+  直接 API を呼ぶ場合だけ追加する。
 - **OpenAPI / Scalar**: 開発環境で Swagger + Scalar ドキュメントを公開。
 - **ロギング**: Azure SDK の冗長ログはフィルタリング (`builder.Logging.AddFilter(...)`)。
 

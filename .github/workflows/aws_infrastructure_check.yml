@@ -23,9 +23,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Decider AWS template
+          - name: Decider AWS template (React)
             template: Sekiban.Dcb.Orleans.Decider.Aws
             shortName: sekiban-dcb-decider-aws
+            options: --Frontend react
+          - name: Decider AWS template (Blazor)
+            template: Sekiban.Dcb.Orleans.Decider.Aws
+            shortName: sekiban-dcb-decider-aws
+            options: --Frontend blazor
           - name: WithoutResult AWS template
             template: Sekiban.Dcb.Orleans.WithoutResult.Aws
             shortName: sekiban-dcb-orleans-aws
@@ -44,7 +49,7 @@ jobs:
         if: matrix.template
         run: |
           dotnet new install "templates/Sekiban.Dcb.Templates/content/${{ matrix.template }}"
-          dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app"
+          dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app" ${{ matrix.options }}
           echo "INFRA=$RUNNER_TEMP/app/infrastructure" >> "$GITHUB_ENV"
       - name: Use the internal sample
         if: ${{ !matrix.template }}

@@ -319,16 +319,6 @@ builder.Services.AddSingleton<IEventPublisher, OrleansEventPublisher>();
 builder.Services.AddTransient<ISekibanExecutor, OrleansDcbExecutor>();
 builder.Services.AddScoped<IActorObjectAccessor, OrleansActorObjectAccessor>();
 
-if (builder.Environment.IsDevelopment())
-{
-    builder.Services.AddCors(options =>
-    {
-        options.AddDefaultPolicy(policy =>
-        {
-            policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod();
-        });
-    });
-}
 // Fail-closed startup guard: in Production, refuses to start on a testing executor (always — no override) or a
 // Volatile/Unknown store (Volatile authorisable by name via AllowVolatileStorageInProduction, storage only).
 // Development only logs the banner. Must come AFTER the Sekiban registrations. Contract:
@@ -354,12 +344,6 @@ if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
     app.MapScalarApiReference();
-}
-
-// Use CORS middleware (only in Development where it's configured)
-if (app.Environment.IsDevelopment())
-{
-    app.UseCors();
 }
 
 // Map all endpoints

@@ -32,10 +32,16 @@ jobs:
             template: Sekiban.Dcb.Orleans.WithoutResult
             shortName: sekiban-dcb-orleans-withoutresult
             pages: webfrontend
-          - name: Decider template
+          - name: Decider template (React)
             template: Sekiban.Dcb.Orleans.Decider
             shortName: sekiban-dcb-decider
-            pages: webfrontend webnext
+            options: --Frontend react
+            pages: webnext
+          - name: Decider template (Blazor)
+            template: Sekiban.Dcb.Orleans.Decider
+            shortName: sekiban-dcb-decider
+            options: --Frontend blazor
+            pages: webfrontend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
@@ -44,7 +50,7 @@ jobs:
       - name: Generate the application under another name
         run: |
           dotnet new install "templates/Sekiban.Dcb.Templates/content/${{ matrix.template }}"
-          dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app"
+          dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app" ${{ matrix.options }}
           dotnet tool install Aspire.Cli --version 17.0.2 --tool-path "$RUNNER_TEMP/tools"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: Publishing stops without valid settings

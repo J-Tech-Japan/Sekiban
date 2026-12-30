@@ -20,3 +20,11 @@
 </body>
 
 </html>
+
+@code {
+    [CascadingParameter] private HttpContext Context { get; set; } = null!;
+
+    [Inject] private ActingUser ActingUser { get; set; } = null!;
+
+    protected override void OnInitialized() => ActingUser.Read(Context);
+}

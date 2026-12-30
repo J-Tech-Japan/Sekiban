@@ -70,7 +70,8 @@ For direct tag state reads the API constructs a `TagStateId` and calls `GetTagSt
 
 - **Problem Details & Validation** – Add `builder.Services.AddProblemDetails();` and surface validation errors from
   `CommandValidationException` as 400 responses.
-- **CORS** – Enabled in the template for the Blazor front-end.
+- **CORS** – Not enabled in the templates. The browser calls only the server of the pages, and that server calls the API.
+  Add CORS when a page on another origin must call the API itself.
 - **OpenAPI & Scalar** – Development builds expose interactive API docs (`app.MapOpenApi(); app.MapScalarApiReference();`).
 - **Logging** – Filter noisy Azure SDK logs in development to keep the console readable.
 

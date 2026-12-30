@@ -1,11 +1,17 @@
 using Aspire.Hosting.Dotnet;
+//#if (react)
 using Aspire.Hosting.JavaScript;
+//#endif
 using SekibanDcbDecider.AppHost;
 
 var builder = DistributedApplication.CreateBuilder(args);
 var apiServicePort = ConfiguredPortResolver.Resolve(5141, "E2E_API_SERVICE_PORT", "API_SERVICE_PORT");
+//#if (blazor)
 var webPort = ConfiguredPortResolver.Resolve(5180, "E2E_WEB_PORT");
+//#endif
+//#if (react)
 var webNextPort = ConfiguredPortResolver.Resolve(3000, "E2E_WEBNEXT_PORT", "WEBNEXT_PORT");
+//#endif
 
 // Add Azure Storage emulator for Orleans
 var storage = builder
@@ -59,14 +65,17 @@ var apiService = builder
     .WaitFor(postgres)
     .WaitFor(materializedViewPostgres);
 
-// Add the Web frontend
+//#if (blazor)
+// The pages: Blazor Server. The browser calls only this application, and its server calls the API.
 var web = builder
     .AddDotnetProject("webfrontend", "../SekibanDcbDecider.Web/SekibanDcbDecider.Web.csproj", options => options.LaunchProfileName = "http")
     .WithExternalHttpEndpoints()
     .WithReference(apiService)
     .WaitFor(apiService);
 
-// Add the Next.js Web frontend (uses tRPC as BFF within Next.js)
+//#endif
+//#if (react)
+// The pages: Next.js. The browser calls only this application, and its server calls the API.
 var webNext = builder
     .AddNextJsApp("webnext", "../SekibanDcbDecider.WebNext")
     .WithHttpEndpoint(port: builder.ExecutionContext.IsRunMode ? webNextPort : null, env: "PORT")
@@ -74,14 +83,23 @@ var webNext = builder
     .WithEnvironment("API_BASE_URL", apiService.GetEndpoint("http"))
     .WaitFor(apiService);
 
+//#endif
 if (builder.ExecutionContext.IsRunMode)
 {
     UseFixedPort(apiService, apiServicePort);
+    //#if (blazor)
     UseFixedPort(web, webPort);
+    //#endif
 }
 else
 {
-    AzureDeployment.Configure(builder, storage, postgresServer, apiService, [web], [webNext]);
+    var azure = AzureDeployment.Configure(builder, storage, postgresServer, apiService);
+    //#if (blazor)
+    azure.AddPages(web);
+    //#endif
+    //#if (react)
+    azure.AddPages(webNext);
+    //#endif
 }
 
 builder.Build().Run();

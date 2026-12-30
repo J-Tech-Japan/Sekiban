@@ -1,0 +1,13 @@
+<span class="badge @Color">@Text</span>
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+
+    private string Color => Text switch
+    {
+        "Confirmed" or "Approved" or "Active" => "text-bg-success",
+        "Held" or "Pending" or "Required" => "text-bg-warning",
+        "Cancelled" or "Rejected" => "text-bg-danger",
+        _ => "text-bg-secondary"
+    };
+}

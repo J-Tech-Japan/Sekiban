@@ -7,7 +7,7 @@ dotnet build SekibanDcbDecider.slnx
 dotnet run --project SekibanDcbDecider.AppHost --launch-profile http
 ```
 
-Use the Aspire dashboard for the API, Blazor Web and database endpoints. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store and a PostgreSQL database for the materialized views.
+Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store and a PostgreSQL database for the materialized views.
 
 [DCB 11.2.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.en.md) fixes bugs in commits, storage providers and materialized views ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.ja.md)).
 
@@ -15,20 +15,25 @@ Use the Aspire dashboard for the API, Blazor Web and database endpoints. The App
 
 ## Who acts: there is no login
 
-This template has no authentication. The Next.js pages (WebNext) have a selector "Acting as". WebNext keeps the
+This application has no authentication. The pages have a selector "Acting as". The server of the pages keeps the
 choice in a cookie and sends it to the API in the header `X-Acting-User`. The API takes the organizer, the approver
 and the administrator from this user:
 
 - A command answers 400 when the header is missing, or names a user who is unknown or deactivated.
 - Only administrators can create and change rooms, confirm and reject reservations, decide on approval requests,
   change a monthly limit and create test data. Others get 403.
-- Reading, and the samples for students, classrooms, enrollments and weather, need no acting user. The Blazor pages
-  show only these samples, so they have no selector.
+- Reading, and the samples for students, classrooms, enrollments and weather, need no acting user.
 
 **The selector protects nothing.** Everybody who reaches the application can act as every user. Before you deploy it,
 add a login or restrict who can reach it. To add a login, change two places: `ActingUser.BindAsync` in the API takes
-the ID from the authenticated principal instead of the header, and `acting-user.ts` in WebNext sends the token of the
-session instead of the cookie.
+the ID from the authenticated principal instead of the header, and the server of the pages sends the token of the
+session instead of the cookie
+<!--#if (react) -->
+(`src/server/lib/acting-user.ts` in WebNext).
+<!--#endif -->
+<!--#if (blazor) -->
+(`ActingUser.cs` in the Web project).
+<!--#endif -->
 
 In Development the application registers three sample users, one of them an administrator. In other environments
 register the first administrator on the page "Users", or with
@@ -82,9 +87,14 @@ and [unsafe-window `Erase`](https://github.com/J-Tech-Japan/Sekiban/blob/main/do
 
 ## Development settings
 
-Debug event inspection and projection persist, deactivate, refresh, snapshot and overwrite-version routes exist only in Development. Any-origin CORS is limited to Development. Local streams use memory; they do not guarantee durable delivery on restart.
+Debug event inspection and projection persist, deactivate, refresh, snapshot and overwrite-version routes exist only in Development. The browser calls only the server of the pages, and that server calls the API, so the API allows no other origin (no CORS). Add CORS when a page on another origin must call the API itself. Local streams use memory; they do not guarantee durable delivery on restart.
 
+<!--#if (react) -->
 The AppHost runs WebNext with `next dev`. Its server uses `NODE_ENV` to gate the test-data controls and rejects test-data procedures outside development. The test-data API routes exist only in Development.
+<!--#endif -->
+<!--#if (blazor) -->
+The dashboard shows the test-data button only in Development. The test-data API routes exist only there.
+<!--#endif -->
 
 Meeting-room rules: only the organizer or an administrator can hold, cancel or reschedule a reservation. An administrator is exempt from the booking window and the monthly limit. Cancelled reservations still count toward the monthly limit. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
 
@@ -108,14 +118,14 @@ aspire publish    # only writes the Bicep files, to look at them
 aspire destroy    # deletes the whole resource group; read what it lists before you confirm
 ```
 
-| `Shape` | API with Orleans | Pages (Blazor and Next.js) |
+| `Shape` | API with Orleans | Pages |
 |---|---|---|
 | `aca` (default) | Container Apps | Container Apps |
 | `appservice-api` | App Service | Container Apps |
 
 - `AppServicePlan` is used with `appservice-api` only: `B1` (default), `B2` or `P0v3`. A Basic plan has at most three instances and no autoscaling. Use `B2` or `P0v3` when the API needs more memory.
 - `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
-- Only the two page applications have a public address. The API is reached inside the virtual network.
+- Only the application with the pages has a public address. The API is reached inside the virtual network.
 - PostgreSQL holds the events and the materialized views, and is reached only through a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role, which the API has through its managed identity.
 - The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`, and look at the prices of the resources before you deploy.
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
@@ -126,10 +136,12 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 
 - Add a login, or restrict who can reach the application (see "Who acts").
 - Set and keep `Sekiban:ServiceId` stable. Its default is `sekiban-app`; it partitions events, projections, streams and materialized views. Use a distinct identity when applications share a backend. `Orleans:ServiceId` is a separate cluster setting. For a project generated earlier with data under `default`, retain its existing identity.
-- Configure durable storage, clustering, stream delivery, snapshot access and allowed CORS origins for your deployment. Test restart recovery and your multi-silo topology.
+- Configure durable storage, clustering, stream delivery and snapshot access for your deployment. Test restart recovery and your multi-silo topology.
 - Keep debug and maintenance routes disabled. If operators need them, explicitly map them behind your own authenticated operator policy, for example `.RequireAuthorization("Operators")`; define the policy and its permissions before exposing routes.
 - Grant only the database and blob permissions required by the configured stores, bootstrap schemas with an appropriate deployment identity, then review runtime schema permissions.
+<!--#if (react) -->
 - Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. `aspire deploy` builds the image of WebNext. Commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start), so that the image gets the same package versions.
+<!--#endif -->
 - Configure the bundled CLI with the same `Sekiban:ServiceId` (environment variable `Sekiban__ServiceId` or CLI user secrets) and store connection as the API. Its SQLite cache path includes the service identity and a keyed hash of the connection settings (connection string, database and PG* environment variables; the key lives in `.cache-key` in the cache root), so a cache is only reused for exactly the connection it was synced from; a password change starts a new cache. The CLI user secrets ID is unique to each generated application. Commands exit with code 1 and write the error to stderr on failure; `delete` and `cache-clear` need `--yes` when stdin is not interactive. The CLI can also read the SQLite event store (`-d sqlite --sqlite-path <ApiService>/events.db`).
 
 ## State machines

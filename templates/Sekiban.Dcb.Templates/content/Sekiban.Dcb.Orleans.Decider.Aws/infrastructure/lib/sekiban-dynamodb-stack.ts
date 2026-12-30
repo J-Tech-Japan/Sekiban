@@ -19,6 +19,15 @@ import { viewerAllowListCode } from './viewer-allow-list';
 // A project name can contain a dot, which several AWS resource names do not allow.
 export const awsName = (name: string): string => name.replace(/[^A-Za-z0-9-]/g, '-');
 
+//#if (react)
+const webPort = 3000;
+const webHealthPath = '/';
+//#endif
+//#if (blazor)
+const webPort = 8080;
+const webHealthPath = '/health';
+//#endif
+
 export interface SekibanDynamoDbStackProps extends cdk.StackProps {
   config: any;
   envName: string;
@@ -96,10 +105,10 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       description: 'ECS Task Security Group',
       allowAllOutbound: true,
     });
-    // ALB -> ECS HTTP (WebNext)
-    ecsSg.addIngressRule(albSg, ec2.Port.tcp(config.webnext.httpPort), 'Allow ALB to WebNext HTTP');
-    // ECS (WebNext) -> ECS (API) via Cloud Map
-    ecsSg.addIngressRule(ecsSg, ec2.Port.tcp(config.orleans.httpPort), 'Allow WebNext to API HTTP');
+    // ALB -> ECS HTTP (Web)
+    ecsSg.addIngressRule(albSg, ec2.Port.tcp(webPort), 'Allow ALB to Web HTTP');
+    // ECS (Web) -> ECS (API) via Cloud Map
+    ecsSg.addIngressRule(ecsSg, ec2.Port.tcp(config.orleans.httpPort), 'Allow Web to API HTTP');
     // ECS <-> ECS Orleans Silo
     ecsSg.addIngressRule(ecsSg, ec2.Port.tcp(config.orleans.siloPort), 'Allow Silo-to-Silo');
     // ECS <-> ECS Orleans Gateway
@@ -191,12 +200,12 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // ECR Repositories (use existing or create new)
     // ========================================
     const apiEcrRepoName = `${prefix}-api-${envName}`;
-    const webnextEcrRepoName = `${prefix}-webnext-${envName}`;
+    const webEcrRepoName = `${prefix}-web-${envName}`;
 
     // Try to use existing repositories first (for cases where images are pre-pushed)
     // If not found, CDK will create new ones
     const apiEcrRepo = ecr.Repository.fromRepositoryName(this, 'ApiEcrRepo', apiEcrRepoName);
-    const webnextEcrRepo = ecr.Repository.fromRepositoryName(this, 'WebNextEcrRepo', webnextEcrRepoName);
+    const webEcrRepo = ecr.Repository.fromRepositoryName(this, 'WebEcrRepo', webEcrRepoName);
 
     // ========================================
     // ECS Cluster
@@ -222,8 +231,8 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    const webnextLogGroup = new logs.LogGroup(this, 'WebNextLogGroup', {
-      logGroupName: `/ecs/${prefix}-webnext-${envName}`,
+    const webLogGroup = new logs.LogGroup(this, 'WebLogGroup', {
+      logGroupName: `/ecs/${prefix}-web-${envName}`,
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
@@ -320,11 +329,11 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     // ========================================
-    // WebNext (Next.js) Service Task Definition
+    // Service Task Definition of the pages
     // ========================================
-    const webnextTaskDefinition = new ecs.FargateTaskDefinition(this, 'WebNextTaskDef', {
-      cpu: config.webnext.cpu,
-      memoryLimitMiB: config.webnext.memory,
+    const webTaskDefinition = new ecs.FargateTaskDefinition(this, 'WebTaskDef', {
+      cpu: config.web.cpu,
+      memoryLimitMiB: config.web.memory,
       runtimePlatform: {
         cpuArchitecture: ecs.CpuArchitecture.ARM64,
         operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
@@ -334,25 +343,31 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // API service URL via Cloud Map (internal HTTP communication)
     const apiServiceUrl = `http://apiservice.${prefix}-${envName}.internal:${config.orleans.httpPort}`;
 
-    webnextTaskDefinition.addContainer('WebNextService', {
-      image: ecs.ContainerImage.fromEcrRepository(webnextEcrRepo, imageTag),
+    webTaskDefinition.addContainer('WebService', {
+      image: ecs.ContainerImage.fromEcrRepository(webEcrRepo, imageTag),
       logging: ecs.LogDrivers.awsLogs({
-        streamPrefix: 'webnext',
-        logGroup: webnextLogGroup,
+        streamPrefix: 'web',
+        logGroup: webLogGroup,
       }),
       environment: {
+        //#if (react)
         'NODE_ENV': 'production',
-        'PORT': config.webnext.httpPort.toString(),
-        // API endpoint for tRPC/BFF
+        'PORT': webPort.toString(),
         'API_BASE_URL': apiServiceUrl,
+        //#endif
+        //#if (blazor)
+        'ASPNETCORE_ENVIRONMENT': envName === 'prod' ? 'Production' : 'Staging',
+        // The address that the Web project knows as "apiservice"
+        'services__apiservice__http__0': apiServiceUrl,
+        //#endif
       },
       portMappings: [
-        { containerPort: config.webnext.httpPort, name: 'http' },
+        { containerPort: webPort, name: 'http' },
       ],
     });
 
     // ========================================
-    // Internal ALB (WebNext only): CloudFront reaches it through a VPC origin
+    // Internal ALB (Web only): CloudFront reaches it through a VPC origin
     // ========================================
     const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
       vpc,
@@ -361,14 +376,18 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       securityGroup: albSg,
     });
 
-    // WebNext Target Group
-    const webnextTargetGroup = new elbv2.ApplicationTargetGroup(this, 'WebNextTargetGroup', {
+    // Web Target Group
+    const webTargetGroup = new elbv2.ApplicationTargetGroup(this, 'WebTargetGroup', {
       vpc,
-      port: config.webnext.httpPort,
+      port: webPort,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
+      //#if (blazor)
+      // Blazor Server keeps the state of a browser session in one task.
+      stickinessCookieDuration: cdk.Duration.hours(8),
+      //#endif
       healthCheck: {
-        path: '/',
+        path: webHealthPath,
         interval: cdk.Duration.seconds(30),
         timeout: cdk.Duration.seconds(5),
         healthyThresholdCount: 2,
@@ -386,13 +405,13 @@ export class SekibanDynamoDbStack extends cdk.Stack {
         port: 443,
         protocol: elbv2.ApplicationProtocol.HTTPS,
         certificates: [certificate],
-        defaultAction: elbv2.ListenerAction.forward([webnextTargetGroup]),
+        defaultAction: elbv2.ListenerAction.forward([webTargetGroup]),
         open: false,
       });
     } else {
       alb.addListener('HttpListener', {
         port: 80,
-        defaultAction: elbv2.ListenerAction.forward([webnextTargetGroup]),
+        defaultAction: elbv2.ListenerAction.forward([webTargetGroup]),
         open: false,
       });
     }
@@ -433,16 +452,16 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     // ========================================
-    // WebNext ECS Service
+    // Web ECS Service
     // ========================================
-    const webnextService = new ecs.FargateService(this, 'WebNextService', {
+    const webService = new ecs.FargateService(this, 'WebService', {
       cluster,
-      taskDefinition: webnextTaskDefinition,
-      desiredCount: config.webnext.desiredCount,
+      taskDefinition: webTaskDefinition,
+      desiredCount: config.web.desiredCount,
       securityGroups: [ecsSg],
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       cloudMapOptions: {
-        name: 'webnextservice',
+        name: 'webservice',
         cloudMapNamespace: namespace,
         dnsRecordType: servicediscovery.DnsRecordType.A,
         dnsTtl: cdk.Duration.seconds(10),
@@ -450,15 +469,15 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       circuitBreaker: { rollback: true },
     });
 
-    webnextService.attachToApplicationTargetGroup(webnextTargetGroup);
+    webService.attachToApplicationTargetGroup(webTargetGroup);
 
-    // WebNext Auto Scaling
-    const webnextScaling = webnextService.autoScaleTaskCount({
-      minCapacity: config.webnext.minCount,
-      maxCapacity: config.webnext.maxCount,
+    // Web Auto Scaling
+    const webScaling = webService.autoScaleTaskCount({
+      minCapacity: config.web.minCount,
+      maxCapacity: config.web.maxCount,
     });
 
-    webnextScaling.scaleOnCpuUtilization('WebNextCpuScaling', {
+    webScaling.scaleOnCpuUtilization('WebCpuScaling', {
       targetUtilizationPercent: 70,
     });
 
@@ -523,9 +542,9 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       description: 'API ECR Repository URI',
     });
 
-    new cdk.CfnOutput(this, 'WebNextEcrRepositoryUri', {
-      value: webnextEcrRepo.repositoryUri,
-      description: 'WebNext ECR Repository URI',
+    new cdk.CfnOutput(this, 'WebEcrRepositoryUri', {
+      value: webEcrRepo.repositoryUri,
+      description: 'Web ECR Repository URI',
     });
 
     new cdk.CfnOutput(this, 'RdsEndpoint', {
@@ -553,9 +572,9 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       description: 'API ECS Service Name',
     });
 
-    new cdk.CfnOutput(this, 'WebNextServiceName', {
-      value: webnextService.serviceName,
-      description: 'WebNext ECS Service Name',
+    new cdk.CfnOutput(this, 'WebServiceName', {
+      value: webService.serviceName,
+      description: 'Web ECS Service Name',
     });
   }
 }

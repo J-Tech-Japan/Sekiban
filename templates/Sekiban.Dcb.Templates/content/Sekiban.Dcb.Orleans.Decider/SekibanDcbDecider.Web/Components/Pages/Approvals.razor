@@ -1,0 +1,158 @@
+@page "/approvals"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IDisposable
+@inject MeetingRoomApiClient Api
+@inject EventStreamClient Stream
+@inject UserDirectory Directory
+@inject BrowserTime Time
+
+<PageTitle>Approvals</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center">
+    <h1>Approvals</h1>
+    <select class="form-select w-auto" aria-label="Requests to show" value="@(pendingOnly ? "pending" : "all")" @onchange="FilterAsync">
+        <option value="pending">Pending only</option>
+        <option value="all">All requests</option>
+    </select>
+</div>
+
+<p>
+    @(Directory.IsAdmin
+        ? "Decide pending approvals and track their status"
+        : "Act as an administrator to decide pending approvals")
+</p>
+
+@if (error is not null)
+{
+    <div class="alert alert-danger" role="alert">@error</div>
+}
+
+@if (approvals is null)
+{
+    <p><em>Loading...</em></p>
+}
+else if (approvals.Length == 0)
+{
+    <p>No approval requests found.</p>
+}
+else
+{
+    <p>Pending approvals: @approvals.Count(item => item.Status == "Pending")</p>
+    <table class="table align-middle">
+        <thead>
+        <tr><th>Room</th><th>Requester</th><th>Purpose</th><th>Approval Request</th><th>Status</th><th>Decision Comment</th><th></th></tr>
+        </thead>
+        <tbody>
+        @foreach (var item in approvals)
+        {
+            var canDecide = item.Status == "Pending" && Directory.IsAdmin;
+            <tr @key="item.ApprovalRequestId">
+                <td>
+                    @(item.RoomName ?? $"Room {item.RoomId.ToString()[..8]}")
+                    <div class="small text-muted">
+                        @(item is { StartTime: { } start, EndTime: { } end } ? $"{Time.DateAndTime(start)} - {Time.Time(end)}" : "Time not set")
+                    </div>
+                </td>
+                <td>
+                    @(item.OrganizerName ?? $"User {(item.OrganizerId ?? item.RequesterId).ToString()[..8]}")
+                    <div class="small text-muted">@(item.ApproverIds.Length > 0 ? $"{item.ApproverIds.Length} approvers" : "Any admin")</div>
+                </td>
+                <td>
+                    @(item.Purpose ?? "—")
+                    <div class="small text-muted">Requested @Time.DateAndTime(item.RequestedAt)</div>
+                </td>
+                <td>@(item.RequestComment ?? "—")</td>
+                <td><StatusBadge Text="@item.Status"/></td>
+                <td>
+                    @if (canDecide)
+                    {
+                        <input class="form-control form-control-sm" placeholder="Optional comment" aria-label="Comment on @item.Purpose"
+                               value="@comments.GetValueOrDefault(item.ApprovalRequestId)"
+                               @onchange="args => comments[item.ApprovalRequestId] = args.Value?.ToString()"/>
+                    }
+                    else
+                    {
+                        @(item.DecisionComment ?? "—")
+                        @if (item.DecidedAt is { } decidedAt)
+                        {
+                            <div class="small text-muted">Decided @Time.DateAndTime(decidedAt)</div>
+                        }
+                    }
+                </td>
+                <td class="text-nowrap">
+                    <button class="btn btn-sm btn-primary" disabled="@(!canDecide || isBusy)" @onclick="() => DecideAsync(item, true)">Approve</button>
+                    <button class="btn btn-sm btn-danger" disabled="@(!canDecide || isBusy)" @onclick="() => DecideAsync(item, false)">Reject</button>
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+}
+
+@code {
+    private readonly CancellationTokenSource closed = new();
+    private readonly Dictionary<Guid, string?> comments = [];
+    private ApprovalItem[]? approvals;
+    private bool pendingOnly = true;
+    private bool isBusy;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Taken now: the page can be closed while the first load is running.
+        var closing = closed.Token;
+        Directory.Changed += Refresh;
+        await Time.InitializeAsync();
+        await LoadAsync();
+        _ = Stream.FollowAsync("approvals", id => InvokeAsync(async () =>
+        {
+            await LoadAsync(id);
+            StateHasChanged();
+        }), closing);
+    }
+
+    private async Task LoadAsync(string? waitFor = null)
+    {
+        try
+        {
+            approvals = await Api.GetApprovalsAsync(pendingOnly, waitFor);
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            error = exception.Message;
+        }
+    }
+
+    private Task FilterAsync(ChangeEventArgs args)
+    {
+        pendingOnly = args.Value?.ToString() == "pending";
+        return LoadAsync();
+    }
+
+    private async Task DecideAsync(ApprovalItem item, bool approve)
+    {
+        isBusy = true;
+        error = null;
+        try
+        {
+            var id = await Api.DecideAsync(item.ApprovalRequestId, approve, comments.GetValueOrDefault(item.ApprovalRequestId));
+            comments.Remove(item.ApprovalRequestId);
+            await LoadAsync(id);
+        }
+        catch (Exception exception) when (exception is ApiException or HttpRequestException)
+        {
+            error = exception.Message;
+        }
+
+        isBusy = false;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Directory.Changed -= Refresh;
+        closed.Cancel();
+        closed.Dispose();
+    }
+}
