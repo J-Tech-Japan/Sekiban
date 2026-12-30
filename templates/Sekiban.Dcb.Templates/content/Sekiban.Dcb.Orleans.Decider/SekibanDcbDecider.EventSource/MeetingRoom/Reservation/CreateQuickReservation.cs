@@ -146,6 +146,6 @@ public record CreateQuickReservation : ICommandWithHandler<CreateQuickReservatio
         }
 
         var held = ReservationHoldCommittedDecider.Create(holdCommitted);
-        return await context.AppendEvent(held.Confirm(DateTime.UtcNow, null).GetEventWithTags());
+        return await context.AppendEvent(held.Confirm(nowUtc, null).GetEventWithTags());
     }
 }

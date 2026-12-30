@@ -15,7 +15,11 @@ def Reservation.Request.name : Request → String
   | .empty => "Empty" | .pending => "Pending" | .approved => "Approved"
   | .rejected => "Rejected" | .withdrawn => "Withdrawn"
 
-def Reservation.State.name (s : State) : String := s!"{s.reservation.name}/{s.request.name}"
+def Reservation.Time.name : Time → String
+  | .notStarted => "NotStarted" | .started => "Started" | .over => "Over"
+
+def Reservation.State.name (s : State) : String :=
+  s!"{s.reservation.name}/{s.request.name}/{s.time.name}"
 
 /-- The C# event type, with the value that matters after the colon. -/
 def Reservation.Event.name : Event → String
@@ -25,6 +29,7 @@ def Reservation.Event.name : Event → String
   | .confirmed => "ReservationConfirmed"
   | .cancelled => "ReservationCancelled"
   | .rejected => "ReservationRejected"
+  | .rescheduled => "ReservationRescheduled"
   | .approvalStarted => "ApprovalFlowStarted"
   | .approvalGranted => "ApprovalDecisionRecorded:Approved"
   | .approvalDenied => "ApprovalDecisionRecorded:Rejected"
@@ -41,24 +46,25 @@ def Reservation.Command.names : Command → List String
   | .cancel => ["CancelReservation"]
   | .approve => ["RecordApprovalDecision:Approved"]
   | .reject => ["RecordApprovalDecision:Rejected", "RejectReservation"]
+  | .reschedule => ["RescheduleReservation"]
 
 def reservations : List Reservation :=
   [.empty, .draft, .held, .heldAwaitingApproval, .confirmed, .cancelled, .rejected]
 def requests : List Request := [.empty, .pending, .approved, .rejected, .withdrawn]
 def events : List Event :=
   [.draftCreated, .holdCommitted true, .holdCommitted false, .confirmed, .cancelled, .rejected,
-   .approvalStarted, .approvalGranted, .approvalDenied, .approvalWithdrawn]
+   .rescheduled, .approvalStarted, .approvalGranted, .approvalDenied, .approvalWithdrawn]
 def commands : List Command :=
   [.createDraft, .quickReserve true, .quickReserve false, .hold true, .hold false, .confirm, .cancel,
-   .approve, .reject]
+   .approve, .reject, .reschedule]
 
 -- The lists leave nothing out.
 example : ∀ r, r ∈ reservations := by intro r; cases r <;> decide
 example : ∀ q, q ∈ requests := by intro q; cases q <;> decide
 example : ∀ e, e ∈ events := by
-  intro e; rcases e with _ | b | _ | _ | _ | _ | _ | _ | _ <;> (try cases b) <;> decide
+  intro e; rcases e with _ | b | _ | _ | _ | _ | _ | _ | _ | _ <;> (try cases b) <;> decide
 example : ∀ c, c ∈ commands := by
-  intro c; rcases c with _ | b | b | _ | _ | _ | _ <;> (try cases b) <;> decide
+  intro c; rcases c with _ | b | b | _ | _ | _ | _ | _ <;> (try cases b) <;> decide
 
 def nameOrNull (f : α → String) (x : Option α) : Json := (x.map (Json.str ∘ f)).getD .null
 
@@ -73,8 +79,9 @@ def table : Json := .mkObj [
     (r.name, .mkObj (events.map fun e => (e.name, nameOrNull Reservation.name (r.evolve e)))))),
   ("approvalEvents", .mkObj (requests.map fun q =>
     (q.name, .mkObj (events.map fun e => (e.name, nameOrNull Request.name (q.evolve e)))))),
-  ("commands", .mkObj (paths.map fun (s, path) =>
+  ("commands", .mkObj (states.map fun (s, path) =>
     (s.name, .mkObj [
+      ("time", .str s.time.name),
       ("path", .arr (path.map fun c => Json.str (c.names.headD "")).toArray),
       ("results", .mkObj (commands.flatMap fun c => c.names.map fun n => (n, commandEntry s c)))])))]
 

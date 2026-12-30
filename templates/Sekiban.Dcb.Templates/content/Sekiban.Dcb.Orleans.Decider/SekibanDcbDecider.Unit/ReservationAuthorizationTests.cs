@@ -82,6 +82,7 @@ public class ReservationAuthorizationTests
 
     [TestCase("GET", "/api/rooms/")]
     [TestCase("POST", "/api/reservations/{reservationId:guid}/cancel")]
+    [TestCase("POST", "/api/reservations/{reservationId:guid}/reschedule")]
     [TestCase("POST", "/api/reservations/quick")]
     public void MemberEndpoints_DoNotRequireAdminPolicy(string method, string route) =>
         Assert.That(PoliciesFor(method, route), Does.Not.Contain("AdminOnly"));

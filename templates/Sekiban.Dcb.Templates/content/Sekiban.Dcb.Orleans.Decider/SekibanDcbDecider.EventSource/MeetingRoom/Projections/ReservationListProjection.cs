@@ -47,6 +47,7 @@ public record ReservationListProjection : IMultiProjector<ReservationListProject
                 ReservationConfirmed confirmed => currentState.Evolve(confirmed),
                 ReservationCancelled cancelled => currentState.Evolve(cancelled),
                 ReservationRejected rejected => currentState.Evolve(rejected),
+                ReservationRescheduled rescheduled => currentState.Evolve(rescheduled),
                 _ => currentState
             };
 

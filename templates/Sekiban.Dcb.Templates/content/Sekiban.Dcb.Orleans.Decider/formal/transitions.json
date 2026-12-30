@@ -1,6 +1,7 @@
 {"reservationEvents":
  {"Rejected":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -11,7 +12,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "HeldAwaitingApproval":
-  {"ReservationRejected": "Rejected",
+  {"ReservationRescheduled": null,
+   "ReservationRejected": "Rejected",
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -22,7 +24,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Held":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -33,7 +36,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Empty":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": "Draft",
@@ -44,7 +48,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Draft":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": "HeldAwaitingApproval",
    "ReservationHoldCommitted": "Held",
    "ReservationDraftCreated": null,
@@ -55,7 +60,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Confirmed":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": "Confirmed",
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -66,7 +72,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Cancelled":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -77,9 +84,11 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null}},
  "commands":
- {"Rejected/Rejected":
-  {"results":
-   {"RejectReservation": null,
+ {"Rejected/Rejected/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -91,16 +100,92 @@
     "CancelReservation": null},
    "path":
    ["CreateQuickReservation:ApprovalRoom", "RecordApprovalDecision:Rejected"]},
-  "HeldAwaitingApproval/Pending":
-  {"results":
-   {"RejectReservation":
-    {"next": "Rejected/Rejected",
+  "Rejected/Rejected/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path":
+   ["CreateQuickReservation:ApprovalRoom", "RecordApprovalDecision:Rejected"]},
+  "Rejected/Rejected/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path":
+   ["CreateQuickReservation:ApprovalRoom", "RecordApprovalDecision:Rejected"]},
+  "HeldAwaitingApproval/Pending/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation":
+    {"next": "Rejected/Rejected/Started",
      "events": ["ApprovalDecisionRecorded:Rejected", "ReservationRejected"]},
     "RecordApprovalDecision:Rejected":
-    {"next": "Rejected/Rejected",
+    {"next": "Rejected/Rejected/Started",
+     "events": ["ApprovalDecisionRecorded:Rejected", "ReservationRejected"]},
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Withdrawn/Started",
+     "events": ["ApprovalRequestWithdrawn", "ReservationCancelled"]}},
+   "path": ["CreateReservationDraft", "CommitReservationHold:ApprovalRoom"]},
+  "HeldAwaitingApproval/Pending/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation":
+    {"next": "Rejected/Rejected/Over",
+     "events": ["ApprovalDecisionRecorded:Rejected", "ReservationRejected"]},
+    "RecordApprovalDecision:Rejected":
+    {"next": "Rejected/Rejected/Over",
+     "events": ["ApprovalDecisionRecorded:Rejected", "ReservationRejected"]},
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Withdrawn/Over",
+     "events": ["ApprovalRequestWithdrawn", "ReservationCancelled"]}},
+   "path": ["CreateReservationDraft", "CommitReservationHold:ApprovalRoom"]},
+  "HeldAwaitingApproval/Pending/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation":
+    {"next": "Rejected/Rejected/NotStarted",
+     "events": ["ApprovalDecisionRecorded:Rejected", "ReservationRejected"]},
+    "RecordApprovalDecision:Rejected":
+    {"next": "Rejected/Rejected/NotStarted",
      "events": ["ApprovalDecisionRecorded:Rejected", "ReservationRejected"]},
     "RecordApprovalDecision:Approved":
-    {"next": "Confirmed/Approved",
+    {"next": "Confirmed/Approved/NotStarted",
      "events": ["ApprovalDecisionRecorded:Approved", "ReservationConfirmed"]},
     "CreateReservationDraft": null,
     "CreateQuickReservation:ApprovalRoom": null,
@@ -109,39 +194,75 @@
     "CommitReservationHold:ApprovalRoom": null,
     "CommitReservationHold": null,
     "CancelReservation":
-    {"next": "Cancelled/Withdrawn",
+    {"next": "Cancelled/Withdrawn/NotStarted",
      "events": ["ApprovalRequestWithdrawn", "ReservationCancelled"]}},
    "path": ["CreateReservationDraft", "CommitReservationHold:ApprovalRoom"]},
-  "Held/Empty":
-  {"results":
-   {"RejectReservation": null,
+  "Held/Empty/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Empty/Started", "events": ["ReservationCancelled"]}},
+   "path": ["CreateReservationDraft", "CommitReservationHold"]},
+  "Held/Empty/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Empty/Over", "events": ["ReservationCancelled"]}},
+   "path": ["CreateReservationDraft", "CommitReservationHold"]},
+  "Held/Empty/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
     "CreateQuickReservation:ApprovalRoom": null,
     "CreateQuickReservation": null,
     "ConfirmReservation":
-    {"next": "Confirmed/Empty", "events": ["ReservationConfirmed"]},
+    {"next": "Confirmed/Empty/NotStarted", "events": ["ReservationConfirmed"]},
     "CommitReservationHold:ApprovalRoom": null,
     "CommitReservationHold": null,
     "CancelReservation":
-    {"next": "Cancelled/Empty", "events": ["ReservationCancelled"]}},
+    {"next": "Cancelled/Empty/NotStarted", "events": ["ReservationCancelled"]}},
    "path": ["CreateReservationDraft", "CommitReservationHold"]},
-  "Empty/Empty":
-  {"results":
-   {"RejectReservation": null,
+  "Empty/Empty/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft":
-    {"next": "Draft/Empty", "events": ["ReservationDraftCreated"]},
+    {"next": "Draft/Empty/NotStarted", "events": ["ReservationDraftCreated"]},
     "CreateQuickReservation:ApprovalRoom":
-    {"next": "HeldAwaitingApproval/Pending",
+    {"next": "HeldAwaitingApproval/Pending/NotStarted",
      "events":
      ["ReservationDraftCreated",
       "ApprovalFlowStarted",
       "ReservationHoldCommitted:RequiresApproval"]},
     "CreateQuickReservation":
-    {"next": "Confirmed/Empty",
+    {"next": "Confirmed/Empty/NotStarted",
      "events":
      ["ReservationDraftCreated",
       "ReservationHoldCommitted",
@@ -151,9 +272,43 @@
     "CommitReservationHold": null,
     "CancelReservation": null},
    "path": []},
-  "Draft/Empty":
-  {"results":
-   {"RejectReservation": null,
+  "Draft/Empty/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Empty/Started", "events": ["ReservationCancelled"]}},
+   "path": ["CreateReservationDraft"]},
+  "Draft/Empty/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Empty/Over", "events": ["ReservationCancelled"]}},
+   "path": ["CreateReservationDraft"]},
+  "Draft/Empty/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -161,17 +316,19 @@
     "CreateQuickReservation": null,
     "ConfirmReservation": null,
     "CommitReservationHold:ApprovalRoom":
-    {"next": "HeldAwaitingApproval/Pending",
+    {"next": "HeldAwaitingApproval/Pending/NotStarted",
      "events":
      ["ApprovalFlowStarted", "ReservationHoldCommitted:RequiresApproval"]},
     "CommitReservationHold":
-    {"next": "Held/Empty", "events": ["ReservationHoldCommitted"]},
+    {"next": "Held/Empty/NotStarted", "events": ["ReservationHoldCommitted"]},
     "CancelReservation":
-    {"next": "Cancelled/Empty", "events": ["ReservationCancelled"]}},
+    {"next": "Cancelled/Empty/NotStarted", "events": ["ReservationCancelled"]}},
    "path": ["CreateReservationDraft"]},
-  "Confirmed/Empty":
-  {"results":
-   {"RejectReservation": null,
+  "Confirmed/Empty/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -181,11 +338,30 @@
     "CommitReservationHold:ApprovalRoom": null,
     "CommitReservationHold": null,
     "CancelReservation":
-    {"next": "Cancelled/Empty", "events": ["ReservationCancelled"]}},
+    {"next": "Cancelled/Empty/Started", "events": ["ReservationCancelled"]}},
    "path": ["CreateQuickReservation"]},
-  "Confirmed/Approved":
-  {"results":
-   {"RejectReservation": null,
+  "Confirmed/Empty/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path": ["CreateQuickReservation"]},
+  "Confirmed/Empty/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation":
+    {"next": "Confirmed/Empty/NotStarted",
+     "events": ["ReservationRescheduled"]},
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -195,12 +371,64 @@
     "CommitReservationHold:ApprovalRoom": null,
     "CommitReservationHold": null,
     "CancelReservation":
-    {"next": "Cancelled/Approved", "events": ["ReservationCancelled"]}},
+    {"next": "Cancelled/Empty/NotStarted", "events": ["ReservationCancelled"]}},
+   "path": ["CreateQuickReservation"]},
+  "Confirmed/Approved/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Approved/Started", "events": ["ReservationCancelled"]}},
    "path":
    ["CreateQuickReservation:ApprovalRoom", "RecordApprovalDecision:Approved"]},
-  "Cancelled/Withdrawn":
-  {"results":
-   {"RejectReservation": null,
+  "Confirmed/Approved/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path":
+   ["CreateQuickReservation:ApprovalRoom", "RecordApprovalDecision:Approved"]},
+  "Confirmed/Approved/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation":
+    {"next": "Cancelled/Approved/NotStarted",
+     "events": ["ReservationCancelled"]}},
+   "path":
+   ["CreateQuickReservation:ApprovalRoom", "RecordApprovalDecision:Approved"]},
+  "Cancelled/Withdrawn/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -211,9 +439,41 @@
     "CommitReservationHold": null,
     "CancelReservation": null},
    "path": ["CreateQuickReservation:ApprovalRoom", "CancelReservation"]},
-  "Cancelled/Empty":
-  {"results":
-   {"RejectReservation": null,
+  "Cancelled/Withdrawn/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path": ["CreateQuickReservation:ApprovalRoom", "CancelReservation"]},
+  "Cancelled/Withdrawn/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path": ["CreateQuickReservation:ApprovalRoom", "CancelReservation"]},
+  "Cancelled/Empty/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -224,9 +484,77 @@
     "CommitReservationHold": null,
     "CancelReservation": null},
    "path": ["CreateReservationDraft", "CancelReservation"]},
-  "Cancelled/Approved":
-  {"results":
-   {"RejectReservation": null,
+  "Cancelled/Empty/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path": ["CreateReservationDraft", "CancelReservation"]},
+  "Cancelled/Empty/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path": ["CreateReservationDraft", "CancelReservation"]},
+  "Cancelled/Approved/Started":
+  {"time": "Started",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path":
+   ["CreateQuickReservation:ApprovalRoom",
+    "RecordApprovalDecision:Approved",
+    "CancelReservation"]},
+  "Cancelled/Approved/Over":
+  {"time": "Over",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
+    "RecordApprovalDecision:Rejected": null,
+    "RecordApprovalDecision:Approved": null,
+    "CreateReservationDraft": null,
+    "CreateQuickReservation:ApprovalRoom": null,
+    "CreateQuickReservation": null,
+    "ConfirmReservation": null,
+    "CommitReservationHold:ApprovalRoom": null,
+    "CommitReservationHold": null,
+    "CancelReservation": null},
+   "path":
+   ["CreateQuickReservation:ApprovalRoom",
+    "RecordApprovalDecision:Approved",
+    "CancelReservation"]},
+  "Cancelled/Approved/NotStarted":
+  {"time": "NotStarted",
+   "results":
+   {"RescheduleReservation": null,
+    "RejectReservation": null,
     "RecordApprovalDecision:Rejected": null,
     "RecordApprovalDecision:Approved": null,
     "CreateReservationDraft": null,
@@ -242,7 +570,8 @@
     "CancelReservation"]}},
  "approvalEvents":
  {"Withdrawn":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -253,7 +582,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Rejected":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -264,7 +594,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Pending":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -275,7 +606,8 @@
    "ApprovalDecisionRecorded:Rejected": "Rejected",
    "ApprovalDecisionRecorded:Approved": "Approved"},
   "Empty":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,
@@ -286,7 +618,8 @@
    "ApprovalDecisionRecorded:Rejected": null,
    "ApprovalDecisionRecorded:Approved": null},
   "Approved":
-  {"ReservationRejected": null,
+  {"ReservationRescheduled": null,
+   "ReservationRejected": null,
    "ReservationHoldCommitted:RequiresApproval": null,
    "ReservationHoldCommitted": null,
    "ReservationDraftCreated": null,

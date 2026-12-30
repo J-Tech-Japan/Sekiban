@@ -33,6 +33,13 @@ public class RoomReservationsProjector : ITagProjector<RoomReservationsProjector
                 confirmed.Purpose,
                 confirmed.OrganizerId,
                 ReservationSlotStatus.Confirmed),
+            ReservationRescheduled rescheduled => state.AddOrUpdateReservation(
+                rescheduled.ReservationId,
+                rescheduled.StartTime,
+                rescheduled.EndTime,
+                rescheduled.Purpose,
+                rescheduled.OrganizerId,
+                ReservationSlotStatus.Confirmed),
             ReservationCancelled cancelled => state.RemoveReservation(cancelled.ReservationId),
             ReservationRejected rejected => state.RemoveReservation(rejected.ReservationId),
             _ => state

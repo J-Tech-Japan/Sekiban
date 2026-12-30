@@ -42,6 +42,13 @@ type ReservationDetails = {
   approvalDecisionComment?: string | null;
   selectedEquipment?: string[];
 };
+
+// What the API accepts at this time. The API checks it again.
+const canCancel = (r: ReservationDetails) =>
+  !inactiveStatuses.has(r.status) && !(r.status === "Confirmed" && new Date(r.endTime) <= new Date());
+const canReschedule = (r: ReservationDetails) =>
+  r.status === "Confirmed" && !r.requiresApproval && new Date(r.startTime) > new Date();
+
 type ReservationLayout = {
   column: number;
   columns: number;
@@ -97,6 +104,10 @@ const formatTime = (dateStr: string) => {
   const date = new Date(dateStr);
   return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
 };
+
+// Value for <input type="time">
+const toTimeInput = (date: Date) =>
+  `${date.getHours()}`.padStart(2, "0") + ":" + `${date.getMinutes()}`.padStart(2, "0");
 
 const formatDateTime = (dateStr: string) => {
   const date = new Date(dateStr);
@@ -169,6 +180,7 @@ function ReservationsContent() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [isRescheduleModalOpen, setIsRescheduleModalOpen] = useState(false);
   const [isMyReservationsOpen, setIsMyReservationsOpen] = useState(false);
   const [isAdminListOpen, setIsAdminListOpen] = useState(false);
   const [adminListFilter, setAdminListFilter] = useState<"all" | "confirmed" | "pending">("all");
@@ -189,6 +201,7 @@ function ReservationsContent() {
     selectedEquipment: [] as string[],
   });
   const [cancelReason, setCancelReason] = useState("");
+  const [newTime, setNewTime] = useState({ date: "", startTime: "", endTime: "" });
   const [formError, setFormError] = useState("");
 
   const weekDays = useMemo(() => getWeekDays(currentWeek), [currentWeek]);
@@ -240,6 +253,18 @@ function ReservationsContent() {
     },
   });
 
+  const rescheduleMutation = trpc.reservations.reschedule.useMutation({
+    onSuccess: (data) => {
+      setLastSortableUniqueId(data.sortableUniqueId);
+      refetch();
+      setIsRescheduleModalOpen(false);
+      setSelectedReservation(null);
+    },
+    onError: (error) => {
+      setFormError(error.message);
+    },
+  });
+
   const confirmMutation = trpc.reservations.confirm.useMutation({
     onSuccess: (data) => {
       setLastSortableUniqueId(data.sortableUniqueId);
@@ -283,6 +308,7 @@ function ReservationsContent() {
     if (!isCreateModalOpen
       && !isDetailsModalOpen
       && !isCancelModalOpen
+      && !isRescheduleModalOpen
       && !isOverflowModalOpen
       && !isAdminListOpen
       && !isMyReservationsOpen) {
@@ -295,6 +321,12 @@ function ReservationsContent() {
       if (isCancelModalOpen) {
         setIsCancelModalOpen(false);
         setCancelReason("");
+        setSelectedReservation(null);
+        return;
+      }
+
+      if (isRescheduleModalOpen) {
+        setIsRescheduleModalOpen(false);
         setSelectedReservation(null);
         return;
       }
@@ -331,6 +363,7 @@ function ReservationsContent() {
     isCreateModalOpen,
     isDetailsModalOpen,
     isCancelModalOpen,
+    isRescheduleModalOpen,
     isOverflowModalOpen,
     isAdminListOpen,
     isMyReservationsOpen,
@@ -463,6 +496,22 @@ function ReservationsContent() {
     });
   };
 
+  const handleRescheduleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedReservation) return;
+    const start = new Date(`${newTime.date}T${newTime.startTime}:00`);
+    const end = new Date(`${newTime.date}T${newTime.endTime}:00`);
+    if (end <= start) {
+      setFormError("End time must be after start time");
+      return;
+    }
+    rescheduleMutation.mutate({
+      reservationId: selectedReservation.reservationId,
+      startTime: start.toISOString(),
+      endTime: end.toISOString(),
+    });
+  };
+
   const openCreateModal = (date?: Date, time?: string, roomId?: string) => {
     setFormData({
       roomId: roomId ?? selectedRoomId ?? "",
@@ -488,6 +537,19 @@ function ReservationsContent() {
     setIsDetailsModalOpen(false);
     setIsCancelModalOpen(true);
     setCancelReason("");
+    setFormError("");
+  };
+
+  const openRescheduleModal = () => {
+    if (!selectedReservation) return;
+    const start = new Date(selectedReservation.startTime);
+    setNewTime({
+      date: formatDate(start),
+      startTime: toTimeInput(start),
+      endTime: toTimeInput(new Date(selectedReservation.endTime)),
+    });
+    setIsDetailsModalOpen(false);
+    setIsRescheduleModalOpen(true);
     setFormError("");
   };
 
@@ -1495,8 +1557,12 @@ function ReservationsContent() {
                   {selectedReservation.requiresApproval ? "Approve & Confirm" : "Confirm"}
                 </Button>
               )}
-              {(isAdmin || selectedReservation.organizerId === authStatus?.id) &&
-                (selectedReservation.status === "Confirmed" || selectedReservation.status === "Held" || selectedReservation.status === "Draft") && (
+              {(isAdmin || selectedReservation.organizerId === authStatus?.id) && canReschedule(selectedReservation) && (
+                <Button variant="outline" onClick={openRescheduleModal}>
+                  Change time
+                </Button>
+              )}
+              {(isAdmin || selectedReservation.organizerId === authStatus?.id) && canCancel(selectedReservation) && (
                 <Button variant="destructive" onClick={openCancelModal}>
                   Cancel Reservation
                 </Button>
@@ -1551,6 +1617,64 @@ function ReservationsContent() {
                 </Button>
                 <Button type="submit" variant="destructive" disabled={cancelMutation.isPending}>
                   {cancelMutation.isPending ? "Cancelling..." : "Cancel Reservation"}
+                </Button>
+              </CardFooter>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {/* Change Time Modal */}
+      {isRescheduleModalOpen && selectedReservation && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <Card className="w-full max-w-md animate-in fade-in zoom-in-95 duration-200">
+            <form onSubmit={handleRescheduleSubmit}>
+              <CardHeader>
+                <CardTitle>Change Time</CardTitle>
+                <CardDescription>
+                  Move this reservation within the same month. It still counts once toward the monthly limit.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="rounded-md bg-muted p-3 text-sm">
+                  <div className="font-medium">{selectedReservation.purpose}</div>
+                  <div className="text-muted-foreground">
+                    {formatDateTime(selectedReservation.startTime)} - {formatTime(selectedReservation.endTime)}
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {([["date", "Date", "date"], ["startTime", "Start", "time"], ["endTime", "End", "time"]] as const).map(
+                    ([field, label, type]) => (
+                      <div key={field} className="space-y-2">
+                        <label className="text-sm font-medium" htmlFor={`reschedule-${field}`}>{label} *</label>
+                        <Input
+                          id={`reschedule-${field}`}
+                          type={type}
+                          value={newTime[field]}
+                          onChange={(e) => setNewTime({ ...newTime, [field]: e.target.value })}
+                          required
+                        />
+                      </div>
+                    )
+                  )}
+                </div>
+                {formError && (
+                  <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">{formError}</div>
+                )}
+              </CardContent>
+              <CardFooter className="flex justify-end gap-2 border-t pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setIsRescheduleModalOpen(false);
+                    setSelectedReservation(null);
+                  }}
+                >
+                  Keep Time
+                </Button>
+                <Button type="submit" disabled={rescheduleMutation.isPending}>
+                  {rescheduleMutation.isPending ? "Saving..." : "Change Time"}
                 </Button>
               </CardFooter>
             </form>
