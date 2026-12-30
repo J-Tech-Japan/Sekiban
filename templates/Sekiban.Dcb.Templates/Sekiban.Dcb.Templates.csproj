@@ -11,8 +11,8 @@
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageType>Template</PackageType>
     <!-- net9.0 on purpose: this project only carries the template content (IncludeBuildOutput=false), and
-         the lower TFM keeps it installable on template-engine hosts that are not yet on net10.0. The
-         templates it ships generate net10.0 projects regardless. -->
+         the lower TFM keeps it installable on template-engine hosts that are not yet on net11.0. The
+         templates it ships generate net11.0 projects regardless. -->
     <TargetFramework>net9.0</TargetFramework>
     <IncludeContentInPack>true</IncludeContentInPack>
     <IncludeBuildOutput>false</IncludeBuildOutput>

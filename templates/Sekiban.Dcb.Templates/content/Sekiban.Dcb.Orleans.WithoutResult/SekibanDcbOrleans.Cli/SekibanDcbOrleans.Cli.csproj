@@ -3,7 +3,7 @@
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
         <UserSecretsId>148ca97b-c22c-44b7-8b6e-36d6dbc6a310</UserSecretsId>
@@ -11,9 +11,9 @@
 
     <ItemGroup>
         <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.65.0" />
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16"/>
-        <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.16" />
-        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
         <PackageReference Include="System.CommandLine" Version="2.0.15" />
         <PackageReference Include="Sekiban.Dcb.WithoutResult" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Sekiban.Dcb.Postgres" Version="$(SekibanDcbVersion)" />

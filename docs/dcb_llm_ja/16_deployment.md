@@ -139,6 +139,8 @@ cp lib/config/dev.sample.json lib/config/dev.json
 
 ## 自動化
 
+> **Azure:** `infrastructure/azure_*` の設定集は、まだ .NET 10 のランタイムを指定しています。置き換えるまで、生成された .NET 11 のアプリケーションは動きません。
+
 - CI/CD で `dotnet publish` もしくはコンテナビルド。
 - インフラは Bicep/Terraform など IaC で管理。
 - GitHub Actions/Azure DevOps で AppHost・API・Web を個別デプロイ。

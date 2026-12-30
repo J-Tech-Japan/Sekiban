@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the CLI of an AWS template (WithoutResult.Aws, Decider.Aws). It only has `list` (domain metadata, no database).
-# usage: exercise-cli-aws.sh <CLI_BINARY>   e.g. MyAwsApp/MyAwsApp.Cli/bin/Debug/net10.0/MyAwsApp.Cli
+# usage: exercise-cli-aws.sh <CLI_BINARY>   e.g. MyAwsApp/MyAwsApp.Cli/bin/Debug/net11.0/MyAwsApp.Cli
 # Exit code = number of commands whose exit code was not the expected one.
 CLI=${1:?cli}
 FAILS=0

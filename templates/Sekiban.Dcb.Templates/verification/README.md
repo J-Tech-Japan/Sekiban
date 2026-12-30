@@ -37,7 +37,7 @@ The scripts are bash. They run on macOS and Linux, and use `curl -q` so that a p
 ## Prerequisites
 
 - Docker, running and healthy. The AppHosts start Postgres, Azurite or LocalStack, and admin tools as containers.
-- The .NET 10 SDK.
+- The .NET 11 SDK.
 - Node.js 20 or later and npm, for the Decider templates' Next.js frontend (`WebNext`). The AppHost runs `npm install`
   and `next dev` itself.
 - `python3`, `uuidgen`, `curl` and `docker` on the `PATH`.
@@ -106,9 +106,9 @@ $V/common/wait-healthy.sh http://localhost:5141
 $V/decider/exercise-api.sh http://localhost:5141 $R/api full; echo "API FAILS=$?"
 
 # CLI against the app's own event store
-CONN=$($V/common/process-env.sh 'VDecider.ApiService/bin/Debug/net10.0/VDecider.ApiService$' ConnectionStrings__DcbPostgres)
+CONN=$($V/common/process-env.sh 'VDecider.ApiService/bin/Debug/net11.0/VDecider.ApiService$' ConnectionStrings__DcbPostgres)
 eval "$(tr ' ' '\n' < $R/api.ids | grep -E '^[A-Z0-9]+=' | sed 's/^/export /')"
-$V/common/exercise-cli.sh $A/VDecider.Cli/bin/Debug/net10.0/VDecider.Cli "$CONN" $R/cli $SID $FID $Q1 > $R/cli.log; echo "CLI FAILS=$?"
+$V/common/exercise-cli.sh $A/VDecider.Cli/bin/Debug/net11.0/VDecider.Cli "$CONN" $R/cli $SID $FID $Q1 > $R/cli.log; echo "CLI FAILS=$?"
 
 # UI: see "UI checklist" below
 

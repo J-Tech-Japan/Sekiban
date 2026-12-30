@@ -30,6 +30,9 @@ dotnet new install Sekiban.Dcb.Templates
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb
 ```
 
+The .NET 11 SDK is required: the templates generate .NET 11 projects that use C# 15. The published templates 11.2.1 still
+generate .NET 10 projects. The libraries support both `net10.0` and `net11.0`.
+
 The template provisions:
 
 - Orleans silo + Aspire AppHost preconfigured for Azure Queue streams
