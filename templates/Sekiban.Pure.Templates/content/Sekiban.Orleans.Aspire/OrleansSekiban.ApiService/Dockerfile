@@ -1,27 +1,27 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 
 WORKDIR /src
 
 COPY *.sln ./
-COPY MyProject.ApiService/*.csproj ./MyProject.ApiService/
-COPY MyProject.Domain/*.csproj ./MyProject.Domain/
-COPY MyProject.ServiceDefaults/*.csproj ./MyProject.ServiceDefaults/
-COPY MyProject.AppHost/*.csproj ./MyProject.AppHost/
-COPY MyProject.Web/*.csproj ./MyProject.Web/
-COPY MyProject.Unit/*.csproj ./MyProject.Unit/
-COPY MyProject.Playwright/*.csproj ./MyProject.Playwright/
+COPY OrleansSekiban.ApiService/*.csproj ./OrleansSekiban.ApiService/
+COPY OrleansSekiban.Domain/*.csproj ./OrleansSekiban.Domain/
+COPY OrleansSekiban.ServiceDefaults/*.csproj ./OrleansSekiban.ServiceDefaults/
+COPY OrleansSekiban.AppHost/*.csproj ./OrleansSekiban.AppHost/
+COPY OrleansSekiban.Web/*.csproj ./OrleansSekiban.Web/
+COPY OrleansSekiban.Unit/*.csproj ./OrleansSekiban.Unit/
+COPY OrleansSekiban.Playwright/*.csproj ./OrleansSekiban.Playwright/
 
 RUN dotnet restore
 
 COPY . .
 
-RUN dotnet publish MyProject.ApiService/MyProject.ApiService.csproj -c Release -o /app/publish \
+RUN dotnet publish OrleansSekiban.ApiService/OrleansSekiban.ApiService.csproj -c Release -o /app/publish \
     /p:CopyLocalLockFileAssemblies=true \
     /p:PreserveCompilationContext=true \
     /p:PublishTrimmed=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 
 WORKDIR /app
 COPY --from=build /app/publish .
-ENTRYPOINT ["dotnet", "MyProject.ApiService.dll"]
+ENTRYPOINT ["dotnet", "OrleansSekiban.ApiService.dll"]

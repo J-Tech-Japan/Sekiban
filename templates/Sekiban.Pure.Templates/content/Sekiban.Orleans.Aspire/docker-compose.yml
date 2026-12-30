@@ -15,14 +15,14 @@ services:
   silo:
     build:
       context: .
-      dockerfile: MyProject.ApiService/Dockerfile
+      dockerfile: OrleansSekiban.ApiService/Dockerfile
     ports:
       - "11111"   # Silo-to-Silo
       - "30000"   # Gateway
       # - "8081"     # Orleans Dashboard（Optional）
     environment:
-      - "ConnectionStrings__MyProjectGrainTable=${STORAGE_BASE};TableEndpoint=http://azurite:10002/devstoreaccount1;"
-      - "ConnectionStrings__MyProjectQueue=${STORAGE_BASE};QueueEndpoint=http://azurite:10001/devstoreaccount1;"
+      - "ConnectionStrings__OrleansSekibanGrainTable=${STORAGE_BASE};TableEndpoint=http://azurite:10002/devstoreaccount1;"
+      - "ConnectionStrings__OrleansSekibanQueue=${STORAGE_BASE};QueueEndpoint=http://azurite:10001/devstoreaccount1;"
     networks:
       - orleans_net
     depends_on:
@@ -30,7 +30,7 @@ services:
   client:
     build:
       context: .
-      dockerfile: MyProject.Web/Dockerfile
+      dockerfile: OrleansSekiban.Web/Dockerfile
     ports:
       - "8080:8080"
     networks:

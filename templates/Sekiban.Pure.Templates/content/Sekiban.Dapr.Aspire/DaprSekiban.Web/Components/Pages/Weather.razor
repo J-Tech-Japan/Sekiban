@@ -337,7 +337,7 @@ else
     private async Task OpenAddForecastModal()
     {
         forecastModel = new ForecastModel { Date = DateTime.Now };
-        await JsRuntime.InvokeVoidAsync("showModal", "addForecastModal");
+        await JsRuntime.InvokeModalAsync("showModal", "addForecastModal");
     }
 
     private async Task OpenEditLocationModal(WeatherForecastResponse forecast)
@@ -347,13 +347,13 @@ else
             WeatherForecastId = forecast.WeatherForecastId, 
             Location = forecast.Location 
         };
-        await JsRuntime.InvokeVoidAsync("showModal", "editLocationModal");
+        await JsRuntime.InvokeModalAsync("showModal", "editLocationModal");
     }
 
     private async Task CloseModal()
     {
-        await JsRuntime.InvokeVoidAsync("hideModal", "addForecastModal");
-        await JsRuntime.InvokeVoidAsync("hideModal", "editLocationModal");
+        await JsRuntime.InvokeModalAsync("hideModal", "addForecastModal");
+        await JsRuntime.InvokeModalAsync("hideModal", "editLocationModal");
     }
 
     private async Task HandleAddForecastSubmit()
