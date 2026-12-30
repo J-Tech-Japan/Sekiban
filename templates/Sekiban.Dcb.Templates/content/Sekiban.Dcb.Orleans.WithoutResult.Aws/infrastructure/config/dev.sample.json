@@ -32,8 +32,7 @@
     "memory": 512,
     "desiredCount": 1,
     "minCount": 1,
-    "maxCount": 2,
-    "httpPort": 8081
+    "maxCount": 2
   },
 
   "orleans": {

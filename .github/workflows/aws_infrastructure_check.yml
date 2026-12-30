@@ -31,9 +31,14 @@ jobs:
             template: Sekiban.Dcb.Orleans.Decider.Aws
             shortName: sekiban-dcb-decider-aws
             options: --Frontend blazor
-          - name: WithoutResult AWS template
+          - name: WithoutResult AWS template (React)
             template: Sekiban.Dcb.Orleans.WithoutResult.Aws
             shortName: sekiban-dcb-orleans-aws
+            options: --Frontend react
+          - name: WithoutResult AWS template (Blazor)
+            template: Sekiban.Dcb.Orleans.WithoutResult.Aws
+            shortName: sekiban-dcb-orleans-aws
+            options: --Frontend blazor
           - name: internal DynamoDB sample
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

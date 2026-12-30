@@ -63,6 +63,7 @@ internal static class Program
                         requireAllTemplateRoots: true);
                     ValidateStatusCompositionSurface(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
                     ValidateCasAbsence(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
+                    ValidateNextJsCopies(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
                     ValidateDocs(repoRoot, requireContributing: true, expectedVersion);
                     ValidateWorkflowSurface(repoRoot);
                     break;
@@ -435,6 +436,51 @@ internal static class Program
                     $"{program} must use the PostgreSQL provider extension exactly once.");
             }
         }
+    }
+
+    /// <summary>
+    ///     A generated project must be complete, so every template has its own copy of the Next.js application. This keeps
+    ///     the copies equal: the whole application in the templates without the Decider, and the shared part in all five.
+    /// </summary>
+    private static void ValidateNextJsCopies(string templateRoot)
+    {
+        string[] sharedWithDecider =
+        [
+            "src/components/ui/", "src/lib/", ".gitignore", "next.config.ts", "postcss.config.mjs", "tailwind.config.ts",
+            "tsconfig.json"
+        ];
+
+        var copies = Templates.ToDictionary(template => template.Root, template => ReadNextJsApplication(Path.Combine(templateRoot, template.Root)));
+        var (referenceRoot, reference) = copies.First(copy => !copy.Key.Contains("Decider", StringComparison.Ordinal));
+
+        foreach (var (root, files) in copies)
+        {
+            Func<string, bool> isCompared = root.Contains("Decider", StringComparison.Ordinal)
+                ? path => sharedWithDecider.Any(shared => shared.EndsWith('/') ? path.StartsWith(shared, StringComparison.Ordinal) : path == shared)
+                : _ => true;
+            var expected = reference.Where(file => isCompared(file.Key)).ToDictionary();
+            var actual = files.Where(file => isCompared(file.Key)).ToDictionary();
+            var different = expected.Keys.Union(actual.Keys)
+                .Where(path => expected.GetValueOrDefault(path) != actual.GetValueOrDefault(path))
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            Assert(expected.Count > 0 && different.Length == 0,
+                $"The Next.js applications of {referenceRoot} and {root} must be equal. Different: {string.Join(", ", different)}.");
+        }
+    }
+
+    private static Dictionary<string, string> ReadNextJsApplication(string templateRoot)
+    {
+        var application = Directory.EnumerateDirectories(templateRoot, "*.WebNext").Single();
+        var projectName = Path.GetFileNameWithoutExtension(application);
+        string[] generated = ["node_modules/", ".next/", "next-env.d.ts", "package-lock.json"];
+        return Directory.EnumerateFiles(application, "*", SearchOption.AllDirectories)
+            .Select(path => (Name: Path.GetRelativePath(application, path).Replace('\\', '/'), Path: path))
+            // Only the AWS templates build the image with a Dockerfile of their own.
+            .Where(file => file.Name != "Dockerfile" && !generated.Any(name => file.Name.StartsWith(name, StringComparison.Ordinal)))
+            .ToDictionary(
+                file => file.Name,
+                file => File.ReadAllText(file.Path).Replace(projectName, "ProjectName", StringComparison.Ordinal).ReplaceLineEndings("\n"));
     }
 
     private static void ValidateCasAbsence(string templateRoot)

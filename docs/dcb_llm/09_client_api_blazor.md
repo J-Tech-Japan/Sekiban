@@ -18,8 +18,11 @@
 > - [Value Objects](15_value_object.md)
 > - [Deployment Guide](16_deployment.md)
 
-The template includes a Blazor Server app (`internalUsages/DcbOrleans.Web`) that demonstrates how to call DCB APIs and
-render projection data in real time.
+The templates generate the pages in React (Next.js, the default) or Blazor Server (`--Frontend blazor`), with the same
+features. In both, the browser calls only the server of the pages, and that server calls the API. In React
+(`*.WebNext`) tRPC procedures in `src/server/routers` do this, and the pages in `src/app` use them.
+
+The rest of this page describes the Blazor Server app (`internalUsages/DcbOrleans.Web`, `*.Web` in the templates).
 
 ## API Client
 

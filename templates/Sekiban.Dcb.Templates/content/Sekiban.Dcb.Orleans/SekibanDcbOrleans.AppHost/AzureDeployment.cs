@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
 using Aspire.Hosting.Azure;
+using Aspire.Hosting.Azure.AppContainers;
 using Aspire.Hosting.Dotnet;
+//#if (react)
+using Aspire.Hosting.JavaScript;
+//#endif
 using Azure.Core;
 using Azure.Provisioning;
 using Azure.Provisioning.AppContainers;
@@ -20,18 +24,19 @@ namespace SekibanDcbOrleans.AppHost;
 ///     The Azure side of the AppHost. It is used only by <c>aspire deploy</c> and <c>aspire publish</c>;
 ///     a local run never comes here. The settings are in the section <c>Azure deployment</c> of the README.
 /// </summary>
-internal static class AzureDeployment
+internal sealed class AzureDeployment(
+    IResourceBuilder<AzureContainerAppEnvironmentResource> containerApps,
+    IReadOnlyList<string> allowedIpRanges)
 {
     private const string ApiOnContainerApps = "aca";
     private const string ApiOnAppService = "appservice-api";
     private static readonly string[] AppServicePlans = ["B1", "B2", "P0v3"];
 
-    public static void Configure(
+    public static AzureDeployment Configure(
         IDistributedApplicationBuilder builder,
         IResourceBuilder<AzureStorageResource> storage,
         IResourceBuilder<AzurePostgresFlexibleServerResource> postgres,
-        IResourceBuilder<DotnetProjectResource> api,
-        IReadOnlyList<IResourceBuilder<DotnetProjectResource>> projectFrontends)
+        IResourceBuilder<DotnetProjectResource> api)
     {
         var settings = builder.Configuration.GetSection("AzureDeployment");
         var shape = settings["Shape"] ?? ApiOnContainerApps;
@@ -63,13 +68,21 @@ internal static class AzureDeployment
             api.WithComputeEnvironment(containerApps);
         }
 
-        foreach (var frontend in projectFrontends)
-        {
-            frontend.WithComputeEnvironment(containerApps)
-                .PublishAsAzureContainerApp((_, app) => RestrictAccess(app, allowedIpRanges));
-        }
+        return new AzureDeployment(containerApps, allowedIpRanges);
     }
 
+    //#if (blazor)
+    /// <summary>The application with the pages is the only one with a public address.</summary>
+    public void AddPages(IResourceBuilder<DotnetProjectResource> pages) =>
+        pages.WithComputeEnvironment(containerApps).PublishAsAzureContainerApp((_, app) => RestrictAccess(app));
+
+    //#endif
+    //#if (react)
+    /// <summary>The application with the pages is the only one with a public address.</summary>
+    public void AddPages(IResourceBuilder<NextJsAppResource> pages) =>
+        pages.WithComputeEnvironment(containerApps).PublishAsAzureContainerApp((_, app) => RestrictAccess(app));
+
+    //#endif
     private static void DeployApiToAppService(
         IDistributedApplicationBuilder builder,
         string plan,
@@ -160,11 +173,13 @@ internal static class AzureDeployment
         infrastructure.Add(records);
     }
 
-    private static void RestrictAccess(ContainerApp app, IReadOnlyList<string> allowedIpRanges)
+    private void RestrictAccess(ContainerApp app)
     {
         var ingress = app.Configuration.Ingress;
+        //#if (blazor)
         // Blazor keeps a connection to one replica.
         ingress.StickySessionsAffinity = StickySessionAffinity.Sticky;
+        //#endif
         for (var i = 0; i < allowedIpRanges.Count; i++)
         {
             ingress.IPSecurityRestrictions.Add(new ContainerAppIPSecurityRestrictionRule

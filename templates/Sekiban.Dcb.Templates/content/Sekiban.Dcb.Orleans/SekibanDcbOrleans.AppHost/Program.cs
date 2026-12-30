@@ -52,16 +52,34 @@ var apiService = builder
     .WaitFor(postgres)
     .WaitFor(materializedViewPostgres);
 
-// Add the Web frontend
+//#if (blazor)
+// The pages: Blazor Server. The browser calls only this application, and its server calls the API.
 var web = builder
     .AddDotnetProject("webfrontend", "../SekibanDcbOrleans.Web/SekibanDcbOrleans.Web.csproj")
     .WithExternalHttpEndpoints()
     .WithReference(apiService)
     .WaitFor(apiService);
 
+//#endif
+//#if (react)
+// The pages: Next.js. The browser calls only this application, and its server calls the API.
+var webNext = builder
+    .AddNextJsApp("webnext", "../SekibanDcbOrleans.WebNext")
+    .WithHttpEndpoint(port: builder.ExecutionContext.IsRunMode ? 3000 : null, env: "PORT")
+    .WithExternalHttpEndpoints()
+    .WithEnvironment("API_BASE_URL", apiService.GetEndpoint("http"))
+    .WaitFor(apiService);
+
+//#endif
 if (builder.ExecutionContext.IsPublishMode)
 {
-    AzureDeployment.Configure(builder, storage, postgresServer, apiService, [web]);
+    var azure = AzureDeployment.Configure(builder, storage, postgresServer, apiService);
+    //#if (blazor)
+    azure.AddPages(web);
+    //#endif
+    //#if (react)
+    azure.AddPages(webNext);
+    //#endif
 }
 
 builder.Build().Run();

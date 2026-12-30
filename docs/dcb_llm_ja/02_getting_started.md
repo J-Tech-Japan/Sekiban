@@ -26,12 +26,15 @@ DCB には Orleans + Aspire を利用したテンプレートが用意されて�
 # Sekiban DCB テンプレートをインストール
 dotnet new install Sekiban.Dcb.Templates
 
-# Orleans + Aspire + API + Blazor を生成
+# Orleans + Aspire + API + React (Next.js) の画面を生成
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb
+
+# 画面を Blazor Server にする場合
+dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
 ```
 
-.NET 11 SDK が必要です。テンプレートは、C# 15 を使う .NET 11 のプロジェクトを生成します。公開済みのテンプレート 11.2.1 は .NET 10 の
-プロジェクトを生成します。ライブラリは `net10.0` と `net11.0` の両方に対応しています。
+.NET 11 SDK が必要です。テンプレートは、C# 15 を使う .NET 11 のプロジェクトを生成します。公開済みのテンプレート 11.2.1 は、Blazor の画面を持つ
+.NET 10 のプロジェクトを生成し、`--Frontend` オプションはありません。ライブラリは `net10.0` と `net11.0` の両方に対応しています。
 
 テンプレートには次が含まれます。
 
@@ -39,7 +42,7 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb
 - Azure Queue ストリーム設定
 - PostgreSQL (マイグレーション プロジェクト付き) と Cosmos DB 切替
 - コマンド/クエリを公開する API サービス
-- API を呼び出す Blazor UI
+- React (Next.js、既定) または Blazor Server の画面。ブラウザーは画面のサーバーだけを呼び、そのサーバーが API を呼びます
 - ServiceDefaults プロジェクト (ログ/監視/Otel)
 
 テンプレート詳細: `templates/Sekiban.Dcb.Templates/README.md`
@@ -49,7 +52,7 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb
 ```
 Contoso.Dcb.Domain/         // コマンド、イベント、タグ、プロジェクター、クエリ
 Contoso.Dcb.ApiService/     // Minimal API と DI
-Contoso.Dcb.Web/            // Blazor Server UI
+Contoso.Dcb.WebNext/        // React (Next.js) の画面。--Frontend blazor では Contoso.Dcb.Web/
 Contoso.Dcb.AppHost/        // Aspire オーケストレーション
 Contoso.Dcb.ServiceDefaults// 共通ホスティング設定
 Contoso.Dcb.Tests/          // テスト雛形
@@ -118,7 +121,7 @@ dotnet restore
 dotnet run --project Contoso.Dcb.AppHost
 ```
 
-Aspire ダッシュボードから Orleans サイロ、API、Blazor、データベースの状態を確認できます。
+Aspire ダッシュボードから Orleans サイロ、API、画面、データベースの状態を確認できます。
 
 ## 次のステップ
 

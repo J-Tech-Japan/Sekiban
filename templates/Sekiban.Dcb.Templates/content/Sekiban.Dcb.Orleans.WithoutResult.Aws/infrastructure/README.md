@@ -30,7 +30,7 @@ The local AppHost also supplies a PostgreSQL database for the MV sample. The dep
 | SQS | Provisioned but unused by the application; streams are in memory |
 | S3 | Snapshot Offload |
 | ECS Fargate (API) | Orleans Silos + REST API (internal only) |
-| ECS Fargate (Web) | Blazor Server Frontend (external) |
+| ECS Fargate (Web) | The pages (external) |
 | Cloud Map | Internal Service Discovery (Web → API) |
 
 **RDS storage encryption:** the stack creates RDS storage encrypted. AWS cannot encrypt an existing DB instance in place, so adding `storageEncrypted: true` to a stack deployed without it replaces the database with an empty one. Before you deploy the change, take a manual snapshot and plan the restore, or leave the setting out for that stack.

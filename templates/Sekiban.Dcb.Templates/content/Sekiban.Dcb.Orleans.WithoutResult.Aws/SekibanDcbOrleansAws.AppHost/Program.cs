@@ -36,11 +36,23 @@ var apiService = builder
     .WithEnvironment("S3BlobStorage__ServiceUrl", localstack.GetEndpoint("edge"))
     .WithEnvironment("S3BlobStorage__ForcePathStyle", "true");
 
-// Add the Web frontend
+//#if (blazor)
+// The pages: Blazor Server. The browser calls only this application, and its server calls the API.
 builder
     .AddDotnetProject("webfrontend", "../SekibanDcbOrleansAws.Web/SekibanDcbOrleansAws.Web.csproj")
     .WithExternalHttpEndpoints()
     .WithReference(apiService, "apiservice")
     .WaitFor(apiService);
 
+//#endif
+//#if (react)
+// The pages: Next.js. The browser calls only this application, and its server calls the API.
+builder
+    .AddJavaScriptApp("webnext", "../SekibanDcbOrleansAws.WebNext")
+    .WithHttpEndpoint(port: 3000, env: "PORT")
+    .WithExternalHttpEndpoints()
+    .WithEnvironment("API_BASE_URL", apiService.GetEndpoint("http"))
+    .WaitFor(apiService);
+
+//#endif
 builder.Build().Run();

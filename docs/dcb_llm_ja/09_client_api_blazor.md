@@ -18,8 +18,11 @@
 > - [バリューオブジェクト](15_value_object.md)
 > - [デプロイガイド](16_deployment.md)
 
-テンプレートの Blazor Server アプリ (`internalUsages/DcbOrleans.Web`) は API クライアントを通じて DCB と連携する
-方法を示します。
+テンプレートは、画面を React (Next.js、既定) または Blazor Server (`--Frontend blazor`) で生成します。機能は同じです。
+どちらもブラウザーは画面のサーバーだけを呼び、そのサーバーが API を呼びます。React (`*.WebNext`) では
+`src/server/routers` の tRPC プロシージャが API を呼び、`src/app` の画面がそれを使います。
+
+以下では Blazor Server アプリ (`internalUsages/DcbOrleans.Web`、テンプレートでは `*.Web`) を説明します。
 
 ## APIクライアント
 

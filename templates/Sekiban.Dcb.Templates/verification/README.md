@@ -40,7 +40,7 @@ The scripts are bash. They run on macOS and Linux, and use `curl -q` so that a p
 
 - Docker, running and healthy. The AppHosts start Postgres, Azurite or LocalStack, and admin tools as containers.
 - The .NET 11 SDK.
-- Node.js 20 or later and npm, for the Decider templates' Next.js frontend (`WebNext`). The AppHost runs `npm install`
+- Node.js 20 or later and npm, for the Next.js pages (`WebNext`). The AppHost runs `npm install`
   and `next dev` itself.
 - `python3`, `uuidgen`, `curl` and `docker` on the `PATH`.
 - Aspire CLI 17.0.2. The CLI extracts DCP, the dashboard and the terminal host during setup.
@@ -134,8 +134,11 @@ falls back to its profile or user secrets, which can point at a real database.
 | `sekiban-dcb-orleans` | `VOrleans` | `http://localhost:5010` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID` | ResultBox flavour; `temperatureC` is a plain integer from -50 to 50 |
 | `sekiban-dcb-orleans-withoutresult` | `VWithoutResult` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | same as above | |
 | `sekiban-dcb-orleans-aws` | `VWithoutResultAws` | `http://localhost:5141` | 5234 | `samples/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | DynamoDB + S3 on LocalStack; run `offload-check.sh` |
-| `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | acting user, meeting rooms. `--Frontend react` (default): WebNext on 3000 and no Blazor Web; `--Frontend blazor`: Blazor Web and no WebNext. Check both |
-| `sekiban-dcb-decider-aws` | `VDeciderAws` | `http://localhost:5141` | 5234 | `decider/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | Decider on LocalStack, with both values of `--Frontend`; run `offload-check.sh` |
+| `sekiban-dcb-decider` | `VDecider` | `http://localhost:5141` | 5180 | `decider/exercise-api.sh` | `common/exercise-cli.sh <cli> <conn> <dir> $SID $FID $Q1` | acting user, meeting rooms |
+| `sekiban-dcb-decider-aws` | `VDeciderAws` | `http://localhost:5141` | 5234 | `decider/exercise-api.sh` | `common/exercise-cli-aws.sh <cli>` | Decider on LocalStack; run `offload-check.sh` |
+
+Every template has two variants. `--Frontend react` (default) generates WebNext on `http://localhost:3000` and no Blazor
+Web; `--Frontend blazor` generates Blazor Web and no WebNext. Check both.
 
 The dashboard (`http://localhost:15258`) lists every resource with its URL. Check it when a port differs.
 
@@ -170,8 +173,10 @@ script repeats the persist call for up to about 90 seconds, because events newer
 By hand or with Playwright, with the app running. Every page must load without an error overlay or a failing request
 in the browser console.
 
-- Blazor Web: home, counter (not in the Decider templates), weather (add, edit location, remove), students (add), classrooms (add),
-  enrollments (enroll, drop).
+- All templates, with both values of `--Frontend`: home, weather (add, edit location, remove), students (add),
+  classrooms (add), enrollments (enroll, drop).
+- Templates without the Decider: the switch between "Memory projection" and "Materialized view" on students, classrooms
+  and enrollments shows the same rows for both.
 - Pages of the Decider templates (WebNext on `http://localhost:3000`, or Blazor Web with `--Frontend blazor`): register a user and choose it in the selector; meeting rooms (admin: create and
   edit; user: no create button); reservations (quick reservation, draft, hold, cancel, confirm as admin); approvals
   (admin: approve and reject, pending count updates); users (admin: monthly limit); weather, students,

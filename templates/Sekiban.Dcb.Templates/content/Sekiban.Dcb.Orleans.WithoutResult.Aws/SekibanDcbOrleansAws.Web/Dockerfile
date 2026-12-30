@@ -15,11 +15,11 @@ RUN dotnet publish -c Release -o /app/publish /p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
-ENV ASPNETCORE_URLS=http://+:8081 \
+ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 COPY --from=build /app/publish .
-EXPOSE 8081
+EXPOSE 8080
 USER $APP_UID
 
 ENTRYPOINT ["dotnet", "SekibanDcbOrleansAws.Web.dll"]

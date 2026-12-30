@@ -17,6 +17,15 @@ import { Construct } from 'constructs';
 // A project name can contain a dot, which several AWS resource names do not allow.
 export const awsName = (name: string): string => name.replace(/[^A-Za-z0-9-]/g, '-');
 
+//#if (react)
+const webPort = 3000;
+const webHealthPath = '/';
+//#endif
+//#if (blazor)
+const webPort = 8080;
+const webHealthPath = '/health';
+//#endif
+
 export interface SekibanDynamoDbStackProps extends cdk.StackProps {
   config: any;
   envName: string;
@@ -75,7 +84,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       allowAllOutbound: true,
     });
     // External ALB -> ECS HTTP (Web only - API is internal only)
-    ecsSg.addIngressRule(albSg, ec2.Port.tcp(config.web.httpPort), 'Allow ALB to Web HTTP');
+    ecsSg.addIngressRule(albSg, ec2.Port.tcp(webPort), 'Allow ALB to Web HTTP');
     // ECS (Web) -> ECS (API) via Cloud Map
     ecsSg.addIngressRule(ecsSg, ec2.Port.tcp(config.orleans.httpPort), 'Allow Web to API HTTP');
     // ECS <-> ECS Orleans Silo
@@ -291,7 +300,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     // ========================================
-    // Web Service Task Definition
+    // Service Task Definition of the pages
     // ========================================
     const webTaskDefinition = new ecs.FargateTaskDefinition(this, 'WebTaskDef', {
       cpu: config.web.cpu,
@@ -312,14 +321,21 @@ export class SekibanDynamoDbStack extends cdk.Stack {
         logGroup: webLogGroup,
       }),
       environment: {
+        //#if (react)
+        'NODE_ENV': 'production',
+        'PORT': webPort.toString(),
+        'API_BASE_URL': apiServiceUrl,
+        //#endif
+        //#if (blazor)
         // Use 'Staging' for AWS dev environments (matches API service setting)
         'ASPNETCORE_ENVIRONMENT': envName === 'prod' ? 'Production' : 'Staging',
         // Aspire Service Discovery configuration
         // Use Cloud Map for Web -> API communication (HTTP)
         'services__apiservice__http__0': apiServiceUrl,
+        //#endif
       },
       portMappings: [
-        { containerPort: config.web.httpPort, name: 'http' },
+        { containerPort: webPort, name: 'http' },
       ],
     });
 
@@ -335,13 +351,15 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // Web Target Group
     const webTargetGroup = new elbv2.ApplicationTargetGroup(this, 'WebTargetGroup', {
       vpc,
-      port: config.web.httpPort,
+      port: webPort,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
+      //#if (blazor)
       // Blazor Server keeps the state of a browser session in one task.
       stickinessCookieDuration: cdk.Duration.hours(8),
+      //#endif
       healthCheck: {
-        path: '/health',
+        path: webHealthPath,
         interval: cdk.Duration.seconds(30),
         timeout: cdk.Duration.seconds(5),
         healthyThresholdCount: 2,
