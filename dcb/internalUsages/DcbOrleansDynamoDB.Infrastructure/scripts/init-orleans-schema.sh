@@ -49,15 +49,17 @@ trap "rm -rf $SCRIPT_DIR" EXIT
 echo "Downloading Orleans PostgreSQL scripts..."
 
 # Download Orleans SQL scripts from GitHub
-ORLEANS_SQL_BASE="https://raw.githubusercontent.com/dotnet/orleans/main/src/AdoNet/Shared/PostgreSQL"
-curl --proto '=https' -sL "$ORLEANS_SQL_BASE/PostgreSQL-Main.sql" -o "$SCRIPT_DIR/1-Main.sql"
-curl --proto '=https' -sL "$ORLEANS_SQL_BASE/PostgreSQL-Persistence.sql" -o "$SCRIPT_DIR/2-Persistence.sql"
-curl --proto '=https' -sL "$ORLEANS_SQL_BASE/PostgreSQL-Reminders.sql" -o "$SCRIPT_DIR/3-Reminders.sql"
+# The tag is the Orleans version in use.
+ORLEANS_SQL_BASE="https://raw.githubusercontent.com/dotnet/orleans/v10.4.2/src/AdoNet"
+curl --proto '=https' -fsSL "$ORLEANS_SQL_BASE/Shared/PostgreSQL-Main.sql" -o "$SCRIPT_DIR/1-Main.sql"
+curl --proto '=https' -fsSL "$ORLEANS_SQL_BASE/Orleans.Clustering.AdoNet/PostgreSQL-Clustering.sql" -o "$SCRIPT_DIR/2-Clustering.sql"
+curl --proto '=https' -fsSL "$ORLEANS_SQL_BASE/Orleans.Persistence.AdoNet/PostgreSQL-Persistence.sql" -o "$SCRIPT_DIR/3-Persistence.sql"
+curl --proto '=https' -fsSL "$ORLEANS_SQL_BASE/Orleans.Reminders.AdoNet/PostgreSQL-Reminders.sql" -o "$SCRIPT_DIR/4-Reminders.sql"
 
 echo "Downloaded SQL scripts to $SCRIPT_DIR"
 
 # Combine all scripts
-cat "$SCRIPT_DIR/1-Main.sql" "$SCRIPT_DIR/2-Persistence.sql" "$SCRIPT_DIR/3-Reminders.sql" > "$SCRIPT_DIR/init-all.sql"
+cat "$SCRIPT_DIR/1-Main.sql" "$SCRIPT_DIR/2-Clustering.sql" "$SCRIPT_DIR/3-Persistence.sql" "$SCRIPT_DIR/4-Reminders.sql" > "$SCRIPT_DIR/init-all.sql"
 
 # Set PostgreSQL password environment variable
 export PGPASSWORD="$DB_PASS"

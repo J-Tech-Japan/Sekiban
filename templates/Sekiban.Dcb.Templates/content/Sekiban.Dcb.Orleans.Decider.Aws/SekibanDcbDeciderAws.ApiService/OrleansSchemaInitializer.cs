@@ -25,6 +25,12 @@ public class OrleansSchemaInitializer
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
 
+        // Several tasks can start at the same time. The lock is released with the connection.
+        await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_lock(7304913)", connection))
+        {
+            await lockCommand.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         // Check if OrleansQuery table exists and has required queries
         var schemaValid = await CheckSchemaValidAsync(connection, cancellationToken);
 

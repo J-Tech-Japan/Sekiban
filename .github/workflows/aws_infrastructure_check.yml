@@ -1,0 +1,61 @@
+name: AWS infrastructure check
+
+# Synthesizes the CDK projects of the AWS templates and of the internal sample. It does not use an AWS account.
+on:
+  pull_request:
+    paths:
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider.Aws/**'
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.WithoutResult.Aws/**'
+      - 'dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure/**'
+      - '.github/workflows/aws_infrastructure_check.yml'
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synth:
+    name: Synthesize ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Decider AWS template
+            template: Sekiban.Dcb.Orleans.Decider.Aws
+            shortName: sekiban-dcb-decider-aws
+          - name: WithoutResult AWS template
+            template: Sekiban.Dcb.Orleans.WithoutResult.Aws
+            shortName: sekiban-dcb-orleans-aws
+          - name: internal DynamoDB sample
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Setup .NET
+        if: matrix.template
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 11.0.1xx
+      - name: Generate the application under another name
+        if: matrix.template
+        run: |
+          dotnet new install "templates/Sekiban.Dcb.Templates/content/${{ matrix.template }}"
+          dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app"
+          echo "INFRA=$RUNNER_TEMP/app/infrastructure" >> "$GITHUB_ENV"
+      - name: Use the internal sample
+        if: ${{ !matrix.template }}
+        run: echo "INFRA=$GITHUB_WORKSPACE/dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure" >> "$GITHUB_ENV"
+      - name: Check the scripts and types, and synthesize the sample configurations
+        run: |
+          cd "$INFRA"
+          for script in scripts/*.sh; do bash -n "$script"; done
+          npm install --no-audit --no-fund
+          npx tsc --noEmit
+          for env in dev prod; do
+            cp "config/$env.sample.json" "config/$env.json"
+            npx cdk synth --quiet -c "env=$env" -c imageTag=ci
+          done

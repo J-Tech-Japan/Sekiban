@@ -25,6 +25,9 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 ENV="${1:-dev}"
+# Same rule as awsName in lib/sekiban-dynamodb-stack.ts
+aws_name() { printf '%s' "$1" | sed 's/[^A-Za-z0-9-]/-/g'; }
+PREFIX="$(aws_name sekibandcborleansaws)"
 
 echo -e "${BOLD}${CYAN}============================================${NC}"
 echo -e "${BOLD}${CYAN}SekibanDcbOrleansAws Infrastructure Deployment${NC}"
@@ -36,7 +39,7 @@ echo ""
 CONFIG_FILE="$INFRA_DIR/config/${ENV}.json"
 if [ ! -f "$CONFIG_FILE" ]; then
     echo -e "${RED}Error: Configuration file not found: ${CONFIG_FILE}${NC}"
-    echo "Create it by copying from dev.sample.json"
+    echo "Create it by copying config/${ENV}.sample.json"
     exit 1
 fi
 
@@ -57,7 +60,8 @@ echo ""
 # Install dependencies
 echo -e "${YELLOW}[2/6] Installing dependencies...${NC}"
 cd "$INFRA_DIR"
-npm ci
+# npm creates package-lock.json on the first run. Commit it.
+if [ -f package-lock.json ]; then npm ci; else npm install; fi
 echo ""
 
 # Bootstrap CDK if needed
@@ -72,8 +76,8 @@ echo ""
 # Create ECR repositories if they don't exist
 echo -e "${YELLOW}[4/6] Creating ECR repositories...${NC}"
 ECR_URI="${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com"
-API_REPO="sekibandcborleansaws-api-${ENV}"
-WEB_REPO="sekibandcborleansaws-web-${ENV}"
+API_REPO="${PREFIX}-api-${ENV}"
+WEB_REPO="${PREFIX}-web-${ENV}"
 
 create_ecr_repo() {
     local repo_name=$1
@@ -94,8 +98,8 @@ echo -e "${YELLOW}[5/6] Building and pushing container images...${NC}"
 echo "Logging in to ECR..."
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$ECR_URI"
 
-TAG="latest"
-GIT_TAG=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# A new tag for each run, so that ECS starts tasks with the new images.
+TAG="$(date -u +%Y%m%d%H%M%S)"
 
 build_and_push() {
     local service_name=$1
@@ -106,14 +110,12 @@ build_and_push() {
     docker buildx build \
         --platform linux/arm64 \
         --tag "${ECR_URI}/${repo_name}:${TAG}" \
-        --tag "${ECR_URI}/${repo_name}:${GIT_TAG}" \
         --push \
         -f "$dockerfile" \
         "$PROJECT_ROOT"
     echo -e "${GREEN}  Pushed: ${ECR_URI}/${repo_name}:${TAG}${NC}"
 }
 
-# Note: You need to create Dockerfiles for your API and Web projects
 build_and_push "API" \
     "$PROJECT_ROOT/SekibanDcbOrleansAws.ApiService/Dockerfile" \
     "$API_REPO"
@@ -126,7 +128,7 @@ echo ""
 # Deploy CDK stack
 echo -e "${YELLOW}[6/6] Deploying CDK infrastructure...${NC}"
 cd "$INFRA_DIR"
-npx cdk deploy -c env="$ENV" --require-approval never
+npx cdk deploy -c env="$ENV" -c imageTag="$TAG" --require-approval never
 
 echo ""
 echo -e "${BOLD}${GREEN}============================================${NC}"
@@ -137,7 +139,7 @@ echo ""
 # Show outputs
 echo -e "${YELLOW}Stack Outputs:${NC}"
 aws cloudformation describe-stacks \
-    --stack-name "SekibanDcbOrleansAws-${ENV}" \
+    --stack-name "$(aws_name SekibanDcbOrleansAws)-${ENV}" \
     --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
     --output table \
     --region "$REGION" 2>/dev/null || echo "Stack outputs not available yet."

@@ -12,6 +12,10 @@
     "domainName": ""
   },
 
+  "auth": {
+    "initialAdminEmail": ""
+  },
+
   "rds": {
     "instanceClass": "db.t4g.micro",
     "multiAz": false,

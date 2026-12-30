@@ -10,11 +10,12 @@
     "deploy": "cdk deploy",
     "destroy": "cdk destroy",
     "diff": "cdk diff",
-    "deploy:dev": "cdk deploy -c env=dev",
-    "deploy:prod": "cdk deploy -c env=prod"
+    "deploy:dev": "./scripts/deploy.sh dev",
+    "deploy:prod": "./scripts/deploy.sh prod"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "ts-node": "^10.9.2",
     "typescript": "~5.4.0",
     "aws-cdk": "^2.170.0"
   },

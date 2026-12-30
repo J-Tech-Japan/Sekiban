@@ -66,41 +66,13 @@ RDS Postgres DynamoDB     S3
 
 ## Quick Start
 
-### 1. Install dependencies
-
 ```bash
 cd dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure
-npm install
-```
-
-### 2. Bootstrap CDK (first time only)
-
-```bash
-npx cdk bootstrap aws://ACCOUNT_ID/REGION
-```
-
-### 3. Deploy
-
-```bash
-# Development environment
+cp config/dev.sample.json config/dev.json   # edit it
 ./scripts/deploy.sh dev
-
-# Production environment
-./scripts/deploy.sh prod
 ```
 
-### 4. Build and push container images
-
-```bash
-# Build and push both API and Web
-./scripts/build-push.sh dev all
-
-# Build and push API only
-./scripts/build-push.sh dev api
-
-# Build and push Web only
-./scripts/build-push.sh dev web
-```
+The script installs the npm packages, bootstraps CDK, creates the ECR repositories, builds and pushes the images with a new tag, and deploys the stack with that tag. `scripts/build-push.sh dev all` only builds and pushes, and prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>`.
 
 ## Configuration
 
