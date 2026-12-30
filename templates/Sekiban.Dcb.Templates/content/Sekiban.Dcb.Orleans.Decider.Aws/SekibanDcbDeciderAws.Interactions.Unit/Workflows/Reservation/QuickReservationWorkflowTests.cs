@@ -39,12 +39,6 @@ public class QuickReservationWorkflowTests
             MonthlyReservationLimit = 10
         });
 
-        await _executor.ExecuteAsync(new GrantUserAccess
-        {
-            UserId = userId,
-            InitialRole = "Admin"
-        });
-
         return (roomId, userId);
     }
 

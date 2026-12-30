@@ -6,28 +6,26 @@ AWS CDK Infrastructure for deploying SekibanDcbDeciderAws with DynamoDB.
 
 ```mermaid
 flowchart TD
-    CloudFront --> ALB
+    CloudFront[CloudFront with an address allow list] -->|VPC origin| ALB[Internal ALB]
     ALB --> Web
     Web[Frontend on ECS] -->|Cloud Map HTTP| API[API and Orleans silo on ECS]
     API --> DynamoDB[Durable events in DynamoDB]
     API --> S3[Snapshots in S3]
-    API --> RDS[RDS: cluster membership and reminders]
+    API --> RDS[RDS: cluster membership, reminders and materialized views]
     API --> Memory[In-memory streams and grain storage]
-    API --> Identity[RDS: Identity database]
 ```
 
 The shipped CDK stack sets `Orleans__UseInMemoryStreams=true`: both Orleans stream providers, PubSubStore and grain storage are in memory. Restarting a silo loses queued stream delivery, subscriptions and grain state; durable DCB events remain in DynamoDB and projections can rebuild from them. This configuration does not provide durable stream delivery across restarts or multi-silo stream routing. SQS is provisioned as a reserved resource but is not used. RDS backs cluster membership and reminders, not grain state. Configure and verify durable streaming and grain persistence before relying on those guarantees in production.
 
-The local AppHost also supplies a PostgreSQL database for the MV sample. The deployed stack does not supply `ConnectionStrings__DcbMaterializedViewPostgres`; provide a separate MV target connection and schema permissions to enable that sample in a cloud deployment.
+The materialized views are in the database `DcbMaterializedViewPostgres` on the same RDS instance. The API creates the database at the first start and fills it from the events.
 
 ## Components
 
 | Service | Purpose |
 |---------|---------|
-| CloudFront | HTTPS frontend with caching disabled |
-| ALB | HTTP load balancer for WebNext service |
-| RDS PostgreSQL (Orleans) | Orleans cluster membership and reminders; grain state is in memory |
-| RDS PostgreSQL (Identity) | ASP.NET Identity (Authentication) |
+| CloudFront | HTTPS entrance with caching disabled. A CloudFront function answers 403 to addresses outside `access.allowedCidrs` |
+| ALB | Load balancer for the WebNext service. It is internal: only CloudFront reaches it, through a VPC origin |
+| RDS PostgreSQL | Orleans cluster membership and reminders, and the materialized views; grain state is in memory |
 | DynamoDB | DCB Event Store (auto-created by app) |
 | SQS | Provisioned but unused by the application; streams are in memory |
 | S3 | Snapshot Offload |
@@ -56,8 +54,8 @@ The script bootstraps CDK, creates the ECR repositories, builds and pushes the c
 | Setting | Meaning |
 |---|---|
 | `region` | The AWS region |
-| `auth.initialAdminEmail` | When set, the first start creates an administrator with this address. The password is generated in Secrets Manager; `deploy.sh` prints the command that reads it |
-| `alb.certificateArn`, `alb.domainName` | Optional. An ACM certificate in the same region, and a name in it that points to the ALB with a DNS record. CloudFront then connects to the ALB with HTTPS |
+| `access.allowedCidrs` | **Required.** The IPv4 and IPv6 ranges that may use the application, for example `["203.0.113.7/32"]`. The deployment stops when it is empty |
+| `alb.certificateArn`, `alb.domainName` | Optional. An ACM certificate in the same region, and a name in it. CloudFront then connects to the ALB with HTTPS. Without them the connection inside the VPC is HTTP |
 | `ecs`, `webnext` | Size and number of the tasks of the API and of WebNext |
 
 ### Scripts
@@ -82,13 +80,20 @@ dotnet run
 |-----------|---------------------|
 | ECS Fargate API | ~$28-40 |
 | ECS Fargate WebNext | ~$8-12 |
-| RDS PostgreSQL (Orleans) | ~$12 |
-| RDS PostgreSQL (Identity) | ~$12 |
+| RDS PostgreSQL | ~$12 |
 | ALB | ~$18-24 |
 | CloudFront | ~$1-5 |
 | DynamoDB/S3/SQS | ~$0-10 |
-| **Total** | **~$79-115** |
+| **Total** | **~$67-103** |
 
-## Accounts and secrets
+## Who can reach the application
 
-The stack generates the JWT signing key in Secrets Manager and passes it to the API as `Jwt__SecretKey`. An application that used another key before has to let its users sign in again. Sample users are created only in Development. With `auth.initialAdminEmail`, the first administrator is created when no administrator exists; an existing account is never promoted by this setting. Identity tables and roles are created in every environment.
+The application has no login: everybody who reaches it can choose to act as an administrator. So the stack lets in only the addresses in `access.allowedCidrs`. A person whose network has IPv6 may arrive with an IPv6 address: list both. `["0.0.0.0/0", "::/0"]` opens the application to everybody. Do that only after you have added a login (see "Who acts" in the [README of the project](../README.md)).
+
+After the first deployment nobody is registered. Open the page "Users", register the first administrator there, and choose that user in "Acting as".
+
+VPC origins do not work in every availability zone. In Tokyo (`ap-northeast-1`) the zone `apne1-az3` is not supported.
+
+## A stack that was deployed with the login
+
+Deploying this version over it deletes the RDS instance of the login in `dev`, with its accounts. In `prod` the instance stays, outside the stack. The load balancer is replaced, because an internet-facing one cannot become internal.

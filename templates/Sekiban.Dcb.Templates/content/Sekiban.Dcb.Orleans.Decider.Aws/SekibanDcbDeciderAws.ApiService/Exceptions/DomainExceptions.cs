@@ -47,11 +47,3 @@ public class ConflictException : DomainException
 {
     public ConflictException(string message) : base(message) { }
 }
-
-/// <summary>
-/// Exception thrown when an operation is not authorized
-/// </summary>
-public class UnauthorizedException : DomainException
-{
-    public UnauthorizedException(string message) : base(message) { }
-}

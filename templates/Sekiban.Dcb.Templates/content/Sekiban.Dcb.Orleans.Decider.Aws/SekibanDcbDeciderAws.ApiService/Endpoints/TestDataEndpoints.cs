@@ -3,6 +3,7 @@ using Dcb.EventSource.MeetingRoom.User;
 using Dcb.Interactions.Workflows.Reservation;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
+using SekibanDcbDeciderAws.ApiService.Users;
 
 namespace SekibanDcbDeciderAws.ApiService.Endpoints;
 
@@ -11,9 +12,7 @@ public static class TestDataEndpoints
     public static void MapTestDataEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/test-data")
-            .WithTags("Test Data")
-            // Every route here can create rooms (and sample users), so the group is limited to administrators
-            .RequireAuthorization("AdminOnly");
+            .WithTags("Test Data");
 
         group.MapPost("/generate", GenerateTestDataAsync)
             .WithName("GenerateTestData");
@@ -26,6 +25,7 @@ public static class TestDataEndpoints
     }
 
     private static async Task<IResult> GenerateTestDataAsync(
+        Administrator _,
         [FromQuery] int? timeZoneOffsetMinutes,
         [FromServices] ISekibanExecutor executor,
         [FromServices] ILoggerFactory loggerFactory)
@@ -62,6 +62,7 @@ public static class TestDataEndpoints
     }
 
     private static async Task<IResult> GenerateRoomsAsync(
+        Administrator _,
         [FromServices] ISekibanExecutor executor,
         [FromServices] ILoggerFactory loggerFactory)
     {
@@ -71,6 +72,7 @@ public static class TestDataEndpoints
     }
 
     private static async Task<IResult> GenerateReservationsAsync(
+        Administrator _,
         [FromQuery] Guid? roomId,
         [FromQuery] int? timeZoneOffsetMinutes,
         [FromServices] ISekibanExecutor executor,

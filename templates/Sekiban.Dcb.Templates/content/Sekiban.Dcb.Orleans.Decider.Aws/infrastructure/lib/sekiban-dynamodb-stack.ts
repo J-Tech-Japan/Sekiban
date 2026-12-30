@@ -12,7 +12,9 @@ import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import * as cr from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
+import { viewerAllowListCode } from './viewer-allow-list';
 
 // A project name can contain a dot, which several AWS resource names do not allow.
 export const awsName = (name: string): string => name.replace(/[^A-Za-z0-9-]/g, '-');
@@ -31,7 +33,10 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     const prefix = awsName('sekibandcbdecideraws');
     const queuePrefix = awsName(config.sqs.queueNamePrefix);
 
-    // Check if HTTPS is enabled for external ALB (certificate ARN provided)
+    // The application has no login, so the stack does not exist without a list of the addresses that may use it.
+    const viewerFunctionCode = viewerAllowListCode(config.access?.allowedCidrs);
+
+    // CloudFront connects to the ALB with HTTPS when a certificate is configured.
     const httpsEnabled = Boolean(config.alb?.certificateArn);
     if (httpsEnabled && !config.alb.domainName) {
       throw new Error('alb.domainName is required with alb.certificateArn: CloudFront connects to the ALB with this name.');
@@ -66,15 +71,32 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       description: 'ALB Security Group',
       allowAllOutbound: true,
     });
-    albSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), 'Allow HTTP');
-    albSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), 'Allow HTTPS');
+    // Only CloudFront reaches the ALB. The ID of its list of addresses differs per region, so the stack reads it during
+    // the deployment. This one rule counts as 55 rules in the quota of the security group: open one port only.
+    const cloudFrontAddresses = new cr.AwsCustomResource(this, 'CloudFrontPrefixList', {
+      onUpdate: {
+        service: 'EC2',
+        action: 'describeManagedPrefixLists',
+        parameters: {
+          Filters: [{ Name: 'prefix-list-name', Values: ['com.amazonaws.global.cloudfront.origin-facing'] }],
+        },
+        physicalResourceId: cr.PhysicalResourceId.of('cloudfront-origin-facing'),
+        outputPaths: ['PrefixLists.0.PrefixListId'],
+      },
+      policy: cr.AwsCustomResourcePolicy.fromSdkCalls({ resources: cr.AwsCustomResourcePolicy.ANY_RESOURCE }),
+      installLatestAwsSdk: false,
+    });
+    albSg.addIngressRule(
+      ec2.Peer.prefixList(cloudFrontAddresses.getResponseField('PrefixLists.0.PrefixListId')),
+      ec2.Port.tcp(httpsEnabled ? 443 : 80),
+      'Allow CloudFront');
 
     const ecsSg = new ec2.SecurityGroup(this, 'EcsSg', {
       vpc,
       description: 'ECS Task Security Group',
       allowAllOutbound: true,
     });
-    // External ALB -> ECS HTTP (WebNext)
+    // ALB -> ECS HTTP (WebNext)
     ecsSg.addIngressRule(albSg, ec2.Port.tcp(config.webnext.httpPort), 'Allow ALB to WebNext HTTP');
     // ECS (WebNext) -> ECS (API) via Cloud Map
     ecsSg.addIngressRule(ecsSg, ec2.Port.tcp(config.orleans.httpPort), 'Allow WebNext to API HTTP');
@@ -91,7 +113,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     rdsSg.addIngressRule(ecsSg, ec2.Port.tcp(5432), 'Allow ECS to RDS');
 
     // ========================================
-    // RDS PostgreSQL (Orleans Clustering/State/Reminders)
+    // RDS PostgreSQL (Orleans clustering and reminders, and the materialized views in a database of their own)
     // ========================================
     const rdsSecret = new secretsmanager.Secret(this, 'RdsSecret', {
       secretName: `${prefix}-${envName}-rds`,
@@ -122,56 +144,6 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       deletionProtection: envName === 'prod',
       removalPolicy: envName === 'prod' ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
     });
-
-    // ========================================
-    // RDS PostgreSQL (Identity/Auth - separate from Orleans)
-    // ========================================
-    const identityRdsSecret = new secretsmanager.Secret(this, 'IdentityRdsSecret', {
-      secretName: `${prefix}-${envName}-identity-rds`,
-      generateSecretString: {
-        secretStringTemplate: JSON.stringify({ username: 'authuser' }),
-        generateStringKey: 'password',
-        excludePunctuation: true,
-      },
-    });
-
-    const identityRdsInstance = new rds.DatabaseInstance(this, 'IdentityRdsInstance', {
-      engine: rds.DatabaseInstanceEngine.postgres({
-        version: rds.PostgresEngineVersion.VER_16,
-      }),
-      instanceType: ec2.InstanceType.of(
-        ec2.InstanceClass.T4G,
-        ec2.InstanceSize.MICRO  // Smaller instance for Identity DB
-      ),
-      vpc,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
-      securityGroups: [rdsSg],
-      credentials: rds.Credentials.fromSecret(identityRdsSecret),
-      databaseName: 'authdb',
-      allocatedStorage: 20,
-      // Changing this on a deployed stack replaces the database. See README.md.
-      storageEncrypted: true,
-      multiAz: false,
-      deletionProtection: envName === 'prod',
-      removalPolicy: envName === 'prod' ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
-    });
-
-    // ========================================
-    // Authentication secrets (the API reads them at startup)
-    // ========================================
-    const jwtSecret = new secretsmanager.Secret(this, 'JwtSecret', {
-      secretName: `${prefix}-${envName}-jwt`,
-      generateSecretString: { passwordLength: 64, excludePunctuation: true },
-    });
-
-    // Optional: creates the first administrator when no administrator exists yet.
-    const initialAdminEmail: string = config.auth?.initialAdminEmail ?? '';
-    const initialAdminSecret = initialAdminEmail
-      ? new secretsmanager.Secret(this, 'InitialAdminSecret', {
-          secretName: `${prefix}-${envName}-initial-admin`,
-          generateSecretString: { passwordLength: 24, requireEachIncludedType: true, excludeCharacters: ' "\'\\`$' },
-        })
-      : undefined;
 
     // ========================================
     // DynamoDB Tables
@@ -296,7 +268,6 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     }));
     snapshotBucket.grantReadWrite(apiTaskDefinition.taskRole);
     rdsSecret.grantRead(apiTaskDefinition.taskRole);
-    identityRdsSecret.grantRead(apiTaskDefinition.taskRole);
     sqsQueues.forEach(q => {
       q.grantSendMessages(apiTaskDefinition.taskRole);
       q.grantConsumeMessages(apiTaskDefinition.taskRole);
@@ -332,7 +303,6 @@ export class SekibanDynamoDbStack extends cdk.Stack {
         'S3BlobStorage__BucketName': snapshotBucket.bucketName,
         'Sqs__QueuePrefix': queuePrefix,
         'Sqs__QueueCount': config.sqs.queueCount.toString(),
-        ...(initialAdminSecret ? { 'Auth__InitialAdmin__Email': initialAdminEmail } : {}),
       },
       secrets: {
         // Extract individual fields from RDS secret for connection string construction in app
@@ -341,16 +311,6 @@ export class SekibanDynamoDbStack extends cdk.Stack {
         'RDS_USERNAME': ecs.Secret.fromSecretsManager(rdsSecret, 'username'),
         'RDS_PASSWORD': ecs.Secret.fromSecretsManager(rdsSecret, 'password'),
         'RDS_DATABASE': ecs.Secret.fromSecretsManager(rdsSecret, 'dbname'),
-        // Identity RDS (separate database for authentication)
-        'IDENTITY_RDS_HOST': ecs.Secret.fromSecretsManager(identityRdsSecret, 'host'),
-        'IDENTITY_RDS_PORT': ecs.Secret.fromSecretsManager(identityRdsSecret, 'port'),
-        'IDENTITY_RDS_USERNAME': ecs.Secret.fromSecretsManager(identityRdsSecret, 'username'),
-        'IDENTITY_RDS_PASSWORD': ecs.Secret.fromSecretsManager(identityRdsSecret, 'password'),
-        'IDENTITY_RDS_DATABASE': ecs.Secret.fromSecretsManager(identityRdsSecret, 'dbname'),
-        'Jwt__SecretKey': ecs.Secret.fromSecretsManager(jwtSecret),
-        ...(initialAdminSecret
-          ? { 'Auth__InitialAdmin__Password': ecs.Secret.fromSecretsManager(initialAdminSecret) }
-          : {}),
       },
       portMappings: [
         { containerPort: config.orleans.httpPort, name: 'http' },
@@ -392,11 +352,12 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     });
 
     // ========================================
-    // External ALB (WebNext only - API is internal only)
+    // Internal ALB (WebNext only): CloudFront reaches it through a VPC origin
     // ========================================
     const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
       vpc,
-      internetFacing: true,
+      internetFacing: false,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       securityGroup: albSg,
     });
 
@@ -415,35 +376,24 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       },
     });
 
-    // Configure external ALB listeners based on HTTPS configuration
     if (httpsEnabled) {
       // Import certificate
       const certificate = acm.Certificate.fromCertificateArn(
         this, 'Certificate', config.alb.certificateArn
       );
 
-      // HTTPS Listener - all traffic to WebNext
       alb.addListener('HttpsListener', {
         port: 443,
         protocol: elbv2.ApplicationProtocol.HTTPS,
         certificates: [certificate],
         defaultAction: elbv2.ListenerAction.forward([webnextTargetGroup]),
-      });
-
-      // HTTP to HTTPS redirect
-      alb.addListener('HttpListener', {
-        port: 80,
-        defaultAction: elbv2.ListenerAction.redirect({
-          protocol: 'HTTPS',
-          port: '443',
-          permanent: true,
-        }),
+        open: false,
       });
     } else {
-      // HTTP only (when no certificate configured) - all traffic to WebNext
       alb.addListener('HttpListener', {
         port: 80,
         defaultAction: elbv2.ListenerAction.forward([webnextTargetGroup]),
+        open: false,
       });
     }
 
@@ -465,10 +415,9 @@ export class SekibanDynamoDbStack extends cdk.Stack {
       circuitBreaker: { rollback: true },
     });
 
-    // Ensure RDS instances are fully created before ECS service starts
+    // Ensure that the RDS instance is fully created before the ECS service starts
     // This prevents tasks from failing due to missing RDS endpoint
     apiService.node.addDependency(rdsInstance);
-    apiService.node.addDependency(identityRdsInstance);
 
     // API service is internal only - no external ALB attachment
     // Access via Cloud Map: apiservice.${prefix}-{env}.internal
@@ -518,17 +467,20 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // Using CloudFront default domain (*.cloudfront.net) for HTTPS
     // This avoids needing a custom domain and ACM certificate
     // ========================================
+    const viewerFunction = new cloudfront.Function(this, 'ViewerAllowList', {
+      comment: 'Answers 403 to addresses outside access.allowedCidrs',
+      code: cloudfront.FunctionCode.fromInline(viewerFunctionCode),
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+    });
+
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
       defaultBehavior: {
-        // With a certificate the ALB redirects HTTP to HTTPS, so CloudFront must use HTTPS and the name in the certificate.
-        origin: httpsEnabled
-          ? new origins.HttpOrigin(config.alb.domainName, {
-              protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
-            })
-          : new origins.HttpOrigin(alb.loadBalancerDnsName, {
-              protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-              httpPort: 80,
-            }),
+        origin: origins.VpcOrigin.withApplicationLoadBalancer(alb, httpsEnabled
+          ? { protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY, domainName: config.alb.domainName }
+          : { protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY }),
+        functionAssociations: [
+          { function: viewerFunction, eventType: cloudfront.FunctionEventType.VIEWER_REQUEST },
+        ],
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
@@ -548,7 +500,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
     // ========================================
     new cdk.CfnOutput(this, 'CloudFrontUrl', {
       value: `https://${distribution.distributionDomainName}`,
-      description: 'CloudFront HTTPS URL (use this for public access)',
+      description: 'URL of the application, for the addresses in access.allowedCidrs',
     });
 
     new cdk.CfnOutput(this, 'CloudFrontDistributionId', {
@@ -558,7 +510,7 @@ export class SekibanDynamoDbStack extends cdk.Stack {
 
     new cdk.CfnOutput(this, 'AlbDnsName', {
       value: alb.loadBalancerDnsName,
-      description: 'ALB DNS Name (internal, use CloudFront URL instead)',
+      description: 'ALB DNS name (reachable only through CloudFront)',
     });
 
     new cdk.CfnOutput(this, 'InternalApiEndpoint', {
@@ -578,20 +530,8 @@ export class SekibanDynamoDbStack extends cdk.Stack {
 
     new cdk.CfnOutput(this, 'RdsEndpoint', {
       value: rdsInstance.instanceEndpoint.hostname,
-      description: 'RDS Endpoint (Orleans)',
+      description: 'RDS Endpoint (Orleans and materialized views)',
     });
-
-    new cdk.CfnOutput(this, 'IdentityRdsEndpoint', {
-      value: identityRdsInstance.instanceEndpoint.hostname,
-      description: 'RDS Endpoint (Identity)',
-    });
-
-    if (initialAdminSecret) {
-      new cdk.CfnOutput(this, 'InitialAdminSecretName', {
-        value: initialAdminSecret.secretName,
-        description: 'Secrets Manager secret with the password of the first administrator',
-      });
-    }
 
     new cdk.CfnOutput(this, 'EventsTableName', {
       value: eventsTableName,

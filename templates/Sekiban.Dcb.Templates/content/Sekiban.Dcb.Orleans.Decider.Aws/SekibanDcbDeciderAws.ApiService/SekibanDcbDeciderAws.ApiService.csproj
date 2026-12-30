@@ -15,13 +15,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <!-- Authentication / Identity -->
-        <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="11.0.1" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
-        <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
-        <PackageReference Include="Aspire.Npgsql.EntityFrameworkCore.PostgreSQL" Version="17.0.2" />
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
-
         <!-- Orleans Core -->
         <PackageReference Include="Microsoft.Orleans.Persistence.Memory" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Server" Version="$(MicrosoftOrleansVersion)" />

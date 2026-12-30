@@ -1,6 +1,5 @@
 using Dcb.EventSource;
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
-using Dcb.EventSource.MeetingRoom.Queries;
 using Dcb.EventSource.MeetingRoom.Reservation;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.EventSource.MeetingRoom.User;
@@ -10,12 +9,8 @@ using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
 using Dcb.MeetingRoomModels.Tags;
 using Dcb.MeetingRoomModels.Events.Reservation;
-using Dcb.MeetingRoomModels.Events.UserAccess;
 using Dcb.MeetingRoomModels.Events.UserDirectory;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
@@ -26,6 +21,7 @@ using Sekiban.Dcb.Tags;
 using Sekiban.Dcb.Testing;
 using SekibanDcbDecider.ApiService.Endpoints;
 using SekibanDcbDecider.ApiService.Exceptions;
+using SekibanDcbDecider.ApiService.Users;
 
 namespace SekibanDcbDecider.Unit;
 
@@ -62,30 +58,10 @@ public class ReservationAuthorizationTests
         {
             RoomId = _approvalRoomId, Name = "Board room", Location = "Floor 2", Capacity = 10, RequiresApproval = true
         });
-        await RegisterAsync(_organizerId, "Organizer", "organizer@example.com", "User");
-        await RegisterAsync(_otherUserId, "Other", "other@example.com", "User");
-        await RegisterAsync(_adminId, "Admin", "admin@example.com", "User");
+        await RegisterAsync(_organizerId, "Organizer", "organizer@example.com");
+        await RegisterAsync(_otherUserId, "Other", "other@example.com");
+        await RegisterAsync(_adminId, "Admin", "admin@example.com");
     }
-
-    // D-1 / D-2: endpoint policies
-
-    [TestCase("POST", "/api/rooms/")]
-    [TestCase("PUT", "/api/rooms/{roomId:guid}")]
-    [TestCase("POST", "/api/reservations/{reservationId:guid}/reject")]
-    [TestCase("POST", "/api/reservations/{reservationId:guid}/confirm")]
-    [TestCase("POST", "/api/approvals/{approvalRequestId:guid}/decision")]
-    [TestCase("POST", "/api/test-data/generate")]
-    [TestCase("POST", "/api/test-data/generate-rooms")]
-    [TestCase("POST", "/api/test-data/generate-reservations")]
-    public void ManagementEndpoints_RequireAdminPolicy(string method, string route) =>
-        Assert.That(PoliciesFor(method, route), Does.Contain("AdminOnly"));
-
-    [TestCase("GET", "/api/rooms/")]
-    [TestCase("POST", "/api/reservations/{reservationId:guid}/cancel")]
-    [TestCase("POST", "/api/reservations/{reservationId:guid}/reschedule")]
-    [TestCase("POST", "/api/reservations/quick")]
-    public void MemberEndpoints_DoNotRequireAdminPolicy(string method, string route) =>
-        Assert.That(PoliciesFor(method, route), Does.Not.Contain("AdminOnly"));
 
     // D-2: cancel is limited to the organizer or an administrator
 
@@ -122,10 +98,6 @@ public class ReservationAuthorizationTests
         var withdrawn = await ApprovalStateAsync(approvalRequestId) as ApprovalRequestState.ApprovalRequestWithdrawn;
         Assert.That(withdrawn, Is.Not.Null);
         Assert.That(withdrawn!.Reason, Is.EqualTo("No longer needed"));
-        var inboxItem = (await InboxAsync()).Single(i => i.ApprovalRequestId == approvalRequestId);
-        Assert.That(inboxItem.Status, Is.EqualTo("Cancelled"));
-        var pending = await _executor.QueryAsync(new GetApprovalInboxQuery { PendingOnly = true });
-        Assert.That(pending.Items.Select(i => i.ApprovalRequestId), Does.Not.Contain(approvalRequestId));
     }
 
     [Test]
@@ -134,23 +106,6 @@ public class ReservationAuthorizationTests
         var reservationId = await QuickReserveAsync(_openRoomId);
         await CancelAsync(reservationId, _adminId, isAdmin: true);
         Assert.That(await ReservationStateAsync(reservationId), Is.InstanceOf<ReservationState.ReservationCancelled>());
-    }
-
-    [Test]
-    public async Task Cancel_ByDomainAdminWithoutAuthenticatedAdminRole_IsForbidden()
-    {
-        // The domain UserAccess role is not an authorization source; only the token's Admin role is
-        await _executor.ExecuteAsync(new GrantUserRole { UserId = _otherUserId, Role = "Admin" });
-        var reservationId = await QuickReserveAsync(_openRoomId);
-        Assert.ThrowsAsync<UnauthorizedAccessException>(() => CancelAsync(reservationId, _otherUserId));
-    }
-
-    [Test]
-    public async Task Hold_ByDomainAdminWithoutAuthenticatedAdminRole_IsForbidden()
-    {
-        await _executor.ExecuteAsync(new GrantUserRole { UserId = _otherUserId, Role = "Admin" });
-        var reservationId = await CreateDraftAsync(_openRoomId);
-        Assert.ThrowsAsync<UnauthorizedAccessException>(() => HoldAsync(reservationId, _otherUserId));
     }
 
     [Test]
@@ -165,29 +120,12 @@ public class ReservationAuthorizationTests
             json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
         Assert.That(fromClient.ActingUserIsAdmin, Is.True); // the body can carry it ...
 
-        var user = new OrganizerContext(_otherUserId, "Other", IsAdmin: false);
-        var command = ActingUserCommands.ForActingUser(fromClient, user);
+        var user = new ActingUser(_otherUserId, "Other", IsAdmin: false);
+        var command = ReservationEndpoints.WithOrganizer(fromClient, user);
 
-        Assert.That(command.ActingUserIsAdmin, Is.False); // ... but the endpoint overwrites it from the token
+        Assert.That(command.ActingUserIsAdmin, Is.False); // ... but the endpoint overwrites it
         Assert.That(command.OrganizerId, Is.EqualTo(_otherUserId));
         Assert.That(command.OrganizerName, Is.EqualTo("Other"));
-    }
-
-    [TestCase("Admin", true)]
-    [TestCase("User", false)]
-    public void Resolver_TakesAdminFromTheTokenRole(string role, bool expected)
-    {
-        var context = new DefaultHttpContext
-        {
-            User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
-                [
-                    new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, _otherUserId.ToString()),
-                    new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, role)
-                ],
-                "Test"))
-        };
-        var result = ReservationOrganizerResolver.Resolve(context);
-        Assert.That(result.Organizer!.Value.IsAdmin, Is.EqualTo(expected));
     }
 
     [Test]
@@ -311,8 +249,6 @@ public class ReservationAuthorizationTests
         Assert.That(approval, Is.Not.Null);
         Assert.That(approval!.ApproverId, Is.EqualTo(_adminId));
         Assert.That(approval.Comment, Is.EqualTo("Not available"));
-        Assert.That((await InboxAsync()).Where(i => i.Status == "Pending").Select(i => i.ApprovalRequestId),
-            Does.Not.Contain(approvalRequestId));
     }
 
     // D-4: hold uses the draft's room and never trusts an arbitrary approval request id
@@ -428,10 +364,6 @@ public class ReservationAuthorizationTests
         Assert.That(await ReservationStateAsync(reservationId), Is.InstanceOf<ReservationState.ReservationHeld>());
     }
 
-    [Test]
-    public void HoldEndpoint_DoesNotRequireAdminPolicy() =>
-        Assert.That(PoliciesFor("POST", "/api/reservations/{reservationId:guid}/hold"), Does.Not.Contain("AdminOnly"));
-
     // D-5: unknown ids are domain errors (400), not cast failures (500)
 
     [Test]
@@ -456,28 +388,6 @@ public class ReservationAuthorizationTests
     {
         var error = Assert.ThrowsAsync<CommandRejectedException>(() => QuickReserveAsync(Guid.CreateVersion7()));
         Assert.That(error!.Message, Does.Contain("not found"));
-    }
-
-    // D-8: the inbox keeps the request time and exposes the decision
-
-    [Test]
-    public async Task ApprovalInbox_KeepsRequestedAt_AndShowsDecision()
-    {
-        var (reservationId, approvalRequestId) = await QuickReserveWithApprovalAsync();
-        var pendingItem = (await InboxAsync()).Single(i => i.ApprovalRequestId == approvalRequestId);
-
-        await _executor.ExecuteAsync(new RecordApprovalDecision
-        {
-            ApprovalRequestId = approvalRequestId, ReservationId = reservationId, ApproverId = _adminId,
-            Decision = ApprovalDecision.Rejected, Comment = "Room is closed that day"
-        });
-
-        var decided = (await InboxAsync()).Single(i => i.ApprovalRequestId == approvalRequestId);
-        Assert.That(decided.Status, Is.EqualTo("Rejected"));
-        Assert.That(decided.RequestedAt, Is.EqualTo(pendingItem.RequestedAt));
-        Assert.That(decided.DecidedAt, Is.Not.Null);
-        Assert.That(decided.DecidedAt, Is.GreaterThanOrEqualTo(decided.RequestedAt));
-        Assert.That(decided.DecisionComment, Is.EqualTo("Room is closed that day"));
     }
 
     private async Task AssertRejectedWithoutWrite(Func<Task> execute)
@@ -540,41 +450,22 @@ public class ReservationAuthorizationTests
     }
 
     [Test]
-    public async Task UserCommandsRequireEmptyThenActiveStatesAndDuplicateRoleIsANoOp()
+    public async Task UserCommandsRequireEmptyThenActiveStates()
     {
         var id = Guid.CreateVersion7();
         var register = new RegisterUser { UserId = id, DisplayName = "Member", Email = "member@example.com" };
-        var grant = new GrantUserAccess { UserId = id, InitialRole = "User" };
-        var role = new GrantUserRole { UserId = id, Role = "Admin" };
         var limit = new UpdateUserMonthlyReservationLimit { UserId = id, MonthlyReservationLimit = 5 };
         await _executor.ExecuteAsync(register);
-        await _executor.ExecuteAsync(grant);
         await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(register));
-        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(grant));
         await _executor.ExecuteAsync(limit);
-        await _executor.ExecuteAsync(role);
-        var before = await _store.GetEventCountAsync();
-        await _executor.ExecuteAsync(role);
-        Assert.That(await _store.GetEventCountAsync(), Is.EqualTo(before));
-
-        await _executor.ExecuteAsync(role, (_, context) =>
-            context.AppendEvent(new UserAccessDeactivated(id, null, DateTime.UtcNow).GetEventWithTags()));
         await _executor.ExecuteAsync(limit, (_, context) =>
             context.AppendEvent(new UserDeactivated(id, null, DateTime.UtcNow).GetEventWithTags()));
-        await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(role with { Role = "Manager" }));
         await AssertRejectedWithoutWrite(() => _executor.ExecuteAsync(limit));
     }
 
-    private async Task<List<ApprovalInboxItem>> InboxAsync()
-    {
-        var result = await _executor.QueryAsync(new GetApprovalInboxQuery { PendingOnly = false });
-        return result.Items.ToList();
-    }
-
-    private async Task RegisterAsync(Guid userId, string name, string email, string role)
+    private async Task RegisterAsync(Guid userId, string name, string email)
     {
         await _executor.ExecuteAsync(new RegisterUser { UserId = userId, DisplayName = name, Email = email });
-        await _executor.ExecuteAsync(new GrantUserAccess { UserId = userId, InitialRole = role });
     }
 
     private async Task<Guid> QuickReserveAsync(Guid roomId)
@@ -615,7 +506,7 @@ public class ReservationAuthorizationTests
         return reservationId;
     }
 
-    // isAdmin stands for the authenticated Admin role, which the API copies onto the command
+    // isAdmin stands for the acting user, which the API copies onto the command
     private Task CancelAsync(Guid reservationId, Guid requestedBy, bool isAdmin = false) =>
         _executor.ExecuteAsync(new CancelReservation
         {
@@ -661,29 +552,6 @@ public class ReservationAuthorizationTests
     {
         var now = DateTime.UtcNow;
         return new DateTime(now.Year, now.Month, 1, hour, 0, 0, DateTimeKind.Utc).AddMonths(1).AddDays(2);
-    }
-
-    private static IReadOnlyList<string> PoliciesFor(string method, string route)
-    {
-        var builder = WebApplication.CreateBuilder();
-        builder.Services.AddAuthorization();
-        var app = builder.Build();
-        var api = app.MapGroup("/api");
-        api.MapRoomEndpoints();
-        api.MapReservationEndpoints();
-        api.MapApprovalEndpoints();
-        api.MapTestDataEndpoints();
-
-        var endpoint = ((IEndpointRouteBuilder)app).DataSources
-            .SelectMany(source => source.Endpoints)
-            .OfType<RouteEndpoint>()
-            .Single(e => e.RoutePattern.RawText == route
-                && e.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Contains(method) == true);
-
-        return endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>()
-            .Select(data => data.Policy)
-            .OfType<string>()
-            .ToList();
     }
 
     /// <summary>Starts a second approval request, which no sample command does on its own.</summary>

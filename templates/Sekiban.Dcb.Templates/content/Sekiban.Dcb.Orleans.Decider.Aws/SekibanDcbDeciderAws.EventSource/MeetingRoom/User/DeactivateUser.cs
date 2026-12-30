@@ -1,6 +1,4 @@
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.States.UserAccess;
-using Dcb.MeetingRoomModels.States.UserAccess.Deciders;
 using Dcb.MeetingRoomModels.States.UserDirectory;
 using Dcb.MeetingRoomModels.States.UserDirectory.Deciders;
 using Dcb.MeetingRoomModels.Tags;
@@ -31,14 +29,6 @@ public record DeactivateUser : ICommandWithHandler<DeactivateUser>
             throw new CommandRejectedException($"User {command.UserId} is not active.");
         }
 
-        var now = DateTime.UtcNow;
-        var access = await context.GetStateAsync<UserAccessProjector>(new UserAccessTag(command.UserId));
-        var written = await context.AppendEvent(active.Deactivate(command.Reason, now).GetEventWithTags());
-        if (access.Payload is UserAccessState.UserAccessActive userAccess)
-        {
-            await context.AppendEvent(userAccess.Deactivate(command.Reason, now).GetEventWithTags());
-        }
-
-        return written;
+        return active.Deactivate(command.Reason, DateTime.UtcNow).GetEventWithTags();
     }
 }

@@ -71,8 +71,6 @@ run err status -d postgres -c "Host=localhost;Port=1;Username=x;Password=x;Datab
 run err projection "${DC[@]}" -p NoSuchProjector
 run err nosuchcommand
 if [ -n "$RID" ]; then
-  run ok build "${DC[@]}" -m 1 -p ReservationListProjection
-  run ok projection "${DC[@]}" -p RoomListProjection
   run ok tag-list "${DC[@]}" -g Reservation -o "$W/output"
   run ok tag-events "${DC[@]}" -t "Reservation:$RID" -o "$W/output" --cache-mode off
   run ok tag-state "${DC[@]}" -t "Reservation:$RID" --cache-mode off

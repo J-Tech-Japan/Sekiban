@@ -28,7 +28,7 @@ public record RejectReservation : ICommandWithHandler<RejectReservation>
 
     /// <summary>
     ///     The administrator rejecting the reservation (recorded as the approver).
-    ///     The API sets this from the authenticated user; it is not read from the request body.
+    ///     The API sets this to the acting user; it is not read from the request body.
     /// </summary>
     public Guid RejectedByUserId { get; init; }
 

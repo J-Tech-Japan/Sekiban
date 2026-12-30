@@ -37,13 +37,13 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
 
     /// <summary>
     ///     The user asking for the hold. Only the draft's organizer or an administrator may hold it.
-    ///     The API sets this from the authenticated user; it is not read from the request body.
+    ///     The API sets this to the acting user; it is not read from the request body.
     /// </summary>
     public Guid RequestedByUserId { get; init; }
 
     /// <summary>
-    ///     Whether the acting user is an administrator. The API always sets this from the authenticated
-    ///     user's role and overwrites any value sent by the client.
+    ///     Whether the acting user is an administrator. The API always sets this from the acting
+    ///     user and overwrites any value sent by the client.
     /// </summary>
     public bool ActingUserIsAdmin { get; init; }
 

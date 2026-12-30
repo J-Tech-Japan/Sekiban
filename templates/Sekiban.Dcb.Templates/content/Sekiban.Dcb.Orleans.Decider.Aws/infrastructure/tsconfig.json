@@ -20,6 +20,6 @@
     "outDir": "./dist",
     "rootDir": "./"
   },
-  "include": ["app.ts", "lib/**/*.ts"],
+  "include": ["app.ts", "lib/**/*.ts", "test/**/*.ts"],
   "exclude": ["node_modules", "cdk.out"]
 }

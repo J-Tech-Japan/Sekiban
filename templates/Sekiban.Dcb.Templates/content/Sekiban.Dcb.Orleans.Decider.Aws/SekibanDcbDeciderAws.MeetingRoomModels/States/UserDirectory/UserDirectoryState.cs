@@ -28,7 +28,8 @@ public closed record UserDirectoryState : ITagStatePayload
         string Email,
         string? Department,
         DateTime RegisteredAt,
-        int MonthlyReservationLimit) : UserDirectoryState
+        int MonthlyReservationLimit,
+        bool IsAdmin = false) : UserDirectoryState
     {
         // Parameterless constructor for JSON deserialization
         public UserDirectoryActive() : this(Guid.Empty, string.Empty, string.Empty, null, DateTime.MinValue, DefaultMonthlyReservationLimit) { }
@@ -53,7 +54,8 @@ public closed record UserDirectoryState : ITagStatePayload
         DateTime RegisteredAt,
         int MonthlyReservationLimit,
         string? DeactivationReason,
-        DateTime DeactivatedAt) : UserDirectoryState
+        DateTime DeactivatedAt,
+        bool IsAdmin = false) : UserDirectoryState
     {
         // Parameterless constructor for JSON deserialization
         public UserDirectoryDeactivated() : this(Guid.Empty, string.Empty, string.Empty, null, DateTime.MinValue, DefaultMonthlyReservationLimit, null, DateTime.MinValue) { }

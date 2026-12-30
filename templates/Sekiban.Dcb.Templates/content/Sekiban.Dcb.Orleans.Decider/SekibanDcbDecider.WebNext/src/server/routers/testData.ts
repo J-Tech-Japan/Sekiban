@@ -1,8 +1,8 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
-import { createAuthHeaders } from "../lib/auth-helpers";
-import { apiFailure, apiStatusError } from "../lib/api-error-helpers";
+import { commandHeaders } from "../lib/acting-user";
+import { apiFailure } from "../lib/api-error-helpers";
 
 const testDataResultSchema = z.object({
   roomsCreated: z.number(),
@@ -23,7 +23,7 @@ const developmentProcedure = publicProcedure.use(async ({ next }) => {
 
 export const testDataRouter = router({
   generate: developmentProcedure.input(timeZoneOffsetSchema.optional()).mutation(async ({ input }) => {
-    const headers = await createAuthHeaders();
+    const headers = await commandHeaders();
     const params = new URLSearchParams();
     if (input?.timeZoneOffsetMinutes !== undefined) {
       params.set("timeZoneOffsetMinutes", input.timeZoneOffsetMinutes.toString());
@@ -34,30 +34,18 @@ export const testDataRouter = router({
       headers,
     });
     if (!res.ok) {
-      if (res.status === 401) {
-        throw apiStatusError(401, "Authentication required");
-      }
-      if (res.status === 403) {
-        throw apiStatusError(403, "Admin access required");
-      }
       throw await apiFailure(res, "Failed to generate test data");
     }
     return testDataResultSchema.parse(await res.json());
   }),
 
   generateRooms: developmentProcedure.mutation(async () => {
-    const headers = await createAuthHeaders();
+    const headers = await commandHeaders();
     const res = await fetch(`${process.env.API_BASE_URL}/api/test-data/generate-rooms`, {
       method: "POST",
       headers,
     });
     if (!res.ok) {
-      if (res.status === 401) {
-        throw apiStatusError(401, "Authentication required");
-      }
-      if (res.status === 403) {
-        throw apiStatusError(403, "Admin access required");
-      }
       throw await apiFailure(res, "Failed to generate rooms");
     }
     return res.json();
@@ -74,18 +62,12 @@ export const testDataRouter = router({
         params.set("timeZoneOffsetMinutes", input.timeZoneOffsetMinutes.toString());
       }
       const url = `${process.env.API_BASE_URL}/api/test-data/generate-reservations${params.toString() ? `?${params.toString()}` : ""}`;
-      const headers = await createAuthHeaders();
+      const headers = await commandHeaders();
       const res = await fetch(url, {
         method: "POST",
         headers,
       });
       if (!res.ok) {
-        if (res.status === 401) {
-          throw apiStatusError(401, "Authentication required");
-        }
-        if (res.status === 403) {
-          throw apiStatusError(403, "Admin access required");
-        }
         throw await apiFailure(res, "Failed to generate reservations");
       }
       return res.json();

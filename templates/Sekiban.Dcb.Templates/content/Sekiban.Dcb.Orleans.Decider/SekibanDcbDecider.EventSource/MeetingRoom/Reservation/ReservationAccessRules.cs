@@ -1,9 +1,8 @@
 namespace Dcb.EventSource.MeetingRoom.Reservation;
 
 /// <summary>
-///     Who may act on a reservation. Whether the acting user is an administrator comes from the
-///     authenticated user's role (set by the API on the command, never from the request body);
-///     the domain does not keep its own copy of the administrator role for authorization.
+///     Who may act on a reservation. The API sets the acting user, and whether this user is an
+///     administrator, on the command. They never come from the request body.
 /// </summary>
 internal static class ReservationAccessRules
 {

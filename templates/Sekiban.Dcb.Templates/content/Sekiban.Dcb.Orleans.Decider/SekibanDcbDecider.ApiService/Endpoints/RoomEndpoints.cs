@@ -1,8 +1,10 @@
-using Dcb.EventSource.MeetingRoom.Queries;
+using Dcb.EventSource.MaterializedViews;
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels.Events.Room;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
+using SekibanDcbDecider.ApiService.Users;
+using SekibanDcbDecider.ApiService.Views;
 
 namespace SekibanDcbDecider.ApiService.Endpoints;
 
@@ -11,43 +13,34 @@ public static class RoomEndpoints
     public static void MapRoomEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/rooms")
-            .WithTags("MeetingRoom - Rooms")
-            .RequireAuthorization();
+            .WithTags("MeetingRoom - Rooms");
 
         // Query endpoints
         group.MapGet("/", GetRoomListAsync)
             .WithName("GetRooms");
 
         // Command endpoints
-        // Room management is limited to administrators (same policy as user management and approvals)
         group.MapPost("/", CreateRoomAsync)
-            .WithName("CreateRoom")
-            .RequireAuthorization("AdminOnly");
+            .WithName("CreateRoom");
 
         group.MapPut("/{roomId:guid}", UpdateRoomAsync)
-            .WithName("UpdateRoom")
-            .RequireAuthorization("AdminOnly");
+            .WithName("UpdateRoom");
     }
 
     private static async Task<IResult> GetRoomListAsync(
         [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromServices] ISekibanExecutor executor)
+        [FromServices] ViewReader views,
+        [FromServices] MeetingRoomMvV1 projector,
+        CancellationToken cancellationToken)
     {
-        pageNumber ??= 1;
-        pageSize ??= 100;
-        var query = new GetRoomListQuery
-        {
-            WaitForSortableUniqueId = waitForSortableUniqueId,
-            PageNumber = pageNumber,
-            PageSize = pageSize
-        };
-        var result = await executor.QueryAsync(query);
-        return Results.Ok(result.Items);
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListRoomsAsync(Paging.From(pageNumber, pageSize), cancellationToken));
     }
 
     private static async Task<IResult> CreateRoomAsync(
+        Administrator _,
         [FromBody] CreateRoom command,
         [FromServices] ISekibanExecutor executor)
     {
@@ -64,6 +57,7 @@ public static class RoomEndpoints
 
     private static async Task<IResult> UpdateRoomAsync(
         Guid roomId,
+        Administrator _,
         [FromBody] UpdateRoom command,
         [FromServices] ISekibanExecutor executor)
     {

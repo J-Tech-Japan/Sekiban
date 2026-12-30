@@ -56,7 +56,18 @@ jobs:
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --ignore-scripts --no-audit --no-fund
           node_modules/.bin/tsc --noEmit
+          npm test --if-present
           for env in dev prod; do
             cp "config/$env.sample.json" "config/$env.json"
+            if jq -e '.access' "config/$env.json" > /dev/null; then
+              if node_modules/.bin/cdk synth --quiet -c "env=$env" -c imageTag=ci > no-range.log 2>&1; then
+                echo "The stack must not synthesize without allowed addresses"; exit 1
+              fi
+              grep -q 'Set access.allowedCidrs' no-range.log || { cat no-range.log; exit 1; }
+              jq '.access.allowedCidrs = ["203.0.113.7/32", "2001:db8::/32"]' "config/$env.sample.json" > "config/$env.json"
+            fi
             node_modules/.bin/cdk synth --quiet -c "env=$env" -c imageTag=ci
+            jq '.alb = {certificateArn: "arn:aws:acm:ap-northeast-1:111111111111:certificate/example", domainName: "app.example.com"}' \
+              "config/$env.json" > "config/$env-https.json"
+            node_modules/.bin/cdk synth --quiet -c "env=$env-https" -c imageTag=ci
           done

@@ -16,7 +16,8 @@ public abstract class DomainException : Exception
 - NotFoundException        → 404 Not Found
 - ValidationException      → 400 Bad Request (with validation errors)
 - ConflictException        → 409 Conflict
-- UnauthorizedException    → 401 Unauthorized
+- UnauthorizedAccessException → 403 Forbidden
+- ViewNotUpToDateException → 504 Gateway Timeout
 - ApplicationException     → 400 Bad Request
 - その他の例外             → 500 Internal Server Error
 ```

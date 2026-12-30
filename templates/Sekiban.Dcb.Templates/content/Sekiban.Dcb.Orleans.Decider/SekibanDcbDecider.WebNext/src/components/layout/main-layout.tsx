@@ -1,15 +1,9 @@
 "use client";
 
 import { NavMenu } from "./nav-menu";
-import { useAuthStatus } from "@/components/auth/use-auth-status";
-import Link from "next/link";
+import { ActingUserSelector } from "@/components/acting-user/acting-user-selector";
 
 export function MainLayout({ children }: { children: React.ReactNode }) {
-  const { data: authStatus, isLoading: authLoading, isFetching, serviceUnavailable } = useAuthStatus();
-  // Show loading while fetching if not yet authenticated (prevents flash of "Please Login")
-  const showLoading = !serviceUnavailable && (authLoading || (isFetching && !authStatus?.isAuthenticated));
-  const isAuthenticated = authStatus?.isAuthenticated ?? false;
-  const isAdmin = authStatus?.roles?.includes("Admin") ?? false;
   return (
     <div className="flex min-h-screen bg-background">
       {/* Sidebar */}
@@ -30,57 +24,12 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
 
           {/* Navigation */}
           <div className="flex-1 overflow-y-auto py-4 scrollbar-thin">
-            <NavMenu isAdmin={isAdmin} />
+            <NavMenu />
           </div>
 
           {/* Footer */}
           <div className="border-t border-white/10 p-4">
-            {showLoading ? (
-              <div className="flex items-center gap-3 rounded-lg bg-white/5 px-3 py-2">
-                <div className="h-8 w-8 rounded-full bg-sidebar-accent/20 animate-pulse" />
-                <div className="flex-1 min-w-0">
-                  <div className="h-4 w-20 bg-sidebar-accent/20 rounded animate-pulse" />
-                  <div className="h-3 w-32 bg-sidebar-accent/10 rounded mt-1 animate-pulse" />
-                </div>
-              </div>
-            ) : isAuthenticated && authStatus ? (
-              <div className="flex items-center gap-3 rounded-lg bg-white/5 px-3 py-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sidebar-accent/20 text-sidebar-accent">
-                  <span className="text-sm font-medium">
-                    {(authStatus.displayName || authStatus.email || "U").charAt(0).toUpperCase()}
-                  </span>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-sidebar-foreground truncate">
-                    {authStatus.displayName || authStatus.email?.split("@")[0] || "User"}
-                  </p>
-                  <p className="text-xs text-sidebar-foreground/60 truncate">{authStatus.email}</p>
-                </div>
-              </div>
-            ) : serviceUnavailable ? (
-              <div className="flex items-center gap-3 rounded-lg bg-white/5 px-3 py-2">
-                <div className="h-8 w-8 rounded-full bg-sidebar-accent/20 animate-pulse" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-sidebar-foreground">Service unavailable</p>
-                  <p className="text-xs text-sidebar-foreground/60">Retrying...</p>
-                </div>
-              </div>
-            ) : (
-              <Link
-                href="/login"
-                className="flex items-center gap-3 rounded-lg bg-sidebar-accent/20 px-3 py-2 hover:bg-sidebar-accent/30 transition-colors"
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sidebar-accent/30 text-sidebar-accent">
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
-                  </svg>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-sidebar-foreground">Please Login</p>
-                  <p className="text-xs text-sidebar-foreground/60">Click to sign in</p>
-                </div>
-              </Link>
-            )}
+            <ActingUserSelector />
           </div>
         </div>
       </aside>

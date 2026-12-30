@@ -28,6 +28,11 @@ public record RegisterUser : ICommandWithHandler<RegisterUser>
     [Range(1, 1000)]
     public int MonthlyReservationLimit { get; init; } = UserDirectoryState.DefaultMonthlyReservationLimit;
 
+    /// <summary>
+    ///     Administrators manage rooms and decide on requests. Set at the registration; no command changes it.
+    /// </summary>
+    public bool IsAdmin { get; init; }
+
     public static async Task<EventOrNone> HandleAsync(
         RegisterUser command,
         ICommandContext context)
@@ -57,7 +62,8 @@ public record RegisterUser : ICommandWithHandler<RegisterUser>
             command.Email,
             command.Department,
             DateTime.UtcNow,
-            command.MonthlyReservationLimit)
+            command.MonthlyReservationLimit,
+            command.IsAdmin)
             .GetEventWithTags();
     }
 }

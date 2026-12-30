@@ -26,7 +26,8 @@ public static class UserReactivatedDecider
                 deactivated.Email,
                 deactivated.Department,
                 deactivated.RegisteredAt,
-                deactivated.MonthlyReservationLimit),
+                deactivated.MonthlyReservationLimit,
+                deactivated.IsAdmin),
             // Ignored: the user is not deactivated
             UserDirectoryState.UserDirectoryEmpty
                 or UserDirectoryState.UserDirectoryActive => state

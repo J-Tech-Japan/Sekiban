@@ -122,28 +122,6 @@ module eventHubSaveKeyVault '6.eventhub/2.save-keyvalult.bicep' = {
   ]
 }
 
-// 10. PostgreSQL for Identity (ASP.NET Identity storage)
-@secure()
-param postgresAdminPassword string = newGuid()
-
-module postgresCreate '10.postgres/1.create.bicep' = {
-  name: 'postgresCreateDeployment'
-  params: {
-    administratorLoginPassword: postgresAdminPassword
-  }
-}
-
-module postgresSaveKeyVault '10.postgres/2.save-keyvault.bicep' = {
-  name: 'postgresSaveKeyVaultDeployment'
-  params: {
-    administratorLoginPassword: postgresAdminPassword
-  }
-  dependsOn: [
-    keyVaultCreate
-    postgresCreate
-  ]
-}
-
 // 7. Backend App Service
 module backendPlan '7.backend/1.plan.bicep' = {
   name: 'backendPlanDeployment'
@@ -202,7 +180,6 @@ module backendAppSettings '7.backend/6.app-settings.bicep' = {
     appInsightsCreate
     backendAppServiceCreate
     eventHubCreate
-    postgresSaveKeyVault
   ]
 }
 

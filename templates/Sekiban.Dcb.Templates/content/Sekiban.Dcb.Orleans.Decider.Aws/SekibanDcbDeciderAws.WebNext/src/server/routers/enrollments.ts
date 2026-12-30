@@ -6,8 +6,7 @@ const enrollmentSchema = z.object({
   studentId: z.string().uuid(),
   studentName: z.string(),
   classRoomId: z.string().uuid(),
-  className: z.string(),
-  enrollmentDate: z.string(),
+  classRoomName: z.string(),
 });
 
 const enrollStudentSchema = z.object({
@@ -24,56 +23,24 @@ export const enrollmentsRouter = router({
   list: publicProcedure
     .input(
       z.object({
+        pageNumber: z.number().default(1),
+        pageSize: z.number().default(100),
         waitForSortableUniqueId: z.string().optional(),
-        queryMode: z.enum(["memory", "materialized"]).default("memory"),
       })
     )
     .query(async ({ input }) => {
       const params = new URLSearchParams();
+      params.set("pageNumber", input.pageNumber.toString());
+      params.set("pageSize", input.pageSize.toString());
       if (input.waitForSortableUniqueId) {
         params.set("waitForSortableUniqueId", input.waitForSortableUniqueId);
       }
 
-      const studentsPath =
-        input.queryMode === "materialized" ? "/api/mv/students" : "/api/students";
-      const classroomsPath =
-        input.queryMode === "materialized" ? "/api/mv/classrooms" : "/api/classrooms";
-
-      const [studentsRes, classroomsRes] = await Promise.all([
-        fetch(`${process.env.API_BASE_URL}${studentsPath}?${params.toString()}`),
-        fetch(`${process.env.API_BASE_URL}${classroomsPath}?${params.toString()}`),
-      ]);
-
-      if (!studentsRes.ok) {
-        throw await apiFailure(studentsRes, "Failed to fetch enrollment data");
+      const res = await fetch(`${process.env.API_BASE_URL}/api/enrollments?${params.toString()}`);
+      if (!res.ok) {
+        throw await apiFailure(res, "Failed to fetch enrollments");
       }
-      if (!classroomsRes.ok) {
-        throw await apiFailure(classroomsRes, "Failed to fetch enrollment data");
-      }
-
-      const students = await studentsRes.json();
-      const classrooms = await classroomsRes.json();
-
-      const enrollments: z.infer<typeof enrollmentSchema>[] = [];
-
-      for (const student of students) {
-        for (const classRoomId of student.enrolledClassRoomIds || []) {
-          const classroom = classrooms.find(
-            (c: { classRoomId: string }) => c.classRoomId === classRoomId
-          );
-          if (classroom) {
-            enrollments.push({
-              studentId: student.studentId,
-              studentName: student.name,
-              classRoomId: classroom.classRoomId,
-              className: classroom.name,
-              enrollmentDate: new Date().toISOString(),
-            });
-          }
-        }
-      }
-
-      return enrollments;
+      return z.array(enrollmentSchema).parse(await res.json());
     }),
 
   enroll: publicProcedure

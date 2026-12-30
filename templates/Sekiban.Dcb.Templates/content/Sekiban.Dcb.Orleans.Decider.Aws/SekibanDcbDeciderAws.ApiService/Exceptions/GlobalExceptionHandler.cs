@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Validation;
+using SekibanDcbDeciderAws.ApiService.Views;
 
 namespace SekibanDcbDeciderAws.ApiService.Exceptions;
 
@@ -75,12 +76,12 @@ public class GlobalExceptionHandler : IExceptionHandler
                 Type = "https://tools.ietf.org/html/rfc7231#section-6.5.8"
             },
 
-            UnauthorizedException unauthorized => new ProblemDetails
+            ViewNotUpToDateException notUpToDate => new ProblemDetails
             {
-                Status = StatusCodes.Status401Unauthorized,
-                Title = "Unauthorized",
-                Detail = unauthorized.Message,
-                Type = "https://tools.ietf.org/html/rfc7235#section-3.1"
+                Status = StatusCodes.Status504GatewayTimeout,
+                Title = "List Not Up To Date",
+                Detail = notUpToDate.Message,
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.6.5"
             },
 
             SekibanValidationException sekibanValidation => new ProblemDetails

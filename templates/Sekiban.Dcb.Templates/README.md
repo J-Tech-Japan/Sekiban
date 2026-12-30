@@ -22,6 +22,8 @@ dotnet new install Sekiban.Dcb.Templates
 | `sekiban-dcb-decider` | WithoutResult (Decider パターン) | Cosmos DB / Postgres / SQLite | Azure Blob | Azure |
 | `sekiban-dcb-decider-aws` | WithoutResult (Decider パターン) | DynamoDB | Amazon S3 | AWS |
 
+Decider の 2 つのテンプレートは、部屋・予約・承認・利用者の一覧をマテリアライズドビューから読みます。そのため、イベントストアの種類にかかわらず PostgreSQL が必要です。ログイン機能はなく、操作する利用者を画面で選びます。公開する前に、ログインを追加するか、接続元を制限してください。`infrastructure/azure_*` の設定集はマテリアライズドビュー用の PostgreSQL を作らないので、接続文字列 `DcbMaterializedViewPostgres` を手で設定します。
+
 Azure テンプレートのイベントストアは生成後に `Sekiban:Database` 設定で切り替えます (既定は Postgres)。AWS テンプレートは DynamoDB のみをサポートし、既定も DynamoDB です。
 
 ```bash

@@ -16,8 +16,9 @@ public static class UserRegisteredDecider
         string email,
         string? department,
         DateTime registeredAt,
-        int monthlyReservationLimit) =>
-        new(userId, displayName, email, department, registeredAt, monthlyReservationLimit);
+        int monthlyReservationLimit,
+        bool isAdmin = false) =>
+        new(userId, displayName, email, department, registeredAt, monthlyReservationLimit, isAdmin);
 
     /// <summary>
     ///     Create a new UserDirectoryState from UserRegistered event
@@ -29,7 +30,8 @@ public static class UserRegisteredDecider
             registered.Email,
             registered.Department,
             registered.RegisteredAt,
-            registered.MonthlyReservationLimit);
+            registered.MonthlyReservationLimit,
+            registered.IsAdmin);
 
     /// <summary>
     ///     Apply UserRegistered event to UserDirectoryState

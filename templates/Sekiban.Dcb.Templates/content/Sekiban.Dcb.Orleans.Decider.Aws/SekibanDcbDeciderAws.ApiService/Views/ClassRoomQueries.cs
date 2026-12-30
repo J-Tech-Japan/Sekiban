@@ -1,0 +1,78 @@
+using Dapper;
+using Dcb.EventSource.MaterializedViews;
+
+namespace SekibanDcbDeciderAws.ApiService.Views;
+
+public sealed record ClassRoomListItem
+{
+    public Guid ClassRoomId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int MaxStudents { get; init; }
+    public int EnrolledCount { get; init; }
+    public bool IsFull => EnrolledCount >= MaxStudents;
+    public int RemainingCapacity => Math.Max(0, MaxStudents - EnrolledCount);
+}
+
+public sealed record StudentListItem
+{
+    public Guid StudentId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int MaxClassCount { get; init; }
+    public Guid[] EnrolledClassRoomIds { get; init; } = [];
+}
+
+public sealed record EnrollmentListItem
+{
+    public Guid StudentId { get; init; }
+    public string StudentName { get; init; } = string.Empty;
+    public Guid ClassRoomId { get; init; }
+    public string ClassRoomName { get; init; } = string.Empty;
+}
+
+/// <summary>The lists of classrooms, students and enrollments, read from <see cref="ClassRoomEnrollmentMvV1" />.</summary>
+public static class ClassRoomQueries
+{
+    public static async Task<IReadOnlyList<ClassRoomListItem>> ListClassRoomsAsync(
+        this OpenView view, Paging paging, CancellationToken cancellationToken) =>
+        (await view.Connection.QueryAsync<ClassRoomListItem>(new CommandDefinition(
+            $"""
+             SELECT class_room_id, name, max_students, enrolled_count
+             FROM {view.Table(ClassRoomEnrollmentMvV1.ClassRoomsLogicalTable)}
+             ORDER BY name, class_room_id
+             LIMIT @Limit OFFSET @Offset;
+             """,
+            paging,
+            cancellationToken: cancellationToken))).AsList();
+
+    public static async Task<IReadOnlyList<StudentListItem>> ListStudentsAsync(
+        this OpenView view, Paging paging, CancellationToken cancellationToken) =>
+        (await view.Connection.QueryAsync<StudentListItem>(new CommandDefinition(
+            $"""
+             SELECT s.student_id, s.name, s.max_class_count,
+                    ARRAY(SELECT e.class_room_id
+                          FROM {view.Table(ClassRoomEnrollmentMvV1.EnrollmentsLogicalTable)} e
+                          WHERE e.student_id = s.student_id
+                          ORDER BY e._last_sortable_unique_id) AS enrolled_class_room_ids
+             FROM {view.Table(ClassRoomEnrollmentMvV1.StudentsLogicalTable)} s
+             ORDER BY s.name, s.student_id
+             LIMIT @Limit OFFSET @Offset;
+             """,
+            paging,
+            cancellationToken: cancellationToken))).AsList();
+
+    public static async Task<IReadOnlyList<EnrollmentListItem>> ListEnrollmentsAsync(
+        this OpenView view, Guid? classRoomId, Guid? studentId, Paging paging, CancellationToken cancellationToken) =>
+        (await view.Connection.QueryAsync<EnrollmentListItem>(new CommandDefinition(
+            $"""
+             SELECT e.student_id, s.name AS student_name, e.class_room_id, c.name AS class_room_name
+             FROM {view.Table(ClassRoomEnrollmentMvV1.EnrollmentsLogicalTable)} e
+             JOIN {view.Table(ClassRoomEnrollmentMvV1.StudentsLogicalTable)} s ON s.student_id = e.student_id
+             JOIN {view.Table(ClassRoomEnrollmentMvV1.ClassRoomsLogicalTable)} c ON c.class_room_id = e.class_room_id
+             WHERE (@ClassRoomId::uuid IS NULL OR e.class_room_id = @ClassRoomId)
+               AND (@StudentId::uuid IS NULL OR e.student_id = @StudentId)
+             ORDER BY e._last_sortable_unique_id DESC, e.student_id, e.class_room_id
+             LIMIT @Limit OFFSET @Offset;
+             """,
+            new { ClassRoomId = classRoomId, StudentId = studentId, paging.Limit, paging.Offset },
+            cancellationToken: cancellationToken))).AsList();
+}

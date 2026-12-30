@@ -12,11 +12,9 @@ public static class StreamEndpoints
         var group = endpoints.MapGroup("/stream")
             .WithTags("Realtime Streams");
 
-        group.MapGet("/reservations", StreamReservationsAsync)
-            .RequireAuthorization();
+        group.MapGet("/reservations", StreamReservationsAsync);
 
-        group.MapGet("/approvals", StreamApprovalsAsync)
-            .RequireAuthorization("AdminOnly");
+        group.MapGet("/approvals", StreamApprovalsAsync);
     }
 
     private static Task StreamReservationsAsync(

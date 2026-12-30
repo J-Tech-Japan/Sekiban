@@ -4,6 +4,7 @@
   "description": "AWS CDK Infrastructure for SekibanDcbDeciderAws with DynamoDB",
   "scripts": {
     "build": "tsc",
+    "test": "node --require ts-node/register --test test/viewer-allow-list.test.ts",
     "watch": "tsc -w",
     "cdk": "cdk",
     "synth": "cdk synth",
@@ -20,7 +21,7 @@
     "aws-cdk": "^2.170.0"
   },
   "dependencies": {
-    "aws-cdk-lib": "^2.170.0",
+    "aws-cdk-lib": "^2.180.0",
     "constructs": "^10.0.0"
   }
 }

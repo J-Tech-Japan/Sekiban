@@ -38,7 +38,6 @@ public class ReservationCreationRulesTests
         {
             UserId = _userId, DisplayName = "Test user", Email = "user@example.com", MonthlyReservationLimit = 1
         });
-        await _executor.ExecuteAsync(new GrantUserAccess { UserId = _userId, InitialRole = "User" });
     }
 
     [TestCase(false)]
@@ -130,16 +129,6 @@ public class ReservationCreationRulesTests
         var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(quick, NextMonth(), isAdmin: isAdmin));
         Assert.That(error!.Message, Is.EqualTo("User is deactivated."));
         Assert.That(await _store.GetEventCountAsync(), Is.EqualTo(before));
-    }
-
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task DomainAdminRole_WithoutTheAuthenticatedAdminFlag_IsNotExempt(bool quick)
-    {
-        // The domain UserAccess role is not used for authorization
-        await _executor.ExecuteAsync(new GrantUserRole { UserId = _userId, Role = "Admin" });
-        var error = Assert.ThrowsAsync<CommandRejectedException>(() => CreateAsync(quick, NextMonth().AddMonths(1)));
-        Assert.That(error!.Message, Is.EqualTo("Reservations can only be made for this month or next month."));
     }
 
     [TestCase(false)]

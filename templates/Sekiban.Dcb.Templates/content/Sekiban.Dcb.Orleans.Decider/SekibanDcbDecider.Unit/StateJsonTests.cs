@@ -3,7 +3,6 @@ using Dcb.EventSource;
 using Dcb.ImmutableModels.States.ClassRoom;
 using Dcb.MeetingRoomModels.States.ApprovalRequest;
 using Dcb.MeetingRoomModels.States.Reservation;
-using Dcb.MeetingRoomModels.States.UserAccess;
 using Dcb.MeetingRoomModels.States.UserDirectory;
 using NUnit.Framework;
 
@@ -30,17 +29,10 @@ public class StateJsonTests
             """);
 
     [Test]
-    public void UserAccessState_ReadsAndWritesTheSameJson() =>
-        AssertRoundTrip<UserAccessState>(
-            """
-            {"$type":"UserAccessActive","userId":"11111111-1111-1111-1111-111111111111","roles":["User"],"grantedAt":"2026-12-01T09:00:00Z"}
-            """);
-
-    [Test]
     public void UserDirectoryState_ReadsAndWritesTheSameJson() =>
         AssertRoundTrip<UserDirectoryState>(
             """
-            {"$type":"UserDirectoryActive","userId":"11111111-1111-1111-1111-111111111111","displayName":"Aoi","email":"aoi@example.com","department":null,"registeredAt":"2026-12-01T09:00:00Z","monthlyReservationLimit":5}
+            {"$type":"UserDirectoryActive","userId":"11111111-1111-1111-1111-111111111111","displayName":"Aoi","email":"aoi@example.com","department":null,"registeredAt":"2026-12-01T09:00:00Z","monthlyReservationLimit":5,"isAdmin":true}
             """);
 
     [Test]

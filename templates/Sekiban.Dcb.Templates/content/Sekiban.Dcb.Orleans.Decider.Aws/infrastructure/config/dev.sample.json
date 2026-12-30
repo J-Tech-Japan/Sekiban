@@ -12,8 +12,8 @@
     "domainName": ""
   },
 
-  "auth": {
-    "initialAdminEmail": ""
+  "access": {
+    "allowedCidrs": []
   },
 
   "rds": {

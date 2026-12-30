@@ -1,10 +1,11 @@
 using Dcb.EventSource.ClassRoom;
-using Dcb.EventSource.Queries;
+using Dcb.EventSource.MaterializedViews;
 using Dcb.ImmutableModels.Tags;
 using Microsoft.AspNetCore.Mvc;
 using Sekiban.Dcb;
 using Sekiban.Dcb.Tags;
 using SekibanDcbDecider.ApiService.Exceptions;
+using SekibanDcbDecider.ApiService.Views;
 
 namespace SekibanDcbDecider.ApiService.Endpoints;
 
@@ -40,19 +41,15 @@ public static class ClassRoomEndpoints
     }
 
     private static async Task<IResult> GetClassRoomListAsync(
-        [FromServices] ISekibanExecutor executor,
+        [FromQuery] string? waitForSortableUniqueId,
         [FromQuery] int? pageNumber,
         [FromQuery] int? pageSize,
-        [FromQuery] string? waitForSortableUniqueId)
+        [FromServices] ViewReader views,
+        [FromServices] ClassRoomEnrollmentMvV1 projector,
+        CancellationToken cancellationToken)
     {
-        var query = new GetClassRoomListQuery
-        {
-            PageNumber = pageNumber ?? 1,
-            PageSize = pageSize ?? 20,
-            WaitForSortableUniqueId = waitForSortableUniqueId
-        };
-        var result = await executor.QueryAsync(query);
-        return Results.Ok(result.Items);
+        await using var view = await views.OpenAsync(projector, waitForSortableUniqueId, cancellationToken);
+        return Results.Ok(await view.ListClassRoomsAsync(Paging.From(pageNumber, pageSize), cancellationToken));
     }
 
     private static async Task<IResult> GetClassRoomAsync(

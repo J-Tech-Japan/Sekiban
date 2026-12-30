@@ -9,7 +9,8 @@ public record UserRegistered(
     string Email,
     string? Department,
     DateTime RegisteredAt,
-    int MonthlyReservationLimit = UserDirectoryState.DefaultMonthlyReservationLimit) : IEventPayload
+    int MonthlyReservationLimit = UserDirectoryState.DefaultMonthlyReservationLimit,
+    bool IsAdmin = false) : IEventPayload
 {
     public EventPayloadWithTags GetEventWithTags() =>
         new(this, new UserTag(UserId));
