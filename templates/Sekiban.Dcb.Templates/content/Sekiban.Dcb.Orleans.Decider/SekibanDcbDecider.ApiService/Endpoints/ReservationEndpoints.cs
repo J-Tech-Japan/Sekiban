@@ -38,6 +38,10 @@ public static class ReservationEndpoints
         group.MapPost("/{reservationId:guid}/cancel", CancelReservationAsync)
             .WithName("CancelReservation");
 
+        // Only the organizer or an administrator may move it; the command handler enforces it
+        group.MapPost("/{reservationId:guid}/reschedule", RescheduleReservationAsync)
+            .WithName("RescheduleReservation");
+
         // Rejecting is an approval decision, so it uses the same policy as /approvals
         group.MapPost("/{reservationId:guid}/reject", RejectReservationAsync)
             .WithName("RejectReservation")
@@ -200,6 +204,38 @@ public static class ReservationEndpoints
         });
     }
 
+    private static async Task<IResult> RescheduleReservationAsync(
+        Guid reservationId,
+        [FromBody] RescheduleReservationRequest request,
+        HttpContext httpContext,
+        [FromServices] ISekibanExecutor executor)
+    {
+        var requesterResult = ReservationOrganizerResolver.Resolve(httpContext);
+        if (!requesterResult.IsSuccess)
+        {
+            return Results.Problem(
+                detail: requesterResult.Error,
+                statusCode: StatusCodes.Status401Unauthorized);
+        }
+
+        var command = new RescheduleReservation
+        {
+            ReservationId = reservationId,
+            StartTime = request.StartTime,
+            EndTime = request.EndTime,
+            RequestedByUserId = requesterResult.Organizer!.Value.OrganizerId,
+            ActingUserIsAdmin = requesterResult.Organizer!.Value.IsAdmin
+        };
+        var result = await executor.ExecuteAsync(command, CancellationToken.None);
+        return Results.Ok(new
+        {
+            success = true,
+            eventId = result.EventId,
+            reservationId = reservationId,
+            sortableUniqueId = result.SortableUniqueId
+        });
+    }
+
     private static async Task<IResult> RejectReservationAsync(
         Guid reservationId,
         [FromBody] RejectReservationRequest request,
@@ -281,6 +317,7 @@ public record CommitReservationHoldRequest(
     string? ApprovalRequestComment);
 public record ConfirmReservationRequest(Guid RoomId);
 public record CancelReservationRequest(Guid RoomId, string Reason);
+public record RescheduleReservationRequest(DateTime StartTime, DateTime EndTime);
 public record RejectReservationRequest(Guid RoomId, Guid ApprovalRequestId, string Reason);
 public record QuickReservationRequest(
     Guid RoomId,

@@ -72,17 +72,23 @@ that ignore the event, and throws for a state it does not know.
 
 What each command does in each state (`x` = rejected, nothing is written):
 
-| State | Create draft | Quick reservation | Hold | Confirm | Cancel | Reject | Approve |
-|---|---|---|---|---|---|---|---|
-| Empty | Draft | Confirmed (1) | x | x | x | x | x |
-| Draft | x | x | Held (1) | x | Cancelled | x | x |
-| Held | x | x | x | Confirmed | Cancelled | x | x |
-| Held, awaiting approval | x | x | x | x | Cancelled | Rejected | Confirmed |
-| Confirmed | x | x | x | x | Cancelled | x | x |
-| Cancelled | x | x | x | x | x | x | x |
-| Rejected | x | x | x | x | x | x | x |
+| State | Create draft | Quick reservation | Hold | Confirm | Cancel | Reject | Approve | Reschedule |
+|---|---|---|---|---|---|---|---|---|
+| Empty | Draft | Confirmed (1) | x | x | x | x | x | x |
+| Draft | x | x | Held (1, 2) | x | Cancelled | x | x | x |
+| Held | x | x | x | Confirmed (2) | Cancelled | x | x | x |
+| Held, awaiting approval | x | x | x | x | Cancelled | Rejected | Confirmed (2) | x |
+| Confirmed | x | x | x | x | Cancelled (3) | x | x | Confirmed (2, 4) |
+| Cancelled | x | x | x | x | x | x | x | x |
+| Rejected | x | x | x | x | x | x | x | x |
 
-(1) In a room that requires approval, the reservation is held and awaits approval.
+1. In a room that requires approval, the reservation is held and awaits approval.
+2. Only before the start time.
+3. Only before the end time. A draft or a hold can be cancelled at any time, so that it never gets stuck.
+4. Only without an approval, because an approval is for one time. The new time must be in the same month.
+
+`RescheduleReservation` is the correction for a wrong time. Cancelling and booking again would count twice
+toward the monthly limit. When you add an event, ask what a user does when it was a mistake.
 
 The table is not written by hand. [formal/Reservation.lean](formal/README.md) models the state machine in
 [Lean](https://lean-lang.org/) and proves that every combination has an answer, that no reservation gets

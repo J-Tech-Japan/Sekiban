@@ -41,7 +41,8 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
             _ => throw new CommandRejectedException($"Reservation {command.ReservationId} is in invalid state for confirmation: {reservationState.GetType().Name}")
         };
 
-        ReservationConfirmedDecider.Validate(held);
+        var nowUtc = DateTime.UtcNow;
+        ReservationConfirmedDecider.Validate(held, nowUtc);
 
         string? approvalDecisionComment = null;
         if (held.RequiresApproval)
@@ -57,6 +58,6 @@ public record ConfirmReservation : ICommandWithHandler<ConfirmReservation>
         }
 
         // Check the room's daily schedule and build the confirmed event
-        return await ReservationTransitions.ConfirmHeldAsync(context, held, approvalDecisionComment);
+        return await ReservationTransitions.ConfirmHeldAsync(context, held, approvalDecisionComment, nowUtc);
     }
 }

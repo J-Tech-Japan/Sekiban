@@ -7,7 +7,7 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 public static class ReservationCancelledDecider
 {
     /// <summary>
-    ///     Cancel a draft.
+    ///     Cancel a draft. Possible at any time, so a draft never gets stuck.
     /// </summary>
     public static ReservationCancelled Cancel(
         this ReservationState.ReservationDraft draft,
@@ -16,7 +16,7 @@ public static class ReservationCancelledDecider
         new(draft.ReservationId, draft.RoomId, draft.StartTime, draft.EndTime, reason, cancelledAt);
 
     /// <summary>
-    ///     Cancel a held reservation.
+    ///     Cancel a held reservation. Possible at any time, so a hold never gets stuck.
     /// </summary>
     public static ReservationCancelled Cancel(
         this ReservationState.ReservationHeld held,
@@ -25,13 +25,28 @@ public static class ReservationCancelledDecider
         new(held.ReservationId, held.RoomId, held.StartTime, held.EndTime, reason, cancelledAt);
 
     /// <summary>
-    ///     Cancel a confirmed reservation.
+    ///     Cancel a confirmed reservation. Possible until it is over.
     /// </summary>
     public static ReservationCancelled Cancel(
         this ReservationState.ReservationConfirmed confirmed,
         string reason,
-        DateTime cancelledAt) =>
-        new(confirmed.ReservationId, confirmed.RoomId, confirmed.StartTime, confirmed.EndTime, reason, cancelledAt);
+        DateTime cancelledAt)
+    {
+        Validate(confirmed, cancelledAt);
+        return new ReservationCancelled(
+            confirmed.ReservationId, confirmed.RoomId, confirmed.StartTime, confirmed.EndTime, reason, cancelledAt);
+    }
+
+    /// <summary>
+    ///     Validate preconditions for cancelling a confirmed reservation
+    /// </summary>
+    public static void Validate(this ReservationState.ReservationConfirmed state, DateTime nowUtc)
+    {
+        if (state.EndTime <= nowUtc)
+        {
+            throw new CommandRejectedException("A reservation that is over cannot be cancelled");
+        }
+    }
 
     /// <summary>
     ///     Apply ReservationCancelled event to ReservationState

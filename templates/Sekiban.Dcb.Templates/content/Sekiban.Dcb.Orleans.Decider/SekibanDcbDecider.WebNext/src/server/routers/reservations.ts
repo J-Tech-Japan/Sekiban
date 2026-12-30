@@ -231,4 +231,35 @@ export const reservationsRouter = router({
       }
       return res.json();
     }),
+
+  // Move a confirmed reservation to another time
+  reschedule: publicProcedure
+    .input(
+      z.object({
+        reservationId: z.string().uuid(),
+        startTime: z.string(),
+        endTime: z.string(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const headers = await createAuthHeaders();
+      const res = await fetch(
+        `${process.env.API_BASE_URL}/api/reservations/${input.reservationId}/reschedule`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            startTime: input.startTime,
+            endTime: input.endTime,
+          }),
+        }
+      );
+      if (!res.ok) {
+        if (res.status === 401) {
+          throw apiStatusError(401, "Authentication required");
+        }
+        throw await apiFailure(res, "Failed to change the reservation time");
+      }
+      return res.json();
+    }),
 });

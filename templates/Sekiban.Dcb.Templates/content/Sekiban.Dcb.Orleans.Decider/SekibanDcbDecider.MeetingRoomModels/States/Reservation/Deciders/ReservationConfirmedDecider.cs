@@ -7,14 +7,14 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 public static class ReservationConfirmedDecider
 {
     /// <summary>
-    ///     Confirm the reservation. Possible only while the room is held.
+    ///     Confirm the reservation. Possible only while the room is held and before the start.
     /// </summary>
     public static ReservationConfirmed Confirm(
         this ReservationState.ReservationHeld held,
         DateTime confirmedAt,
         string? approvalDecisionComment)
     {
-        Validate(held);
+        Validate(held, confirmedAt);
         return new ReservationConfirmed(
             held.ReservationId,
             held.RoomId,
@@ -29,8 +29,13 @@ public static class ReservationConfirmedDecider
     /// <summary>
     ///     Validate preconditions for confirming reservation
     /// </summary>
-    public static void Validate(this ReservationState.ReservationHeld state)
+    public static void Validate(this ReservationState.ReservationHeld state, DateTime nowUtc)
     {
+        if (state.StartTime <= nowUtc)
+        {
+            throw new CommandRejectedException("Cannot confirm a reservation whose start time has passed");
+        }
+
         if (state.RequiresApproval && state.ApprovalRequestId == null)
         {
             throw new CommandRejectedException("Approval request is required before confirmation");
