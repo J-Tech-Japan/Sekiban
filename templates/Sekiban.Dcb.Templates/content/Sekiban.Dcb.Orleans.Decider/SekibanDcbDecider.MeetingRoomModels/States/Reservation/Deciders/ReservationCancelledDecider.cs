@@ -93,7 +93,6 @@ public static class ReservationCancelledDecider
             // Ignored: there is nothing to cancel, or the reservation has already ended
             ReservationState.ReservationEmpty
                 or ReservationState.ReservationCancelled
-                or ReservationState.ReservationRejected => state,
-            _ => throw new InvalidOperationException($"Unknown reservation state {state.GetType().Name}")
+                or ReservationState.ReservationRejected => state
         };
 }

@@ -88,6 +88,6 @@ public record ClassRoomListProjection : IMultiProjector<ClassRoomListProjection>
     /// <summary>
     ///     Get all class rooms (available and filled)
     /// </summary>
-    public IReadOnlyList<ITagStatePayload> GetAllClassRooms() =>
-        [.. AvailableClassRooms.Values.Cast<ITagStatePayload>(), .. FilledClassRooms.Values];
+    public IReadOnlyList<ClassRoomState> GetAllClassRooms() =>
+        [.. AvailableClassRooms.Values.Cast<ClassRoomState>(), .. FilledClassRooms.Values];
 }

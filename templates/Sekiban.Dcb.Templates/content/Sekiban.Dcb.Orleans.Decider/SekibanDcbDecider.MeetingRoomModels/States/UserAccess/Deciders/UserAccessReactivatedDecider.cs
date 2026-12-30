@@ -26,7 +26,6 @@ public static class UserAccessReactivatedDecider
                 deactivated.GrantedAt),
             // Ignored: the access is not deactivated
             UserAccessState.UserAccessEmpty
-                or UserAccessState.UserAccessActive => state,
-            _ => throw new InvalidOperationException($"Unknown user access state {state.GetType().Name}")
+                or UserAccessState.UserAccessActive => state
         };
 }

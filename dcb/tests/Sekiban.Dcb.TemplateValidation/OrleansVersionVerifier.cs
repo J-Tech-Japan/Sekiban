@@ -105,8 +105,7 @@ internal static class OrleansVersionVerifier
             var root = Path.Combine(templateContentRoot, templateRoot);
             var authority = Path.GetFullPath(Path.Combine(root, TemplatePropertyFileName));
             Assert(Directory.Exists(root), $"Template authority root does not exist: {root}");
-            Assert(!Directory.EnumerateFiles(root, ValidationProcessSupport.DirectoryBuildPropsFileName, SearchOption.AllDirectories).Any(),
-                $"Template authority {root} contains a Directory.Build.props shadow.");
+            ValidationProcessSupport.ValidateTemplateBuildProps(root);
             ValidateProjectReferences(root, expectedBuildProps: null, authority, expectedVersion);
         }
 

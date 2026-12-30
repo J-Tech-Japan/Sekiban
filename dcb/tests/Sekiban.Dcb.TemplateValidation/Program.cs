@@ -231,8 +231,7 @@ internal static class Program
             Assert(File.Exists(propsPath), $"Missing explicit template authority: {propsPath}");
             Assert(ReadPropertyValue(propsPath, VersionProperty) == expectedVersion,
                 $"{propsPath} must set {VersionProperty} to {expectedVersion}.");
-            Assert(!Directory.EnumerateFiles(authorityRoot, ValidationProcessSupport.DirectoryBuildPropsFileName, SearchOption.AllDirectories).Any(),
-                $"{authorityRoot} must not contain Directory.Build.props because generated projects must retain parent props discovery.");
+            ValidationProcessSupport.ValidateTemplateBuildProps(authorityRoot);
         }
 
         var csprojPaths = Directory.EnumerateFiles(root, "*.csproj", SearchOption.AllDirectories)
@@ -291,8 +290,11 @@ internal static class Program
         using var archive = ZipFile.OpenRead(packagePath);
         var entries = archive.Entries.Where(entry => !string.IsNullOrEmpty(entry.Name)).ToArray();
 
-        Assert(!entries.Any(entry => entry.FullName.EndsWith(ValidationProcessSupport.DirectoryBuildPropsFileName, StringComparison.OrdinalIgnoreCase)),
-            $"The packed template must not carry {ValidationProcessSupport.DirectoryBuildPropsFileName}.");
+        foreach (var entry in entries.Where(entry => entry.Name == ValidationProcessSupport.DirectoryBuildPropsFileName))
+        {
+            using var reader = new StreamReader(entry.Open());
+            ValidationProcessSupport.ValidateTemplateBuildProps(entry.FullName, reader.ReadToEnd());
+        }
 
         var readmeEntries = entries
             .Where(entry => string.Equals(entry.FullName.Replace('\\', '/'), "README.md", StringComparison.Ordinal))

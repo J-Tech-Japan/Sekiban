@@ -40,7 +40,6 @@ public static class UserRegisteredDecider
             UserDirectoryState.UserDirectoryEmpty => Create(registered),
             // Ignored: the user is already registered
             UserDirectoryState.UserDirectoryActive
-                or UserDirectoryState.UserDirectoryDeactivated => state,
-            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
+                or UserDirectoryState.UserDirectoryDeactivated => state
         };
 }

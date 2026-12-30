@@ -6,6 +6,37 @@ internal static class ValidationProcessSupport
 {
     internal const string DirectoryBuildPropsFileName = "Directory.Build.props";
 
+    /// <summary>
+    ///     A template may have one Directory.Build.props in its root. It must import the one of the folders above, which
+    ///     MSBuild would skip otherwise, and must leave the versions to SekibanDcbTemplateVersion.props.
+    /// </summary>
+    internal static void ValidateTemplateBuildProps(string templateRoot)
+    {
+        foreach (var path in Directory.EnumerateFiles(templateRoot, DirectoryBuildPropsFileName, SearchOption.AllDirectories))
+        {
+            if (Path.GetDirectoryName(Path.GetFullPath(path)) != Path.TrimEndingDirectorySeparator(Path.GetFullPath(templateRoot)))
+            {
+                throw new InvalidOperationException($"{path} must be in the root of the template.");
+            }
+
+            ValidateTemplateBuildProps(path, File.ReadAllText(path));
+        }
+    }
+
+    internal static void ValidateTemplateBuildProps(string path, string text)
+    {
+        if (!text.Contains("<Import Project=\"$(ParentBuildProps)\"", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{path} must import the parent {DirectoryBuildPropsFileName}: generated projects must retain parent props discovery.");
+        }
+
+        if (text.Contains("Version>", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"{path} must not set a version.");
+        }
+    }
+
     internal static string ResolveImportPath(string csprojPath, string projectAttribute)
     {
         var projectDirectory = Path.GetDirectoryName(csprojPath)! + Path.DirectorySeparatorChar;

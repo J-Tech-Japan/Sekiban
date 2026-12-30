@@ -29,7 +29,6 @@ public static class UserReactivatedDecider
                 deactivated.MonthlyReservationLimit),
             // Ignored: the user is not deactivated
             UserDirectoryState.UserDirectoryEmpty
-                or UserDirectoryState.UserDirectoryActive => state,
-            _ => throw new InvalidOperationException($"Unknown user directory state {state.GetType().Name}")
+                or UserDirectoryState.UserDirectoryActive => state
         };
 }

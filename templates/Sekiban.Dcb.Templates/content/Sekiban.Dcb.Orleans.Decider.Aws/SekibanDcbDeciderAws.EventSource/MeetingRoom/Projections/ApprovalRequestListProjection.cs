@@ -95,6 +95,7 @@ public record ApprovalRequestListProjection : IMultiProjector<ApprovalRequestLis
         ApprovalRequestState.ApprovalRequestPending pending => pending.ReservationId,
         ApprovalRequestState.ApprovalRequestApproved approved => approved.ReservationId,
         ApprovalRequestState.ApprovalRequestRejected rejected => rejected.ReservationId,
-        _ => null
+        ApprovalRequestState.ApprovalRequestWithdrawn withdrawn => withdrawn.ReservationId,
+        ApprovalRequestState.ApprovalRequestEmpty => null
     };
 }

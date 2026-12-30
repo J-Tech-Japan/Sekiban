@@ -69,7 +69,7 @@ public record GetUserDirectoryListQuery :
                 deactivated.RegisteredAt,
                 deactivated.MonthlyReservationLimit,
                 []),  // Roles will be populated by endpoint
-            _ => null
+            UserDirectoryState.UserDirectoryEmpty => null
         })
         .Where(x => x != null)
         .Cast<UserDirectoryListItem>();

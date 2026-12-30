@@ -12,11 +12,8 @@ namespace Dcb.MeetingRoomModels.States.Reservation;
 [JsonDerivedType(typeof(ReservationConfirmed), nameof(ReservationConfirmed))]
 [JsonDerivedType(typeof(ReservationCancelled), nameof(ReservationCancelled))]
 [JsonDerivedType(typeof(ReservationRejected), nameof(ReservationRejected))]
-public abstract record ReservationState : ITagStatePayload
+public closed record ReservationState : ITagStatePayload
 {
-    // Only the records nested here can be a state.
-    private ReservationState() { }
-
     public static ReservationState Empty => new ReservationEmpty();
 
     /// <summary>

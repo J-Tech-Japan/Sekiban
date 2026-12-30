@@ -60,10 +60,16 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
         }
 
         var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(tag);
-        var draft = reservationStateTyped.Payload switch
+        var reservationState = reservationStateTyped.Payload as ReservationState ?? ReservationState.Empty;
+        var draft = reservationState switch
         {
             ReservationState.ReservationDraft value => value,
-            _ => throw new CommandRejectedException($"Reservation {command.ReservationId} is not in draft state")
+            ReservationState.ReservationEmpty
+                or ReservationState.ReservationHeld
+                or ReservationState.ReservationConfirmed
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected =>
+                throw new CommandRejectedException($"Reservation {command.ReservationId} is not in draft state")
         };
 
         if (!ReservationAccessRules.IsOrganizerOrAdmin(command.RequestedByUserId, command.ActingUserIsAdmin, draft.OrganizerId))

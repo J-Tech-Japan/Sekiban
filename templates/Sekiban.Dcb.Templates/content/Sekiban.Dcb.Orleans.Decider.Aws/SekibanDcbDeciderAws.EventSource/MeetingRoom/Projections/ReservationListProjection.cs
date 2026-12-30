@@ -100,7 +100,7 @@ public record ReservationListProjection : IMultiProjector<ReservationListProject
         ReservationState.ReservationDraft draft => draft.StartTime,
         ReservationState.ReservationHeld held => held.StartTime,
         ReservationState.ReservationConfirmed confirmed => confirmed.StartTime,
-        _ => null
+        ReservationState.ReservationEmpty or ReservationState.ReservationCancelled or ReservationState.ReservationRejected => null
     };
 
     private static Guid? GetRoomId(ReservationState state) => state switch
@@ -110,6 +110,6 @@ public record ReservationListProjection : IMultiProjector<ReservationListProject
         ReservationState.ReservationConfirmed confirmed => confirmed.RoomId,
         ReservationState.ReservationCancelled cancelled => cancelled.RoomId,
         ReservationState.ReservationRejected rejected => rejected.RoomId,
-        _ => null
+        ReservationState.ReservationEmpty => null
     };
 }

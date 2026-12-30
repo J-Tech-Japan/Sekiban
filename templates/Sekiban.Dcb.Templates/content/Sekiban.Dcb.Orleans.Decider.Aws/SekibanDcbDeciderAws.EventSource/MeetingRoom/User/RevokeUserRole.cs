@@ -41,10 +41,11 @@ public record RevokeUserRole : ICommandWithHandler<RevokeUserRole>
         }
 
         var state = await context.GetStateAsync<UserAccessProjector>(tag);
-        var active = state.Payload switch
+        var active = (state.Payload as UserAccessState ?? UserAccessState.Empty) switch
         {
             UserAccessState.UserAccessActive value => value,
-            _ => throw new CommandRejectedException("User access is not active.")
+            UserAccessState.UserAccessEmpty or UserAccessState.UserAccessDeactivated =>
+                throw new CommandRejectedException("User access is not active.")
         };
 
         if (!active.HasRole(command.Role))

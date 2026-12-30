@@ -137,6 +137,30 @@ public record StudentState(Guid StudentId, string Name, int MaxClassCount, List<
 }
 ```
 
+### closed な状態（C# 15）
+
+1 つのタグに複数の状態があるときは、共通の型を `closed`（C# 15、.NET 11）にします。コンパイラがすべての状態を把握するので、
+`switch` 式に `_` の分岐が要らなくなり、状態を書き忘れると警告 CS8509 が出ます。DCB テンプレートは、`Directory.Build.props` で
+この警告をエラーにしています。
+
+```csharp
+public closed record ClassRoomState : ITagStatePayload;
+public record AvailableClassRoomState(Guid ClassRoomId, int MaxStudents, List<Guid> StudentIds) : ClassRoomState;
+public record FilledClassRoomState(Guid ClassRoomId, List<Guid> StudentIds) : ClassRoomState;
+
+var isFull = classRoom switch
+{
+    AvailableClassRoomState => false,
+    FilledClassRoomState => true
+};
+```
+
+- 直接の派生型は、すべて同じアセンブリに置きます。
+- イベントのないタグの状態は `EmptyTagStatePayload` です。先にペイロードを変換してください：
+  `if (state.Payload is not ClassRoomState classRoom) { ... }`
+- コンパイラが調べるのは `switch` 式だけです。`switch` 文は調べません。
+- `RegisterPayloadType` には、closed な型ではなく具体的な record を登録します。
+
 ## タグプロジェクター
 
 `ITagProjector<T>` を実装し、静的メソッドでイベント適用ロジックを書くのが DCB 流です。

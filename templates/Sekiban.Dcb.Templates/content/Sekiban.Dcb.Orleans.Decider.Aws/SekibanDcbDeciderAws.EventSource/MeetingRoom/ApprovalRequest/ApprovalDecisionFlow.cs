@@ -34,10 +34,14 @@ internal static class ApprovalDecisionFlow
         }
 
         var approvalState = await context.GetStateAsync<ApprovalRequestProjector>(approvalTag);
-        var pending = approvalState.Payload switch
+        var pending = (approvalState.Payload as ApprovalRequestState ?? ApprovalRequestState.Empty) switch
         {
             ApprovalRequestState.ApprovalRequestPending value => value,
-            _ => throw new CommandRejectedException($"ApprovalRequest {approvalRequestId} is not pending")
+            ApprovalRequestState.ApprovalRequestEmpty
+                or ApprovalRequestState.ApprovalRequestApproved
+                or ApprovalRequestState.ApprovalRequestRejected
+                or ApprovalRequestState.ApprovalRequestWithdrawn =>
+                throw new CommandRejectedException($"ApprovalRequest {approvalRequestId} is not pending")
         };
 
         if (pending.ReservationId != reservationId)
@@ -53,11 +57,18 @@ internal static class ApprovalDecisionFlow
             throw new CommandRejectedException($"Reservation {reservationId} not found");
         }
 
-        var reservationState = await context.GetStateAsync<ReservationProjector>(reservationTag);
-        var held = reservationState.Payload switch
+        var reservationStateTyped = await context.GetStateAsync<ReservationProjector>(reservationTag);
+        var reservationState = reservationStateTyped.Payload as ReservationState ?? ReservationState.Empty;
+        var held = reservationState switch
         {
             ReservationState.ReservationHeld { RequiresApproval: true } value => value,
-            _ => throw new CommandRejectedException($"Reservation {reservationId} is not awaiting approval (state: {reservationState.Payload.GetType().Name})")
+            ReservationState.ReservationEmpty
+                or ReservationState.ReservationDraft
+                or ReservationState.ReservationHeld
+                or ReservationState.ReservationConfirmed
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected =>
+                throw new CommandRejectedException($"Reservation {reservationId} is not awaiting approval (state: {reservationState.GetType().Name})")
         };
 
         if (held.ApprovalRequestId != approvalRequestId)

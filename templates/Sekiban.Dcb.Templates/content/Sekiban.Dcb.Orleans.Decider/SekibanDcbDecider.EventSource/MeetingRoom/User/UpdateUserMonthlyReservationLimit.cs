@@ -37,10 +37,11 @@ public record UpdateUserMonthlyReservationLimit : ICommandWithHandler<UpdateUser
         }
 
         var state = await context.GetStateAsync<UserDirectoryProjector>(tag);
-        var active = state.Payload switch
+        var active = (state.Payload as UserDirectoryState ?? UserDirectoryState.Empty) switch
         {
             UserDirectoryState.UserDirectoryActive value => value,
-            _ => throw new CommandRejectedException("User is not active.")
+            UserDirectoryState.UserDirectoryEmpty or UserDirectoryState.UserDirectoryDeactivated =>
+                throw new CommandRejectedException("User is not active.")
         };
 
         return active.ChangeMonthlyReservationLimit(command.MonthlyReservationLimit).GetEventWithTags();

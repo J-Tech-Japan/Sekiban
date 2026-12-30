@@ -42,11 +42,11 @@ public record GrantUserAccess : ICommandWithHandler<GrantUserAccess>
 
         var tag = new UserAccessTag(command.UserId);
         var state = await context.GetStateAsync<UserAccessProjector>(tag);
-        var empty = state.Payload switch
+        var empty = (state.Payload as UserAccessState ?? UserAccessState.Empty) switch
         {
-            EmptyTagStatePayload => new UserAccessState.UserAccessEmpty(),
             UserAccessState.UserAccessEmpty value => value,
-            _ => throw new CommandRejectedException($"User access already exists for {command.UserId}.")
+            UserAccessState.UserAccessActive or UserAccessState.UserAccessDeactivated =>
+                throw new CommandRejectedException($"User access already exists for {command.UserId}.")
         };
 
         return empty.Grant(command.UserId, command.InitialRole, DateTime.UtcNow).GetEventWithTags();

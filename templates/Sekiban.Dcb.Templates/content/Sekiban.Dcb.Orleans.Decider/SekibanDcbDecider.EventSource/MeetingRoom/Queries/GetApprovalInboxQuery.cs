@@ -89,7 +89,7 @@ public record GetApprovalInboxQuery :
                 "Cancelled",
                 withdrawn.WithdrawnAt,
                 withdrawn.Reason),
-            _ => null
+            ApprovalRequestState.ApprovalRequestEmpty => null
         })
         .Where(x => x != null)
         .Cast<ApprovalInboxItem>();

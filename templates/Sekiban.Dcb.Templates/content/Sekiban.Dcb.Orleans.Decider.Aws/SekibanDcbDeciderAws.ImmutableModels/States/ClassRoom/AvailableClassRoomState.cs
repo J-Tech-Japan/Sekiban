@@ -1,8 +1,7 @@
-using Sekiban.Dcb.Tags;
 namespace Dcb.ImmutableModels.States.ClassRoom;
 
 public record AvailableClassRoomState(Guid ClassRoomId, string Name, int MaxStudents, List<Guid> EnrolledStudentIds)
-    : ITagStatePayload
+    : ClassRoomState
 {
     public int GetRemaining() => MaxStudents - EnrolledStudentIds.Count;
 

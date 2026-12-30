@@ -1,0 +1,12 @@
+<Project>
+  <!-- MSBuild stops at the nearest Directory.Build.props: import the one of the folders above, if there is one. -->
+  <PropertyGroup>
+    <ParentBuildProps>$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))</ParentBuildProps>
+  </PropertyGroup>
+  <Import Project="$(ParentBuildProps)" Condition="'$(ParentBuildProps)' != ''" />
+
+  <PropertyGroup>
+    <!-- A switch expression that forgets a state of a closed type does not build. -->
+    <WarningsAsErrors>$(WarningsAsErrors);CS8509</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

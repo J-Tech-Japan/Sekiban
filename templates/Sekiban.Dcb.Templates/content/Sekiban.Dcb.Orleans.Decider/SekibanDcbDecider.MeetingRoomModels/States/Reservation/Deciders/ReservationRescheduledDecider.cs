@@ -88,7 +88,6 @@ public static class ReservationRescheduledDecider
                 or ReservationState.ReservationDraft
                 or ReservationState.ReservationHeld
                 or ReservationState.ReservationCancelled
-                or ReservationState.ReservationRejected => state,
-            _ => throw new InvalidOperationException($"Unknown reservation state {state.GetType().Name}")
+                or ReservationState.ReservationRejected => state
         };
 }
