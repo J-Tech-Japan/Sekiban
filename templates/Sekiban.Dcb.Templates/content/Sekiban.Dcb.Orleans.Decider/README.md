@@ -55,13 +55,43 @@ If the auth database cannot be initialized, `/health` stays unhealthy and the in
 - To create the first administrator outside Development, supply `Auth__InitialAdmin__Email` and `Auth__InitialAdmin__Password` from secrets when no administrator exists. An existing registered account is never promoted. Omit these settings after bootstrap. Build WebNext with `npm install` and `npm run build`; production startup uses `npm start` and `NODE_ENV=production`. The WebNext Dockerfile runs `npm ci`, so commit the `package-lock.json` that the first `npm install` creates (the AppHost runs it on the first local start).
 - Configure the bundled CLI with the same `Sekiban:ServiceId` (environment variable `Sekiban__ServiceId` or CLI user secrets) and store connection as the API. Its SQLite cache path includes the service identity and a keyed hash of the connection settings (connection string, database and PG* environment variables; the key lives in `.cache-key` in the cache root), so a cache is only reused for exactly the connection it was synced from; a password change starts a new cache. The CLI user secrets ID is unique to each generated application. Commands exit with code 1 and write the error to stderr on failure; `delete` and `cache-clear` need `--yes` when stdin is not interactive. The CLI can also read the SQLite event store (`-d sqlite --sqlite-path <ApiService>/events.db`).
 
+## State machines
+
+Reservations and approval requests are state machines: each state is its own record type, and an
+operation is an extension method on exactly the states that allow it. The operation checks the rules
+of that state and returns the event:
+
+```csharp
+// Only a held reservation can be confirmed. Calling this on a draft does not compile.
+public static ReservationConfirmed Confirm(this ReservationState.ReservationHeld held, ...)
+```
+
+A command handler loads the current state, narrows it with a type switch that rejects every other
+state, and calls the operation. `Evolve` applies the event during projection. It names the states
+that ignore the event, and throws for a state it does not know.
+
+What each command does in each state (`x` = rejected, nothing is written):
+
+| State | Create draft | Quick reservation | Hold | Confirm | Cancel | Reject | Approve |
+|---|---|---|---|---|---|---|---|
+| Empty | Draft | Confirmed (1) | x | x | x | x | x |
+| Draft | x | x | Held (1) | x | Cancelled | x | x |
+| Held | x | x | x | Confirmed | Cancelled | x | x |
+| Held, awaiting approval | x | x | x | x | Cancelled | Rejected | Confirmed |
+| Confirmed | x | x | x | x | Cancelled | x | x |
+| Cancelled | x | x | x | x | x | x | x |
+| Rejected | x | x | x | x | x | x | x |
+
+(1) In a room that requires approval, the reservation is held and awaits approval.
+
+`ReservationStateMachineTests` runs every cell of this table through the real handlers, and every event
+in every state. When you add a state, an event or a command, it fails until the table says what happens.
+
 ## Command validation
 
-Load the current state, narrow it with a type switch that rejects unexpected shapes,
-call the event decider’s `Validate` with the narrowed state, then create the event.
+The other deciders use a `Validate` method: narrow the state, call the event decider’s `Validate`,
+then create the event. The framework does not call or enforce `Validate` or the operations.
 MeetingRoom rejections throw `CommandRejectedException`, which the API answers with HTTP 400.
-The framework does not call or enforce `Validate`. During projection, `Evolve`
-applies the event.
 
 Concurrency checks cover only tags the command writes. Reading another tag for a
 business rule does not protect it against concurrent changes.

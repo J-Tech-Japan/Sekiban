@@ -1,13 +1,12 @@
 using Dcb.EventSource.MeetingRoom.ApprovalRequest;
-using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.ApprovalRequest;
-using Dcb.MeetingRoomModels.Events.Reservation;
-using Dcb.MeetingRoomModels.States.ApprovalRequest;
-using Dcb.MeetingRoomModels.States.Reservation;
-using Dcb.MeetingRoomModels.States.Room;
-using Dcb.MeetingRoomModels.States.Reservation.Deciders;
-using Dcb.MeetingRoomModels.Tags;
 using Dcb.EventSource.MeetingRoom.Room;
+using Dcb.MeetingRoomModels;
+using Dcb.MeetingRoomModels.States.ApprovalRequest;
+using Dcb.MeetingRoomModels.States.ApprovalRequest.Deciders;
+using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
+using Dcb.MeetingRoomModels.States.Room;
+using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
 using Sekiban.Dcb.Events;
 using System.ComponentModel.DataAnnotations;
@@ -72,7 +71,8 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
             throw new UnauthorizedAccessException("Only the organizer or an administrator can hold this reservation.");
         }
 
-        ReservationHoldCommittedDecider.Validate(draft, DateTime.UtcNow);
+        var nowUtc = DateTime.UtcNow;
+        ReservationHoldCommittedDecider.Validate(draft, nowUtc);
 
         if (command.RoomId != Guid.Empty && command.RoomId != draft.RoomId)
         {
@@ -113,7 +113,7 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
                 // Derive the approval request on the server so a hold can never point at a request
                 // that does not exist (which would leave the reservation stuck in Held).
                 approvalRequestId = Guid.CreateVersion7();
-                await context.AppendEvent(new ApprovalFlowStarted(
+                await context.AppendEvent(new ApprovalRequestState.ApprovalRequestEmpty().Start(
                     approvalRequestId.Value,
                     draft.ReservationId,
                     roomId,
@@ -126,19 +126,8 @@ public record CommitReservationHold : ICommandWithHandler<CommitReservationHold>
 
         // The approval flow (when started above) and the hold are appended in the same command,
         // so they are written together or not at all.
-        return await context.AppendEvent(new ReservationHoldCommitted(
-            command.ReservationId,
-            roomId,
-            draft.OrganizerId,
-            draft.OrganizerName,
-            draft.StartTime,
-            draft.EndTime,
-            draft.Purpose,
-            requiresApproval,
-            approvalRequestId,
-            approvalRequestComment,
-            draft.SelectedEquipment)
-            .GetEventWithTags());
+        return await context.AppendEvent(
+            draft.CommitHold(nowUtc, requiresApproval, approvalRequestId, approvalRequestComment).GetEventWithTags());
     }
 
     private static async Task EnsurePendingApprovalForReservationAsync(
