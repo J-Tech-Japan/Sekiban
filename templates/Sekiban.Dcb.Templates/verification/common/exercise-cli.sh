@@ -2,7 +2,7 @@
 # Run every command of a generated app's CLI (Orleans, WithoutResult and Decider templates) against the running
 # app's event store (Postgres, or SQLite for the Sekiban__Database=sqlite variant), and check the exit codes.
 # usage: exercise-cli.sh <CLI_BINARY> <CONNECTION> <WORK_DIR> [STUDENT_ID] [FORECAST_ID] [RESERVATION_ID]
-#   CLI_BINARY     e.g. MyApp/MyApp.Cli/bin/Debug/net10.0/MyApp.Cli
+#   CLI_BINARY     e.g. MyApp/MyApp.Cli/bin/Debug/net11.0/MyApp.Cli
 #   CONNECTION     Postgres: ConnectionStrings__DcbPostgres of the running ApiService (common/process-env.sh prints it)
 #                  SQLite:   sqlite:<path to events.db> (the Sekiban__Database=sqlite variant)
 #   WORK_DIR       output and cache directory (created)

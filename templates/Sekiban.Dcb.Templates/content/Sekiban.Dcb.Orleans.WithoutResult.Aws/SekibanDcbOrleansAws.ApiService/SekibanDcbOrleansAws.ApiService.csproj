@@ -2,7 +2,7 @@
   <Import Project="$(MSBuildThisFileDirectory)..\SekibanDcbTemplateVersion.props" />
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <IsPackable>true</IsPackable>
@@ -22,10 +22,10 @@
         <PackageReference Include="Microsoft.Orleans.Clustering.AdoNet" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Persistence.AdoNet" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Reminders.AdoNet" Version="$(MicrosoftOrleansVersion)" />
-        <PackageReference Include="Npgsql" Version="10.0.4" />
+        <PackageReference Include="Npgsql" Version="11.0.0" />
         <!-- Note: Microsoft.Orleans.Streaming.SQS conflicts with AWS SDK v4 used by DynamoDB -->
         <!-- SQS streaming will be added when Orleans SQS package supports AWS SDK v4 -->
-        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
         <PackageReference Include="Scalar.AspNetCore" Version="2.20.0" />
         <PackageReference Include="Sekiban.Dcb.Orleans.WithoutResult" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Sekiban.Dcb.DynamoDB" Version="$(SekibanDcbVersion)" />

@@ -248,7 +248,7 @@
     {
         classroomModel = new ClassroomModel();
         errorMessage = string.Empty;
-        await JsRuntime.InvokeVoidAsync("eval", "bootstrap.Modal.getInstance(document.getElementById('addClassroomModal'))?.hide()");
+        await JsRuntime.HideModalAsync("addClassroomModal");
     }
 
 
@@ -256,7 +256,7 @@
     {
         classroomModel = new ClassroomModel { MaxCapacity = 20 };
         errorMessage = string.Empty;
-        await JsRuntime.InvokeVoidAsync("eval", "new bootstrap.Modal(document.getElementById('addClassroomModal')).show()");
+        await JsRuntime.ShowModalAsync("addClassroomModal");
     }
 
 

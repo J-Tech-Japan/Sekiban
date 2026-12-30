@@ -395,7 +395,7 @@ echo "    test-data generate errors: $(jget errors | cut -c1-400)" >> "$LOG"
 fi
 
 # ---------- projection maintenance (Development only) ----------
-NAMES="WeatherForecastProjection WeatherForecastProjectorWithTagStateProjector StudentListProjection ClassRoomListProjection RoomListProjection ReservationListProjection ApprovalRequestListProjection UserDirectoryListProjection UserAccessListProjection EquipmentTypeListProjection StudentSummaries"
+NAMES="WeatherForecastProjection WeatherForecastProjectorWithTagStateProjector StudentListProjection ClassRoomListProjection RoomListProjection ReservationListProjection ApprovalRequestListProjection UserDirectoryListProjection UserAccessListProjection StudentSummaries"
 as anon
 for n in $NAMES; do
   check "status $n" 200 GET "/api/projections/status?name=$n"

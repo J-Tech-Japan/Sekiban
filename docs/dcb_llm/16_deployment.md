@@ -140,6 +140,8 @@ cp lib/config/dev.sample.json lib/config/dev.json
 
 ## Automation
 
+> **Azure:** the sets under `infrastructure/azure_*` still configure a .NET 10 runtime. They do not run the generated .NET 11 application until they are replaced.
+
 - Use CI to run `dotnet publish` for API, Web, and Orleans projects.
 - Containerize using the template’s Dockerfiles or `dotnet publish /p:UseAppHost=false` for self-contained builds.
 - Deploy with GitHub Actions or Azure DevOps using Bicep/Terraform for infrastructure.

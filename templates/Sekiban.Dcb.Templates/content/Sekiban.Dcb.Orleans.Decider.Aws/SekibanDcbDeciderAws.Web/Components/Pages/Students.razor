@@ -244,13 +244,13 @@
     private async Task CloseAddModal()
     {
         studentModel = new StudentModel();
-        await JsRuntime.InvokeVoidAsync("eval", "bootstrap.Modal.getInstance(document.getElementById('addStudentModal'))?.hide()");
+        await JsRuntime.HideModalAsync("addStudentModal");
     }
 
     private async Task OpenAddStudentModal()
     {
         studentModel = new StudentModel { MaxClassCount = 5 };
-        await JsRuntime.InvokeVoidAsync("eval", "new bootstrap.Modal(document.getElementById('addStudentModal')).show()");
+        await JsRuntime.ShowModalAsync("addStudentModal");
     }
 
     private async Task HandleAddStudentSubmit()
