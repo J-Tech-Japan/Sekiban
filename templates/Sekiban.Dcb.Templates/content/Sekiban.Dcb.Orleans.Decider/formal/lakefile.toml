@@ -1,0 +1,9 @@
+name = "reservation"
+defaultTargets = ["Reservation", "transitions"]
+
+[[lean_lib]]
+name = "Reservation"
+
+[[lean_exe]]
+name = "transitions"
+root = "Main"

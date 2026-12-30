@@ -84,8 +84,12 @@ What each command does in each state (`x` = rejected, nothing is written):
 
 (1) In a room that requires approval, the reservation is held and awaits approval.
 
-`ReservationStateMachineTests` runs every cell of this table through the real handlers, and every event
-in every state. When you add a state, an event or a command, it fails until the table says what happens.
+The table is not written by hand. [formal/Reservation.lean](formal/README.md) models the state machine in
+[Lean](https://lean-lang.org/) and proves that every combination has an answer, that no reservation gets
+stuck, that nothing is confirmed without a required approval, and that every event has an answer to "what if
+this was a mistake?". It generates `formal/transitions.json`, and `ReservationStateMachineTests` runs every
+entry through the real handlers and projectors. When you add a state, an event or a command, the tests fail
+until the table covers it. You need Lean only to change the model.
 
 ## Command validation
 

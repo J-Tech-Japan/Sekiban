@@ -14,3 +14,6 @@ events.db*
 .cache-key.*.tmp
 .cache-key.lock
 .sync.lock
+
+# Lean build output (formal/)
+.lake/

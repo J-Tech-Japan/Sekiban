@@ -1,0 +1,36 @@
+name: Check the Decider template state machine with Lean
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/formal/**'
+      - '.github/workflows/decider_formal_check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/formal
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # --wfail also refuses `sorry`, which leaves a proof open.
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/formal
+          build-args: --wfail
+          use-github-cache: false
+
+      - name: Refuse assumed statements
+        run: |
+          if grep -nE '\b(axiom|native_decide|sorry)\b' ./*.lean; then exit 1; fi
+
+      - name: Compare the generated table with transitions.json
+        run: lake exe transitions | diff - transitions.json
