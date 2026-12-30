@@ -1,7 +1,7 @@
 using Dcb.EventSource.MeetingRoom.Room;
 using Dcb.MeetingRoomModels;
-using Dcb.MeetingRoomModels.Events.Reservation;
 using Dcb.MeetingRoomModels.States.Reservation;
+using Dcb.MeetingRoomModels.States.Reservation.Deciders;
 using Dcb.MeetingRoomModels.States.Room;
 using Dcb.MeetingRoomModels.Tags;
 using Sekiban.Dcb.Commands;
@@ -46,15 +46,7 @@ internal static class ReservationTransitions
             }
         }
 
-        return new ReservationConfirmed(
-            held.ReservationId,
-            roomId,
-            held.OrganizerId,
-            held.StartTime,
-            held.EndTime,
-            held.Purpose,
-            DateTime.UtcNow,
-            approvalDecisionComment).GetEventWithTags();
+        return held.Confirm(DateTime.UtcNow, approvalDecisionComment).GetEventWithTags();
     }
 
     internal static EventPayloadWithTags RejectHeld(
@@ -62,12 +54,7 @@ internal static class ReservationTransitions
         Guid approvalRequestId,
         string reason)
     {
-        var payload = new ReservationRejected(
-            held.ReservationId,
-            held.RoomId,
-            approvalRequestId,
-            reason,
-            DateTime.UtcNow);
+        var payload = held.Reject(approvalRequestId, reason, DateTime.UtcNow);
 
         var tags = new List<ITag>
         {

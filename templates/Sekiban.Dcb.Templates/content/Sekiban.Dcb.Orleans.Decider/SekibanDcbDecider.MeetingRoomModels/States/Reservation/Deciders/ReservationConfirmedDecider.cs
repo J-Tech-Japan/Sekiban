@@ -7,6 +7,26 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 public static class ReservationConfirmedDecider
 {
     /// <summary>
+    ///     Confirm the reservation. Possible only while the room is held.
+    /// </summary>
+    public static ReservationConfirmed Confirm(
+        this ReservationState.ReservationHeld held,
+        DateTime confirmedAt,
+        string? approvalDecisionComment)
+    {
+        Validate(held);
+        return new ReservationConfirmed(
+            held.ReservationId,
+            held.RoomId,
+            held.OrganizerId,
+            held.StartTime,
+            held.EndTime,
+            held.Purpose,
+            confirmedAt,
+            approvalDecisionComment);
+    }
+
+    /// <summary>
     ///     Validate preconditions for confirming reservation
     /// </summary>
     public static void Validate(this ReservationState.ReservationHeld state)
@@ -36,6 +56,12 @@ public static class ReservationConfirmedDecider
                 held.ApprovalRequestId,
                 held.ApprovalRequestComment,
                 confirmed.ApprovalDecisionComment),
-            _ => state // Idempotency: ignore if already confirmed
+            // Ignored: only a held reservation can be confirmed
+            ReservationState.ReservationEmpty
+                or ReservationState.ReservationDraft
+                or ReservationState.ReservationConfirmed
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected => state,
+            _ => throw new InvalidOperationException($"Unknown reservation state {state.GetType().Name}")
         };
 }

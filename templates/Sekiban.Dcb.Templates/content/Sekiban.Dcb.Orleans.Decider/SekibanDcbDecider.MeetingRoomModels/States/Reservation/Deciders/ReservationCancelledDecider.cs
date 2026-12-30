@@ -6,20 +6,32 @@ namespace Dcb.MeetingRoomModels.States.Reservation.Deciders;
 /// </summary>
 public static class ReservationCancelledDecider
 {
-    public static void Validate(this ReservationState.ReservationDraft state)
-    {
-        // The parameter type already guarantees an allowed reservation state.
-    }
+    /// <summary>
+    ///     Cancel a draft.
+    /// </summary>
+    public static ReservationCancelled Cancel(
+        this ReservationState.ReservationDraft draft,
+        string reason,
+        DateTime cancelledAt) =>
+        new(draft.ReservationId, draft.RoomId, draft.StartTime, draft.EndTime, reason, cancelledAt);
 
-    public static void Validate(this ReservationState.ReservationHeld state)
-    {
-        // The parameter type already guarantees an allowed reservation state.
-    }
+    /// <summary>
+    ///     Cancel a held reservation.
+    /// </summary>
+    public static ReservationCancelled Cancel(
+        this ReservationState.ReservationHeld held,
+        string reason,
+        DateTime cancelledAt) =>
+        new(held.ReservationId, held.RoomId, held.StartTime, held.EndTime, reason, cancelledAt);
 
-    public static void Validate(this ReservationState.ReservationConfirmed state)
-    {
-        // The parameter type already guarantees an allowed reservation state.
-    }
+    /// <summary>
+    ///     Cancel a confirmed reservation.
+    /// </summary>
+    public static ReservationCancelled Cancel(
+        this ReservationState.ReservationConfirmed confirmed,
+        string reason,
+        DateTime cancelledAt) =>
+        new(confirmed.ReservationId, confirmed.RoomId, confirmed.StartTime, confirmed.EndTime, reason, cancelledAt);
 
     /// <summary>
     ///     Apply ReservationCancelled event to ReservationState
@@ -63,6 +75,10 @@ public static class ReservationCancelledDecider
                 confirmed.ApprovalRequestComment,
                 cancelled.Reason,
                 cancelled.CancelledAt),
-            _ => state // Idempotency: ignore if already cancelled/rejected
+            // Ignored: there is nothing to cancel, or the reservation has already ended
+            ReservationState.ReservationEmpty
+                or ReservationState.ReservationCancelled
+                or ReservationState.ReservationRejected => state,
+            _ => throw new InvalidOperationException($"Unknown reservation state {state.GetType().Name}")
         };
 }

@@ -84,13 +84,7 @@ internal static class ApprovalDecisionFlow
                 throw new CommandRejectedException($"Unknown approval decision {decision}");
         }
 
-        await context.AppendEvent(new ApprovalDecisionRecorded(
-            approvalRequestId,
-            reservationId,
-            approverId,
-            decision,
-            comment,
-            DateTime.UtcNow).GetEventWithTags());
+        await context.AppendEvent(pending.Decide(approverId, decision, comment, DateTime.UtcNow).GetEventWithTags());
         return await context.AppendEvent(transition);
     }
 }
