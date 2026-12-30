@@ -21,8 +21,8 @@ Use only lower case and '-' and number in your resource group name
 {
     "resourceGroupName": "your-resource-888",
     "location": "japaneast",
-    "backendRelativePath": "../../MyProject.ApiService",
-    "frontendRelativePath": "../../MyProject.Web",
+    "backendRelativePath": "../../OrleansSekiban.ApiService",
+    "frontendRelativePath": "../../OrleansSekiban.Web",
     "logincommand": "az login --tenant yourorg.onmicrosoft.com --use-device-code"
 }
 ```
@@ -127,9 +127,9 @@ on:
     branches:
       - main
     paths:
-      - "src/MyProject/**"
+      - "src/OrleansSekiban/**"
 env:
-  DOTNET_VERSION: 10.0.x
+  DOTNET_VERSION: 11.0.x
   RESOUCE_GROUP_NAME: <resouce_group_name>
   BACKEND_IMAGE_NAME: backend-${{ env.RESOUCE_GROUP_NAME }}
 
@@ -166,7 +166,7 @@ jobs:
         with:
           push: true
           tags: ${{ secrets.ACR_LOGIN_SERVER }}/${{ env.BACKEND_IMAGE_NAME }}:${{ github.sha }}
-          file: MyProject.ApiService/Dockerfile
+          file: OrleansSekiban.ApiService/Dockerfile
 
       - name: Update ACA image
         run: |
@@ -186,9 +186,9 @@ on:
     branches:
       - main
     paths:
-      - "src/MyProject/**"
+      - "src/OrleansSekiban/**"
 env:
-  DOTNET_VERSION: 10.0.x
+  DOTNET_VERSION: 11.0.x
   RESOUCE_GROUP_NAME: <resouce_group_name>
   FRONTEND_IMAGE_NAME: frontend-${{ env.RESOUCE_GROUP_NAME }}
 
@@ -225,7 +225,7 @@ jobs:
         with:
           push: true
           tags: ${{ secrets.ACR_LOGIN_SERVER }}/${{ env.FRONTEND_IMAGE_NAME }}:${{ github.sha }}
-          file: MyProject.Web/Dockerfile
+          file: OrleansSekiban.Web/Dockerfile
 
       - name: Update ACA image
         run: |

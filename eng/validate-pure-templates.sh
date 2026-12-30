@@ -29,7 +29,8 @@ EXPECTED = METADATA + [ORLEANS / 'OrleansSekiban.sln', DAPR / 'DaprSekiban.sln',
 START = b'<!-- SEKIBAN_PURE_POLICY_START -->'
 END = b'<!-- SEKIBAN_PURE_POLICY_END -->'
 STALE = [r'net9\.0', r'dotnet/(sdk|aspnet):9\.', r'\.NET 9', r'DOTNET_VERSION: 9',
-         r'DOTNETCORE\|9', r'v9\.0', r'1\.0\.1-preview']
+         r'DOTNETCORE\|9', r'v9\.0', r'1\.0\.1-preview',
+         r'net10\.0', r'dotnet/(sdk|aspnet):10\.', r'DOTNET_VERSION: 10', r'DOTNETCORE\|10', r"'v10\.0'"]
 OBSOLETE = ['AddKeyedAzureTableClient(', 'AddKeyedAzureBlobClient(',
             'AddKeyedAzureQueueClient(', 'ConfigureTableServiceClient(']
 
@@ -144,8 +145,8 @@ def validate(root):
         project = ET.fromstring(texts[relative])
         frameworks = fields(project, 'TargetFramework')
         require(not fields(project, 'TargetFrameworks'), f'{relative}: TargetFrameworks is forbidden')
-        require(bool(frameworks) and all(f.text == 'net10.0' for f in frameworks),
-                f'{relative}: TargetFramework must be net10.0')
+        require(bool(frameworks) and all(f.text == 'net11.0' for f in frameworks),
+                f'{relative}: TargetFramework must be net11.0')
         if relative == PACKAGE:
             continue
         for reference in fields(project, 'PackageReference'):
@@ -167,9 +168,9 @@ def validate(root):
     require(isinstance(framework, dict), 'Dapr Framework must be an object')
     choices = framework.get('choices')
     require(isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict)
-            and choices[0].get('choice') == 'net10.0', 'Dapr Framework must have exactly one choice net10.0')
-    require(framework.get('defaultValue') == 'net10.0' and framework.get('replaces') == 'net10.0',
-            'Dapr Framework defaultValue and replaces must be net10.0')
+            and choices[0].get('choice') == 'net11.0', 'Dapr Framework must have exactly one choice net11.0')
+    require(framework.get('defaultValue') == 'net11.0' and framework.get('replaces') == 'net11.0',
+            'Dapr Framework defaultValue and replaces must be net11.0')
     print(f'V1-V8 checked: version {version}; {len(projects)} projects; '
           f'{sum(references.values())} Pure references; 2 template.json; 5 expected files; '
           f'{len(texts)} UTF-8 files; {banner_count} canonical banners; stale text and obsolete APIs absent.')
@@ -235,13 +236,15 @@ def self_test(root, script):
             ('second-version', PACKAGE, b'<Version>10.0.0</Version>', b'<Version>10.0.1</Version><Version>10.0.2</Version>', 'exactly one Version'),
             ('preview-reference', ORLEANS / 'OrleansSekiban.Domain/OrleansSekiban.Domain.csproj', b'Include="Sekiban.Pure" Version="10.0.0"', b'Include="Sekiban.Pure" Version="1.0.1-preview21"', r'stale pattern 1\.0\.1-preview'),
             ('orleans-reference', project, b'Include="Sekiban.Pure.Orleans" Version="10.0.0"', b'Include="Sekiban.Pure.Orleans" Version="10.0.1"', 'Sekiban.Pure reference version'),
-            ('net9-project', project, b'<TargetFramework>net10.0</TargetFramework>', b'<TargetFramework>net9.0</TargetFramework>', r'stale pattern net9\.0'),
-            ('net8-project', project, b'<TargetFramework>net10.0</TargetFramework>', b'<TargetFramework>net8.0</TargetFramework>', 'TargetFramework must be net10.0'),
-            ('plural-frameworks', project, b'<TargetFramework>net10.0</TargetFramework>', b'<TargetFrameworks>net10.0</TargetFrameworks>', 'TargetFrameworks is forbidden'),
-            ('net9-choice', METADATA[1], b'"choice": "net10.0"', b'"choice": "net9.0"', r'stale pattern net9\.0'),
-            ('second-choice', METADATA[1], b'"choice": "net10.0",', b'"choice": "net10.0"}, {"choice": "net8.0",', 'exactly one choice net10.0'),
-            ('old-docker-sdk', docker, b'dotnet/sdk:10.0', b'dotnet/sdk:9.0', r'stale pattern dotnet/(sdk|aspnet):9\.'),
-            ('old-bicep', bicep, b'DOTNETCORE|10.0', b'DOTNETCORE|9.0', r'stale pattern DOTNETCORE\|9'),
+            ('net9-project', project, b'<TargetFramework>net11.0</TargetFramework>', b'<TargetFramework>net9.0</TargetFramework>', r'stale pattern net9\.0'),
+            ('net8-project', project, b'<TargetFramework>net11.0</TargetFramework>', b'<TargetFramework>net8.0</TargetFramework>', 'TargetFramework must be net11.0'),
+            ('plural-frameworks', project, b'<TargetFramework>net11.0</TargetFramework>', b'<TargetFrameworks>net11.0</TargetFrameworks>', 'TargetFrameworks is forbidden'),
+            ('net9-choice', METADATA[1], b'"choice": "net11.0"', b'"choice": "net9.0"', r'stale pattern net9\.0'),
+            ('second-choice', METADATA[1], b'"choice": "net11.0",', b'"choice": "net11.0"}, {"choice": "net8.0",', 'exactly one choice net11.0'),
+            ('net10-docker', docker, b'dotnet/sdk:11.0', b'dotnet/sdk:10.0', r'stale pattern dotnet/(sdk|aspnet):10\.'),
+            ('net10-bicep', bicep, b'dotnet|11', b'DOTNETCORE|10.0', r'stale pattern DOTNETCORE\|10'),
+            ('old-docker-sdk', docker, b'dotnet/sdk:11.0', b'dotnet/sdk:9.0', r'stale pattern dotnet/(sdk|aspnet):9\.'),
+            ('old-bicep', bicep, b'dotnet|11', b'DOTNETCORE|9.0', r'stale pattern DOTNETCORE\|9'),
             ('readme-old-sdk', Path('README.md'), b'## Installation', b'## Requires .NET 9.0 SDK', r'stale pattern \.NET 9'),
             ('readme-old-sdk-pure', Path('README.md'), b'## Installation', b'## Requires .NET 9.0 SDK, see Sekiban.Pure 9.x', r'stale pattern \.NET 9'),
             ('stale-after-end', Path('README.md'), END + b'\n\n', END + b'\nRequires .NET 9.0 SDK\n', r'stale pattern \.NET 9'),
@@ -249,11 +252,11 @@ def self_test(root, script):
             ('second-banner', Path('README.md'), END + b'\n\n\n', END + b'\n' + banner + b'\n\n', 'expected exactly one policy banner'),
             ('missing-end', Path('README.md'), END, b'<!-- removed END -->', 'START without END'),
             ('missing-banner', Path('README.md'), banner, b'Banner removed.', 'expected exactly one policy banner'),
-            ('old-how', how, b'DOTNET_VERSION: 10.0.x', b'DOTNET_VERSION: 9.0.x', 'stale pattern DOTNET_VERSION: 9'),
+            ('old-how', how, b'DOTNET_VERSION: 11.0.x', b'DOTNET_VERSION: 9.0.x', 'stale pattern DOTNET_VERSION: 9'),
             ('obsolete-api', program, b'AddKeyedAzureTableServiceClient(', b'AddKeyedAzureTableClient(', 'obsolete call AddKeyedAzureTableClient('),
             ('deleted-template-json', METADATA[0], None, None, 'missing expected file'),
             ('non-utf8-markdown', Path('README.md'), b'## Installation', b'\xff\xfe', 'invalid UTF-8'),
-            ('nul-docker', docker, b'dotnet/sdk:10.0', b'dotnet/sdk:9.0\x00', r'stale pattern dotnet/(sdk|aspnet):9\.'),
+            ('nul-docker', docker, b'dotnet/sdk:11.0', b'dotnet/sdk:9.0\x00', r'stale pattern dotnet/(sdk|aspnet):9\.'),
         ]
         for name, relative, old, new, reason in cases:
             fixture = Path(temporary) / name

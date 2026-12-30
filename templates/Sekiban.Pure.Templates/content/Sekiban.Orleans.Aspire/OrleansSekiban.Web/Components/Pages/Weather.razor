@@ -379,13 +379,13 @@ else
     private async Task CloseModal()
     {
         forecastModel = new();
-        await JsRuntime.InvokeVoidAsync("DisplayAddModal", "hide");
+        await JsRuntime.InvokeModalAsync("DisplayAddModal", "hide");
     }
 
     private async Task OpenAddForecastModal()
     {
         forecastModel = new();
-        await JsRuntime.InvokeVoidAsync("DisplayAddModal", "show");
+        await JsRuntime.InvokeModalAsync("DisplayAddModal", "show");
     }
 
     private async Task OpenEditLocationModal(WeatherForecastQuery.WeatherForecastRecord forecast)
@@ -395,13 +395,13 @@ else
             WeatherForecastId = forecast.WeatherForecastId,
             NewLocation = forecast.Location
         };
-        await JsRuntime.InvokeVoidAsync("DisplayEditLocationModal", "show");
+        await JsRuntime.InvokeModalAsync("DisplayEditLocationModal", "show");
     }
 
     private async Task CloseEditLocationModal()
     {
         editLocationModel = new();
-        await JsRuntime.InvokeVoidAsync("DisplayEditLocationModal", "hide");
+        await JsRuntime.InvokeModalAsync("DisplayEditLocationModal", "hide");
     }
 
     private async Task HandleEditLocationSubmit()
@@ -413,7 +413,7 @@ else
                 editLocationModel.NewLocation!);
             await LoadForecasts(waitForSortableUniqueId: response.LastSortableUniqueId);
             
-            await JsRuntime.InvokeVoidAsync("DisplayEditLocationModal", "hide");
+            await JsRuntime.InvokeModalAsync("DisplayEditLocationModal", "hide");
         }
         catch (Exception ex)
         {
@@ -436,7 +436,7 @@ else
             
             // Reset form and close modal
             forecastModel = new WeatherForecastModel();
-            await JsRuntime.InvokeVoidAsync("DisplayAddModal", "hide");
+            await JsRuntime.InvokeModalAsync("DisplayAddModal", "hide");
         }
         catch (Exception ex)
         {

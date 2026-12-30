@@ -17,6 +17,8 @@ This package contains project templates for creating event sourcing applications
 dotnet new install Sekiban.Pure.Templates
 ```
 
+The generated projects target .NET 11, so you need the .NET 11 SDK. The templates 10.0.0 generate .NET 10 projects.
+
 ## Available Templates
 
 ### 1. Orleans Sekiban Aspire Template
@@ -95,7 +97,7 @@ var orleans = builder.AddOrleans("default")
 
 ## Dapr Template Configuration
 
-Status on .NET 10: the Dapr template restores, builds and passes its unit tests. It has not been run end to end against a Dapr runtime (placement service, scheduler and sidecars) for this version.
+Status on .NET 11: the Dapr template restores, builds and passes its unit tests. It has not been run end to end against a Dapr runtime (placement service, scheduler and sidecars) for this version.
 
 ### 1. Dapr Components
 
