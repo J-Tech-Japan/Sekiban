@@ -2,7 +2,7 @@
 
 Sekiban DCB (Dynamic Consistency Boundary) 向けの .NET Aspire + Orleans スターターテンプレートです。
 
-生成されるプロジェクトはすべて **.NET 11.0 (C# 15)** / **Aspire 17** / **Sekiban.Dcb 11.2.1** です。.NET 11 SDK が必要です。公開済みのテンプレート 11.2.1 は .NET 10 のプロジェクトを生成します。
+生成されるプロジェクトはすべて **.NET 11.0 (C# 15)** / **Aspire 17** / **Sekiban.Dcb 11.3.0** です。.NET 11 SDK が必要です。公開済みのテンプレート 11.2.1 は .NET 10 のプロジェクトを生成します。
 
 ## インストール
 
@@ -19,6 +19,8 @@ dotnet new install Sekiban.Dcb.Templates
 | `sekiban-dcb-orleans-aws` | WithoutResult (例外ベース) | DynamoDB | Amazon S3 | AWS |
 | `sekiban-dcb-decider` | WithoutResult (Decider パターン) | Cosmos DB / Postgres / SQLite | Azure Blob | Azure |
 | `sekiban-dcb-decider-aws` | WithoutResult (Decider パターン) | DynamoDB | Amazon S3 | AWS |
+
+Azure のテンプレートは、既定でイベントと Grain を Cosmos DB（サーバーレス）に保存し、ストリームに Event Hubs を使います。AppHost の `appsettings.json` の `Stack` で、イベントストアを PostgreSQL、Grain を Azure Storage、ストリームを Queue Storage に変更できます。ローカル実行ではエミュレーターを使い、ストリームはメモリー上で動きます。マテリアライズドビューは常に PostgreSQL に置きます。
 
 Decider の 2 つのテンプレートは、部屋・予約・承認・利用者の一覧をマテリアライズドビューから読みます。そのため、イベントストアの種類にかかわらず PostgreSQL が必要です。ログイン機能はなく、操作する利用者を画面で選びます。公開する前に、ログインを追加するか、接続元を制限してください。
 

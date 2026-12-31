@@ -75,7 +75,7 @@ var profileOption = new Option<string?>("--profile", "-P")
 // Database type option (shared across commands)
 var databaseOption = new Option<string?>("--database", "-d")
 {
-    Description = "Database type: postgres, cosmos or sqlite (defaults to Sekiban:Database config or DATABASE_TYPE env var)"
+    Description = "Database type: cosmos (default), postgres or sqlite (also Sekiban:Database config or DATABASE_TYPE env var)"
 };
 
 // Connection string option for Postgres
@@ -574,14 +574,14 @@ static void ListProfiles(IConfiguration configuration)
 // Helper to resolve database type
 static string ResolveDatabaseType(IConfiguration config, string? cliOption)
 {
-    // Priority: CLI option > Sekiban:Database > DATABASE_TYPE env > "postgres"
+    // Priority: CLI option > Sekiban:Database > DATABASE_TYPE env > "cosmos", the default of the AppHost
     var value = cliOption;
     if (string.IsNullOrEmpty(value))
         value = config["Sekiban:Database"];
     if (string.IsNullOrEmpty(value))
         value = config["DATABASE_TYPE"];
     if (string.IsNullOrEmpty(value))
-        return "postgres";
+        return "cosmos";
 
     return value.Trim().ToLowerInvariant() switch
     {
@@ -1758,6 +1758,25 @@ static async Task<int> ShowTagStateAsync(
     return 0;
 }
 
+// The emulator of a local run answers on this computer, and only in gateway mode. Null for an account in Azure.
+static CosmosClient? CreateCosmosEmulatorClient(string connectionString)
+{
+    var settings = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
+    if (!settings.TryGetValue("AccountEndpoint", out var endpoint) ||
+        !Uri.TryCreate(endpoint.ToString(), UriKind.Absolute, out var address) ||
+        !address.IsLoopback)
+    {
+        return null;
+    }
+
+    return new CosmosClient(connectionString, new CosmosClientOptions
+    {
+        ConnectionMode = ConnectionMode.Gateway,
+        LimitToEndpoint = true,
+        SerializerOptions = new CosmosSerializationOptions { PropertyNamingPolicy = CosmosPropertyNamingPolicy.CamelCase }
+    });
+}
+
 // readOnly (default): SQLite stores are opened read-only and never created, migrated or switched to WAL.
 // Only build and delete pass readOnly: false.
 static ServiceProvider BuildServices(
@@ -1808,7 +1827,10 @@ static ServiceProvider BuildServices(
         }
 
         // Register Cosmos DB services with options
-        var cosmosContext = new CosmosDbContext(connectionString, target.CosmosDatabaseName, options: cosmosOptions);
+        var emulator = CreateCosmosEmulatorClient(connectionString);
+        var cosmosContext = emulator is null
+            ? new CosmosDbContext(connectionString, target.CosmosDatabaseName, options: cosmosOptions)
+            : new CosmosDbContext(emulator, target.CosmosDatabaseName, options: cosmosOptions);
         services.AddSingleton(cosmosOptions);
 
         services.AddSingleton<ICosmosContainerResolver, DefaultCosmosContainerResolver>();

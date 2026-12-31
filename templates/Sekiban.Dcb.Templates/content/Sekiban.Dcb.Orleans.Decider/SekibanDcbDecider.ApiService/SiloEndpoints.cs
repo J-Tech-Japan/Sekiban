@@ -25,7 +25,10 @@ internal static class SiloEndpoints
 
         if (environment.IsDevelopment())
         {
-            return; // UseLocalhostClustering sets the endpoints.
+            // Always the same ports: a restarted silo replaces its old entry in the membership table.
+            silo.ConfigureEndpoints(
+                IPAddress.Loopback, EndpointOptions.DEFAULT_SILO_PORT, EndpointOptions.DEFAULT_GATEWAY_PORT);
+            return;
         }
 
         // Aspire opens the ports in Orleans:Endpoints for Azure Container Apps.
