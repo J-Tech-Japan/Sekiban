@@ -9,6 +9,8 @@ dotnet run --project SekibanDcbDeciderAws.AppHost --launch-profile http
 
 Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store and a PostgreSQL database for the materialized views.
 
+[DCB 11.3.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.en.md) makes an idle materialized view read the event store every 60 seconds instead of about every 5 seconds ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.ja.md)).
+
 [DCB 11.2.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.en.md) fixes bugs in commits, storage providers and materialized views ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.ja.md)).
 
 [DCB 11.2.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.en.md) adds projection status counters and replay from event history ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.ja.md)).
@@ -62,8 +64,9 @@ The connection string is `DcbMaterializedViewPostgres`. Without it, the API uses
 of Orleans, and creates it when it does not exist. Without any PostgreSQL server the API does not start.
 
 Weather shows two other ways to read: `/api/weatherforecast` comes from an in-memory projection, and
-`/api/weatherforecast-uwmv` from an unsafe window view. That view shows a new event at once, but it can miss an event
-that is committed after a later one, so the lists above do not use it.
+`/api/weatherforecast-uwmv` from an unsafe window view. That view shows an event as soon as it reads it, but it can miss an event
+that is committed after a later one, so the lists above do not use it. It asks for new events every
+5 seconds, because DynamoDB charges for each read: a new forecast can take that long to appear.
 
 ## Missed Orleans stream events
 

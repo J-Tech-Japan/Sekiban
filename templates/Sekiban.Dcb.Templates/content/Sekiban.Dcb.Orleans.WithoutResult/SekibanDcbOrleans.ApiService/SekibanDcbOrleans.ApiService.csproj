@@ -27,6 +27,8 @@
         <PackageReference Include="Microsoft.Orleans.Persistence.AzureStorage" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Persistence.Cosmos" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Persistence.Memory" Version="$(MicrosoftOrleansVersion)" />
+        <PackageReference Include="Microsoft.Orleans.Reminders.AzureStorage" Version="$(MicrosoftOrleansVersion)" />
+        <PackageReference Include="Microsoft.Orleans.Reminders.Cosmos" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Server" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Streaming" Version="$(MicrosoftOrleansVersion)" />
         <PackageReference Include="Microsoft.Orleans.Streaming.EventHubs" Version="$(MicrosoftOrleansVersion)" />

@@ -300,9 +300,12 @@ if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("DcbMat
     // Unsafe Window materialized view (v10.2.0) — safe/unsafe split read model
     // with automatic safe promotion. Shares the `DcbMaterializedViewPostgres`
     // database; the runtime owns DDL, catchup and promotion as a hosted service.
+    // The view has no notifications, it reads the event store again and again: every 5 seconds,
+    // because DynamoDB charges for each read. A new forecast can take that long to appear.
     builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
         builder.Configuration,
-        connectionStringName: "DcbMaterializedViewPostgres");
+        connectionStringName: "DcbMaterializedViewPostgres",
+        idleDelay: TimeSpan.FromSeconds(5));
 }
 
 // Map snake_case Postgres columns onto PascalCase row classes used by the materialized view endpoints.

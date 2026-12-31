@@ -4,10 +4,13 @@
 usage: azure-containers.py <publish output of one shape> <image tag of the API> [<page image>=<bicep name> ...]
 
 Two containers of the API must form one Orleans cluster: a command goes to the first, the query to the second.
-Only the addresses and credentials of storage and PostgreSQL are replaced, by Azurite and a PostgreSQL container.
+Only the addresses and credentials of the services are replaced, by Azurite, PostgreSQL and the emulators of Cosmos DB
+and Event Hubs. Every choice of Stack works. The containers in Cosmos DB are created as the deployment defines them,
+because the API does not create any there. That step needs the .NET SDK, and Bicep: BICEP is the command that compiles
+one file (default: az bicep build --file).
 This does not replace a deployment: managed identities, Key Vault and the network of Azure are not covered.
 """
-import json, pathlib, re, secrets, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+import json, os, pathlib, re, secrets, shlex, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
 
 RUN = "dcbazure-" + secrets.token_hex(3)
 SUBNET = "10.213.7"
@@ -17,6 +20,10 @@ KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr
 STORAGE = ("DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=" + KEY + ";" + ";".join(
     f"{service}Endpoint=http://{SUBNET}.10:{port}/devstoreaccount1"
     for service, port in (("Blob", 10000), ("Queue", 10001), ("Table", 10002))) + ";")
+# The published key of the Cosmos DB emulator.
+COSMOS_KEY = "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw=="
+EVENT_HUBS = (f"Endpoint=sb://{SUBNET}.13;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;"
+              "UseDevelopmentEmulator=true;EntityPath=")
 DROP = {"AZURE_CLIENT_ID", "AZURE_TOKEN_CREDENTIALS"}
 
 
@@ -39,6 +46,10 @@ def settings(output, name):
             value = f"Host={SUBNET}.11;Username=postgres;Password={PASSWORD};Database={name_of}"
         elif "azurestorage_outputs" in value:
             value = STORAGE
+        elif "sekibandcbcosmos_outputs" in value:
+            value = f"AccountEndpoint=http://{SUBNET}.12:8081/;AccountKey={COSMOS_KEY};"
+        elif "eventhubs_outputs" in value:
+            value = EVENT_HUBS + re.search(r"EntityPath=(\w+)", value)[1]
         elif "containerport" in value:
             value = "8080"
         elif "outputs_websitesuffix" in value or "default_domain" in value:
@@ -87,6 +98,36 @@ def wait(what, condition, seconds=180):
     raise RuntimeError(what)
 
 
+def start_cosmos(output):
+    url = run("cosmos", 12, ["mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest", "--protocol", "http"], {}, 8081)
+    wait("the Cosmos DB emulator is ready", lambda: call(url)[0] == 200)
+    with tempfile.TemporaryDirectory() as work:
+        template = pathlib.Path(work) / "cosmos.json"
+        bicep = pathlib.Path(output) / "SekibanDcbCosmos/SekibanDcbCosmos.bicep"
+        template.write_bytes(subprocess.run(
+            [*shlex.split(os.environ.get("BICEP", "az bicep build --file")), str(bicep), "--stdout"], check=True, capture_output=True).stdout)
+        project = pathlib.Path(__file__).resolve().parent.parent / "cosmos-containers"
+        print(subprocess.run(
+            ["dotnet", "run", "--project", str(project), "--", "create", str(template), f"AccountEndpoint={url}/;AccountKey={COSMOS_KEY};"],
+            check=True, capture_output=True, text=True).stdout.strip())
+
+
+def start_event_hubs(hub):
+    config = json.dumps({"UserConfig": {
+        "NamespaceConfig": [{"Type": "EventHub", "Name": "emulatorNs1", "Entities": [
+            {"Name": hub, "PartitionCount": "4", "ConsumerGroups": []}]}],
+        "LoggingConfig": {"Type": "File"}}})
+    with tempfile.TemporaryDirectory() as work:
+        (pathlib.Path(work) / "Config.json").write_text(config)
+        name = f"{RUN}-eventhubs"
+        docker("create", "--name", name, "--network", RUN, "--ip", f"{SUBNET}.13", "-e", "ACCEPT_EULA=Y",
+               "-e", f"BLOB_SERVER={SUBNET}.10", "-e", f"METADATA_SERVER={SUBNET}.10",
+               "mcr.microsoft.com/azure-messaging/eventhubs-emulator:2.2.1")
+        docker("cp", f"{work}/Config.json", f"{name}:/Eventhubs_Emulator/ConfigFiles/Config.json")
+        docker("start", name)
+    wait("the Event Hubs emulator is ready", lambda: "Successfully Up" in docker("logs", name))
+
+
 def check(output, api_image, pages):
     env = settings(output, "apiservice")
     app_service = "Microsoft.Web/sites" in (pathlib.Path(output) / "apiservice/apiservice.bicep").read_text()
@@ -101,10 +142,15 @@ def check(output, api_image, pages):
     for database in {re.search("Database=(.*)", v)[1] for v in env.values() if "Database=" in v}:
         docker("exec", f"{RUN}-postgres", "createdb", "-U", "postgres", database)
 
+    if "ConnectionStrings__SekibanDcbCosmos" in env:
+        start_cosmos(output)
+    if "ConnectionStrings__DcbOrleansEvents" in env:
+        start_event_hubs(env["ConnectionStrings__DcbOrleansEvents"].rsplit("=", 1)[1])
+
     apis = []
     for number, ip in ((1, 21), (2, 22)):
         extra = {"WEBSITE_PRIVATE_IP": f"{SUBNET}.{ip}", "WEBSITE_PRIVATE_PORTS": f"2{number}001,2{number}002"} if app_service else {}
-        # One after the other: a deployment starts with one replica, which creates the tables.
+        # One after the other: a deployment starts with one replica, which creates the tables of the views.
         apis.append(run(f"api{number}", ip, api_image, env | extra, 8080))
         wait(f"API {number} is healthy", lambda: call(apis[-1] + "/health")[0] == 200)
     wait("both silos are active in one cluster", lambda: re.search(

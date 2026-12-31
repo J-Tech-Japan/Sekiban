@@ -26,10 +26,12 @@ A full pass of all five templates takes about half a day. The Decider API script
 | `common/stop.sh` | Stop the AppHost and wait until its processes and the containers it created are gone. |
 | `common/collect-logs.sh` | Copy the ApiService / Web / WebNext output that Aspire captured, with a count of `fail:` / `crit:` lines. Run it before `stop.sh`. |
 | `common/process-env.sh` | Print an environment variable of a running process, for example the event store connection string the AppHost gave the ApiService. |
-| `common/exercise-cli.sh` | Every CLI command against the Postgres event store (Orleans, WithoutResult, Decider templates), with exit-code checks. |
+| `common/exercise-cli.sh` | Every CLI command against the Cosmos DB, Postgres or SQLite event store (Orleans, WithoutResult, Decider templates), with exit-code checks. |
 | `common/exercise-cli-aws.sh` | The CLI of the AWS templates (only `list`). |
-| `common/check-azure-output.py` | Azure templates: network and secret rules in the files that `aspire publish` writes. CI runs it. |
-| `common/azure-containers.py` | Azure templates: run the images of `aspire do build` with the published settings on local Docker, as a cluster of two API containers with the pages. |
+| `common/publish-azure.sh` | Azure templates: `aspire publish` for the choices of `Stack` and both shapes, the two checks below, and Bicep. CI runs it. |
+| `common/check-azure-output.py` | Azure templates: resource, network and secret rules in the files that `aspire publish` writes. |
+| `cosmos-containers` | Compares the Cosmos DB containers of a deployment with those the libraries create, or creates them in the emulator. |
+| `common/azure-containers.py` | Azure templates: run the images of `aspire do build` with the published settings on local Docker, as a cluster of two API containers with the pages. Works for every choice of `Stack`. |
 | `common/offload-check.sh`, `common/bulk-forecast.sh` | AWS templates: grow a projection snapshot past the DynamoDB item limit and check that it is offloaded to S3. |
 | `samples/exercise-api.sh`, `samples/persist-check.sh` | API and restart checks for `sekiban-dcb-orleans`, `sekiban-dcb-orleans-withoutresult`, `sekiban-dcb-orleans-aws`. |
 | `decider/exercise-api.sh`, `decider/persist-check.sh` | API and restart checks for `sekiban-dcb-decider`, `sekiban-dcb-decider-aws`. |
@@ -38,7 +40,7 @@ The scripts are bash. They run on macOS and Linux, and use `curl -q` so that a p
 
 ## Prerequisites
 
-- Docker, running and healthy. The AppHosts start Postgres, Azurite or LocalStack, and admin tools as containers.
+- Docker, running and healthy. The AppHosts start Postgres, the Cosmos DB emulator, Azurite or LocalStack, and admin tools as containers.
 - The .NET 11 SDK.
 - Node.js 20 or later and npm, for the Next.js pages (`WebNext`). The AppHost runs `npm install`
   and `next dev` itself.
@@ -108,7 +110,7 @@ $V/common/wait-healthy.sh http://localhost:5141
 $V/decider/exercise-api.sh http://localhost:5141 $R/api full; echo "API FAILS=$?"
 
 # CLI against the app's own event store
-CONN=$($V/common/process-env.sh 'VDecider.ApiService/bin/Debug/net11.0/VDecider.ApiService$' ConnectionStrings__DcbPostgres)
+CONN=$($V/common/process-env.sh 'VDecider.ApiService/bin/Debug/net11.0/VDecider.ApiService$' ConnectionStrings__SekibanDcbCosmos)   # ConnectionStrings__DcbPostgres with Stack__EventStore=postgres
 eval "$(tr ' ' '\n' < $R/api.ids | grep -E '^[A-Z0-9]+=' | sed 's/^/export /')"
 $V/common/exercise-cli.sh $A/VDecider.Cli/bin/Debug/net11.0/VDecider.Cli "$CONN" $R/cli $SID $FID $Q1 > $R/cli.log; echo "CLI FAILS=$?"
 
@@ -124,7 +126,7 @@ $V/common/collect-logs.sh $R/run2
 $V/common/stop.sh $R/apphost2.log.pid
 ```
 
-Always pass the connection explicitly to the CLI (`-d` with `-c` or `--sqlite-path`, as `exercise-cli.sh` does). A CLI started without it
+Always pass the connection explicitly to the CLI (`-d` with `--cosmos-connection-string`, `-c` or `--sqlite-path`, as `exercise-cli.sh` does). A CLI started without it
 falls back to its profile or user secrets, which can point at a real database.
 
 ### Per template
@@ -147,9 +149,12 @@ Development only. They have no login: the header `X-Acting-User` names the user 
 
 ### Storage variants (non-AWS templates)
 
-Repeat the run with environment variables set before `launch.sh`:
+Repeat the run with environment variables set before `launch.sh`. Remove the data volumes of the app first when the event
+store changes (see "Cleanup"): the stored grains and views belong to the old events.
 
-- `Orleans__UseInMemoryStreams=false`: Orleans streams on Azure Queues (Azurite). Run the API script in `full` mode.
+- `Stack__EventStore=postgres Stack__GrainStorage=azurestorage Stack__Stream=queue`: all alternatives. Repeat all steps.
+- `Orleans__UseInMemoryStreams=false`: Orleans streams on the emulator of `Stack__Stream` (Event Hubs, or Azurite with
+  `queue`). Run the API script in `full` mode.
 - `Sekiban__Database=sqlite`: SQLite event store (`events.db` in the ApiService directory). Run the API script in
   `subset` mode, run the CLI script with `sqlite:<path to events.db>` as the connection, restart once with the same
   setting and run the persist check, then delete the `events.db*` files.
@@ -198,7 +203,7 @@ in the browser console.
 ### Expected behaviour that looks like a failure
 
 - AWS templates keep no data across an AppHost restart: LocalStack community does not persist DynamoDB. Their persist
-  check fails by design; run it with `TRIES=3` to finish quickly. The non-AWS templates keep Postgres and Azurite data
+  check fails by design; run it with `TRIES=3` to finish quickly. The non-AWS templates keep Cosmos DB, Postgres and Azurite data
   in named volumes, so their persist check must pass.
 - Decider: holding a draft in an approval room without an `approvalRequestId` starts the approval flow (200).
 - Decider: room create/update and the test-data routes are admin-only (403 for a regular user).

@@ -10,6 +10,7 @@ using Azure.Core;
 using Azure.Provisioning;
 using Azure.Provisioning.AppContainers;
 using Azure.Provisioning.AppService;
+using Azure.Provisioning.EventHubs;
 using Azure.Provisioning.Network;
 using Azure.Provisioning.PrivateDns;
 using Azure.Provisioning.Resources;
@@ -31,11 +32,13 @@ internal sealed class AzureDeployment(
     private const string ApiOnContainerApps = "aca";
     private const string ApiOnAppService = "appservice-api";
     private static readonly string[] AppServicePlans = ["B1", "B2", "P0v3"];
+    private static readonly string[] EventHubsTiers = ["Basic", "Standard"];
 
     public static AzureDeployment Configure(
         IDistributedApplicationBuilder builder,
         IResourceBuilder<AzureStorageResource> storage,
         IResourceBuilder<AzurePostgresFlexibleServerResource> postgres,
+        Stack stack,
         IResourceBuilder<DotnetProjectResource> api)
     {
         var settings = builder.Configuration.GetSection("AzureDeployment");
@@ -52,8 +55,17 @@ internal sealed class AzureDeployment(
             .WithDelegatedSubnet(network.AddSubnet("container-apps", "10.0.0.0/23"));
         var privateEndpoints = network.AddSubnet("private-endpoints", "10.0.2.0/24");
 
-        // The database has no public address. Only this network reaches it.
+        // The databases have no public address. Only this network reaches them.
         privateEndpoints.AddPrivateEndpoint(postgres);
+        if (stack.Cosmos is { } cosmos)
+        {
+            privateEndpoints.AddPrivateEndpoint(cosmos);
+        }
+
+        if (stack.EventHubs is { } eventHubs)
+        {
+            ConfigureEventHubs(eventHubs, settings["EventHubsTier"] ?? EventHubsTiers[0], privateEndpoints);
+        }
 
         storage.ConfigureInfrastructure(infrastructure =>
             infrastructure.GetProvisionableResources().OfType<StorageAccount>().Single().Sku =
@@ -83,6 +95,37 @@ internal sealed class AzureDeployment(
         pages.WithComputeEnvironment(containerApps).PublishAsAzureContainerApp((_, app) => RestrictAccess(app));
 
     //#endif
+    private static void ConfigureEventHubs(
+        IResourceBuilder<AzureEventHubsResource> eventHubs,
+        string tier,
+        IResourceBuilder<AzureSubnetResource> privateEndpoints)
+    {
+        if (!EventHubsTiers.Contains(tier))
+        {
+            throw new InvalidOperationException(
+                $"AzureDeployment:EventHubsTier is '{tier}'. Use one of: {string.Join(", ", EventHubsTiers)}.");
+        }
+
+        // Basic has a public address and no private endpoint. Only the identity of the API gets access; keys are off.
+        if (tier == "Standard")
+        {
+            privateEndpoints.AddPrivateEndpoint(eventHubs);
+        }
+
+        eventHubs.ConfigureInfrastructure(infrastructure =>
+        {
+            infrastructure.GetProvisionableResources().OfType<EventHubsNamespace>().Single().Sku = new EventHubsSku
+            {
+                Name = tier == "Standard" ? EventHubsSkuName.Standard : EventHubsSkuName.Basic,
+                Tier = tier == "Standard" ? EventHubsSkuTier.Standard : EventHubsSkuTier.Basic,
+                Capacity = 1
+            };
+            // One day, the most that Basic keeps. A silo that was down longer reads the event store instead.
+            infrastructure.GetProvisionableResources().OfType<EventHub>().Single().RetentionDescription =
+                new RetentionDescription { CleanupPolicy = CleanupPolicyRetentionDescription.Delete, RetentionTimeInHours = 24 };
+        });
+    }
+
     private static void DeployApiToAppService(
         IDistributedApplicationBuilder builder,
         string plan,

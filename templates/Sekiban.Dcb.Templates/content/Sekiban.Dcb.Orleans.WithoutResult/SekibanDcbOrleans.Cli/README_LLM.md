@@ -1,7 +1,7 @@
 # SekibanDcbOrleans CLI (LLM Notes)
 
 This CLI is a maintenance tool for projections, tags, and events in a Sekiban DCB database.
-It supports PostgreSQL, Cosmos DB and SQLite (the `events.db` file the ApiService writes when it runs with `Sekiban:Database=sqlite`).
+It supports Cosmos DB (the default, like the AppHost), PostgreSQL (`Stack:EventStore=postgres` in the AppHost) and SQLite (the `events.db` file the ApiService writes when it runs with `Sekiban:Database=sqlite`).
 
 ## Quick Start
 
@@ -77,9 +77,9 @@ dotnet run -- status -P local
 ## Key Options
 
 - `-P, --profile` : Profile name from user secrets (`Profiles:<name>:...`)
-- `-d, --database` : `postgres`, `cosmos` or `sqlite`
+- `-d, --database` : `cosmos` (default), `postgres` or `sqlite`
 - `-c, --connection-string` : PostgreSQL connection string
-- `--cosmos-connection-string` : Cosmos DB connection string
+- `--cosmos-connection-string` : Cosmos DB connection string. For a local run copy `ConnectionStrings__SekibanDcbCosmos` of the API from the Aspire dashboard; the port of the emulator changes with every start
 - `--cosmos-database` : Cosmos database name
 - `--sqlite-path` : SQLite event store file (for `-d sqlite`). It must already contain the `dcb_events` table. All commands except `build` and `delete` open it read-only and never create, migrate or switch it to WAL. The path must not contain `;`, `=` or quotes for any command, because the Sekiban SQLite stores put it into a connection string
 - `-p, --projector` : Projector name. For `build` it must be a registered multi-projector (see `list`); `save` / `delete` / `projection` also accept a name that only exists in stored states (e.g. a renamed projector); for `tag-state` it is a tag projector and is auto-detected from the tag group when omitted

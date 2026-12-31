@@ -27,7 +27,7 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 | Container Hosting | Container Apps / App Service | ECS Fargate |
 | Event Store | Postgres / Cosmos DB | DynamoDB |
 | Orleans Clustering | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
-| Orleans Streams | Azure Queue | Amazon SQS |
+| Orleans Streams | Event Hubs / Azure Queue | Amazon SQS |
 | Snapshots | Azure Blob Storage | Amazon S3 |
 | CDN | Azure CDN | CloudFront |
 
@@ -43,29 +43,31 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 ## Azure Deployment
 
 The Azure templates deploy with `aspire deploy`: the AppHost of the generated project describes the Azure resources
-(`AzureDeployment.cs`). The API runs on Container Apps or on App Service, the pages run on Container Apps, and
-PostgreSQL holds the events. The README of the generated project has the steps. The rest of this section is for a
-deployment that you write yourself.
+(`AzureDeployment.cs`). The API runs on Container Apps or on App Service, and the pages run on Container Apps. By
+default serverless Cosmos DB holds the events and the grains, and Event Hubs carries the stream. `Stack` in the
+settings of the AppHost changes this to PostgreSQL, Azure Storage and Queue Storage. The materialized views are in
+PostgreSQL. The API uses a managed identity; Cosmos DB, Event Hubs and Storage accept no keys. The README of the
+generated project has the steps. The part "Infrastructure" is for a deployment that you write yourself.
 
 ### Infrastructure
 
 - **Orleans Cluster** – Deploy silos behind a load balancer. Use Azure App Service, AKS, or container orchestrators.
 - **Event Store** – Managed Postgres (Azure Database for PostgreSQL Flexible Server) or Cosmos DB.
-- **Azure Storage** – Tables (clustering), Queues (streams), Blobs (grain state + snapshots).
+- **Streams** – Event Hubs, with checkpoints in Azure Table storage, or Queue Storage.
+- **Azure Storage** – Blobs (snapshots); also Tables (clustering), Queues (streams) and Blobs (grain state) without Cosmos DB and Event Hubs.
 - **Redis** (optional) – For caching API responses or storing session state if you run Blazor Server at scale.
 
 ### Configuration
 
+`appsettings.json` of the AppHost in the Azure templates, with the defaults:
+
 ```json
 {
-  "Sekiban": {
-    "Database": "postgres"
-  },
-  "ConnectionStrings": {
-    "SekibanDcb": "Host=...;Database=...;Username=...;Password=..."
-  },
-  "ORLEANS_CLUSTERING_TYPE": "azuretable",
-  "ORLEANS_GRAIN_DEFAULT_TYPE": "blob"
+  "Stack": {
+    "EventStore": "cosmos",
+    "GrainStorage": "cosmos",
+    "Stream": "eventhubs"
+  }
 }
 ```
 
@@ -120,7 +122,7 @@ cp lib/config/dev.sample.json lib/config/dev.json
 - Enable OpenTelemetry exporters (e.g., Azure Monitor, Grafana Tempo).
 - Log `ExecutionResult` at Information level to track command throughput and conflicts.
 - Surface health endpoints (`/health`) for readiness/liveness probes.
-- Monitor queue depths for Azure Queue streams and RU consumption for Cosmos.
+- Monitor consumer lag for Event Hubs, queue depths for Azure Queue streams and RU consumption for Cosmos.
 
 ## Scaling Guidance
 

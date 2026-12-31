@@ -38,8 +38,8 @@ generate .NET 10 projects with Blazor pages and have no `--Frontend` option. The
 
 The template provisions:
 
-- Orleans silo + Aspire AppHost preconfigured for Azure Queue streams
-- PostgreSQL container (with migrations project) and Cosmos DB option toggles
+- Orleans silo + Aspire AppHost, with memory streams locally and Event Hubs or Azure Queue streams in Azure
+- Cosmos DB for events and grains (the emulator locally), or PostgreSQL and Azure Storage; PostgreSQL for the materialized views
 - API service exposing command/query endpoints
 - Pages in React (Next.js, the default) or Blazor Server. The browser calls only the server of the pages, which calls the API
 - ServiceDefaults project for health checks, logging, and OpenTelemetry

@@ -41,7 +41,7 @@ Orleans 10.4.2 also brings `Microsoft.Orleans.Analyzers` and `Microsoft.Orleans.
 | Event Store | Postgres / Cosmos DB | DynamoDB |
 | Snapshot Storage | Azure Blob Storage | Amazon S3 |
 | Orleans Clustering | Azure Table / Cosmos DB | RDS PostgreSQL |
-| Orleans Streams | Azure Queue | Amazon SQS |
+| Orleans Streams | Event Hubs / Azure Queue | Amazon SQS |
 
 ---
 
@@ -1231,10 +1231,10 @@ Sekiban commits to the event store before publishing to the stream. The process 
 
 ### 3. Persist both streams and PubSubStore
 
-In production, use persistent streams with a persistent `PubSubStore` for subscription metadata. The Orleans and Decider templates switch both to memory together. For example, set `Orleans:UseInMemoryStreams=false` and `ORLEANS_GRAIN_DEFAULT_TYPE=table` in the Orleans API template. Both examples then use `AddAzureTableGrainStorage` for `PubSubStore` with the `DcbOrleansGrainTable` connection string.
+In production, use persistent streams with a persistent `PubSubStore` for subscription metadata. The Azure templates switch both to memory together in a local run, unless `Orleans:UseInMemoryStreams=false` is set in the AppHost. Otherwise `PubSubStore` is in the grain storage that `Stack:GrainStorage` chooses (`cosmos` or `azurestorage`).
 
-- **Azure Queue** — Set `ORLEANS_QUEUE_TYPE=azurequeue` and supply the `DcbOrleansQueue` connection string for `AddAzureQueueStreams`.
-- **Event Hubs** — Set `ORLEANS_QUEUE_TYPE=eventhub` and `ORLEANS_QUEUE_EVENTHUB_NAME`. Supply the `OrleansEventHub` connection string for `AddEventHubStreams`. Its `UseAzureTableCheckpointer` also uses `DcbOrleansGrainTable`. Stream checkpoints and `PubSubStore` are separate registrations.
+- **Azure Queue** — `Stack:Stream=queue`. The AppHost supplies the `DcbOrleansStreamQueue` connection for `AddAzureQueueStreams`.
+- **Event Hubs** — `Stack:Stream=eventhubs` (default). The AppHost supplies the `DcbOrleansEvents` connection for `AddEventHubStreams`, and `DcbOrleansStreamCheckpoints` for its `UseAzureTableCheckpointer`. Stream checkpoints and `PubSubStore` are separate registrations.
 
 ### 4. Tune the fallback check
 

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../content/Sekiban.Dcb.Orleans.Decider/SekibanDcbTemplateVersion.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- From the Directory.Build.props of the repository. This program is not published. -->
+    <PackageReference Remove="Microsoft.SourceLink.GitHub" />
+    <PackageReference Include="Microsoft.Orleans.Clustering.Cosmos" Version="$(MicrosoftOrleansVersion)" />
+    <PackageReference Include="Microsoft.Orleans.Persistence.Cosmos" Version="$(MicrosoftOrleansVersion)" />
+    <PackageReference Include="Microsoft.Orleans.Reminders.Cosmos" Version="$(MicrosoftOrleansVersion)" />
+    <PackageReference Include="Microsoft.Orleans.Server" Version="$(MicrosoftOrleansVersion)" />
+    <PackageReference Include="Sekiban.Dcb.CosmosDb" Version="$(SekibanDcbVersion)" />
+  </ItemGroup>
+</Project>

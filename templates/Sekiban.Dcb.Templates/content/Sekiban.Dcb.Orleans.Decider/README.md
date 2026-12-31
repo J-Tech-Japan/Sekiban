@@ -7,7 +7,9 @@ dotnet build SekibanDcbDecider.slnx
 dotnet run --project SekibanDcbDecider.AppHost --launch-profile http
 ```
 
-Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store and a PostgreSQL database for the materialized views.
+Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store (the emulator of Cosmos DB by default) and a PostgreSQL database for the materialized views.
+
+[DCB 11.3.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.en.md) makes an idle materialized view read the event store every 60 seconds instead of about every 5 seconds ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.ja.md)).
 
 [DCB 11.2.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.en.md) fixes bugs in commits, storage providers and materialized views ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.ja.md)).
 
@@ -62,7 +64,7 @@ The connection string is `DcbMaterializedViewPostgres`. Without it, the API uses
 of the event store, and creates it when it does not exist. Without any PostgreSQL server the API does not start.
 
 Weather shows two other ways to read: `/api/weatherforecast` comes from an in-memory projection, and
-`/api/weatherforecast-uwmv` from an unsafe window view. That view shows a new event at once, but it can miss an event
+`/api/weatherforecast-uwmv` from an unsafe window view. That view shows an event as soon as it reads it, but it can miss an event
 that is committed after a later one, so the lists above do not use it.
 
 ## Missed Orleans stream events
@@ -87,7 +89,7 @@ and [unsafe-window `Erase`](https://github.com/J-Tech-Japan/Sekiban/blob/main/do
 
 ## Development settings
 
-Debug event inspection and projection persist, deactivate, refresh, snapshot and overwrite-version routes exist only in Development. The browser calls only the server of the pages, and that server calls the API, so the API allows no other origin (no CORS). Add CORS when a page on another origin must call the API itself. Local streams use memory; they do not guarantee durable delivery on restart.
+Debug event inspection and projection persist, deactivate, refresh, snapshot and overwrite-version routes exist only in Development. The browser calls only the server of the pages, and that server calls the API, so the API allows no other origin (no CORS). Add CORS when a page on another origin must call the API itself.
 
 <!--#if (react) -->
 The AppHost runs WebNext with `next dev`. Its server uses `NODE_ENV` to gate the test-data controls and rejects test-data procedures outside development. The test-data API routes exist only in Development.
@@ -98,7 +100,21 @@ The dashboard shows the test-data button only in Development. The test-data API 
 
 Meeting-room rules: only the organizer or an administrator can hold, cancel or reschedule a reservation. An administrator is exempt from the booking window and the monthly limit. Cancelled reservations still count toward the monthly limit. Holding a draft uses the draft's room; for a room that requires approval the hold starts the approval request itself (an explicit `approvalRequestId` must be a pending request for the same reservation).
 
-`Orleans:UseInMemoryStreams` selects memory streams locally. A deployed application uses Azure Queue streams with a persistent PubSubStore.
+## Event store, grains and streams
+
+The section `Stack` in `appsettings.json` of the AppHost chooses the services, for local runs and for the deployment:
+
+| Setting | Default | Alternative |
+|---|---|---|
+| `EventStore` | `cosmos` | `postgres` |
+| `GrainStorage` (grains, clustering, reminders) | `cosmos` | `azurestorage` |
+| `Stream` | `eventhubs` | `queue` (Azure Queue Storage) |
+
+The materialized views are always in PostgreSQL, and large snapshots in Blob storage. A local run starts only the services it needs, in containers. Their data survives a restart of the AppHost. The choice does not move data. When you change `EventStore`, start with empty stores, because the stored grains and views belong to the old events: locally, stop the AppHost and remove the volumes of the application (`docker volume ls`).
+
+Local streams stay in the memory of the API and do not guarantee delivery on restart. `Orleans:UseInMemoryStreams=false` in the settings of the AppHost uses the emulator of the chosen `Stream` instead.
+
+With Cosmos DB, the weather list `/api/weatherforecast-uwmv` asks for new events every 5 seconds instead of every second, because each read costs money. A new forecast can take that long to appear.
 
 ## Deploy to Azure
 
@@ -126,8 +142,11 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 - `AppServicePlan` is used with `appservice-api` only: `B1` (default), `B2` or `P0v3`. A Basic plan has at most three instances and no autoscaling. Use `B2` or `P0v3` when the API needs more memory.
 - `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
 - Only the application with the pages has a public address. The API is reached inside the virtual network.
-- PostgreSQL holds the events and the materialized views, and is reached only through a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role, which the API has through its managed identity.
-- The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`, and look at the prices of the resources before you deploy.
+- `EventHubsTier` is `Basic` (default) or `Standard`. Event Hubs keeps an event for one day. In `Basic` it has a public address; in `Standard` it is reached only through a private endpoint.
+- Cosmos DB and PostgreSQL are reached only through private endpoints. Cosmos DB, Event Hubs and the storage account accept no keys: the API has roles through its managed identity. The password of PostgreSQL is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role.
+- The deployment creates the containers in Cosmos DB (`CosmosContainers.cs`), because an identity cannot create them. Add a container of your own there.
+- The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`.
+- Cosmos DB is serverless: it costs per request and per stored gigabyte, and also while nobody uses the application, because the silos and the views keep reading. Event Hubs costs per hour, private endpoints too, and `Standard` more than `Basic`. PostgreSQL costs per hour even when it holds only the views. Look at the prices of the resources before you deploy.
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
 ## Before production

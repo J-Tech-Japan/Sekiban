@@ -64,6 +64,7 @@ internal static class Program
                     ValidateStatusCompositionSurface(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
                     ValidateCasAbsence(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
                     ValidateNextJsCopies(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
+                    ValidateAzureCopies(Path.Combine(repoRoot, "templates", "Sekiban.Dcb.Templates", "content"));
                     ValidateDocs(repoRoot, requireContributing: true, expectedVersion);
                     ValidateWorkflowSurface(repoRoot);
                     break;
@@ -466,6 +467,41 @@ internal static class Program
                 .ToArray();
             Assert(expected.Count > 0 && different.Length == 0,
                 $"The Next.js applications of {referenceRoot} and {root} must be equal. Different: {string.Join(", ", different)}.");
+        }
+    }
+
+    /// <summary>
+    ///     The Azure templates have the same storage, stream and deployment code. The AWS templates have none of it.
+    /// </summary>
+    private static void ValidateAzureCopies(string templateRoot)
+    {
+        string[] shared =
+        [
+            "AppHost/AzureDeployment.cs", "AppHost/CosmosContainers.cs", "AppHost/Stack.cs", "ApiService/SiloEndpoints.cs",
+            "ApiService/SiloStorage.cs"
+        ];
+
+        var roots = Templates.Select(template => template.Root).Where(root => !root.EndsWith(".Aws", StringComparison.Ordinal)).ToArray();
+        Assert(roots.Length == 3, $"Expected three Azure templates, found: {string.Join(", ", roots)}.");
+        foreach (var file in shared)
+        {
+            var different = roots.Where(root => Read(root, file) != Read(roots[0], file)).ToArray();
+            Assert(different.Length == 0, $"{file} must be equal to the one of {roots[0]}. Different: {string.Join(", ", different)}.");
+        }
+
+        foreach (var file in roots.SelectMany(root => Directory.EnumerateFiles(Path.Combine(templateRoot, root), "*.cs", SearchOption.AllDirectories)))
+        {
+            Assert(!File.ReadAllText(file).Contains("DcbOrleansQueue", StringComparison.Ordinal), $"{file} has the removed stream provider.");
+        }
+
+        string Read(string root, string file)
+        {
+            var parts = file.Split('/');
+            var project = Directory.EnumerateDirectories(Path.Combine(templateRoot, root), "*." + parts[0]).Single();
+            var prefix = Path.GetFileName(project)[..^(parts[0].Length + 1)];
+            return File.ReadAllText(Path.Combine(project, parts[1]))
+                .Replace(prefix, "ProjectName", StringComparison.Ordinal)
+                .ReplaceLineEndings("\n");
         }
     }
 

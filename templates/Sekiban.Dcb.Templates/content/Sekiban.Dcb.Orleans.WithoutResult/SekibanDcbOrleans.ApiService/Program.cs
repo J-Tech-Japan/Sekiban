@@ -1,7 +1,5 @@
 using Sekiban.Dcb.Orleans.ServiceId;
-using Azure.Storage.Queues;
 using SekibanDcbOrleans.ApiService;
-using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +11,7 @@ using Dcb.Domain.WithoutResult.Student;
 using Dcb.Domain.WithoutResult.Weather;
 using DcbOrleans.WithoutResult.ApiService.Exceptions;
 using Microsoft.AspNetCore.Mvc;
-using Orleans.Configuration;
+using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Logging;
 using Orleans.Storage;
 using Scalar.AspNetCore;
@@ -70,384 +68,19 @@ builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
-// Configuration switches for Orleans
-var cfgClustering = (builder.Configuration["ORLEANS_CLUSTERING_TYPE"] ?? "").ToLower();
-var cfgGrainDefault = builder.Configuration["ORLEANS_GRAIN_DEFAULT_TYPE"]?.ToLower() ?? "blob";
-
-// Add Azure Storage clients for Orleans (conditionally based on configuration)
-// Table client for clustering - only when NOT using Cosmos
-if (cfgClustering != "cosmos")
-    builder.AddKeyedAzureTableServiceClient("DcbOrleansClusteringTable");
-
-// Blob storage for grain state - only when NOT using Cosmos
-if (cfgGrainDefault != "cosmos")
-    builder.AddKeyedAzureBlobServiceClient("DcbOrleansGrainState");
-
-// Table client for grain storage - only when NOT using Cosmos
-if (cfgGrainDefault != "cosmos")
-    builder.AddKeyedAzureTableServiceClient("DcbOrleansGrainTable");
-
-// Always register blob storage for snapshot offloading
+// Blob storage for large snapshots
 builder.AddKeyedAzureBlobServiceClient("MultiProjectionOffload");
+SiloStorage.AddClients(builder);
 
-// Queue client for Orleans streaming - required even when using in-memory streams
-// because Orleans options logging will attempt to resolve QueueServiceClient
-builder.AddKeyedAzureQueueServiceClient("DcbOrleansQueue");
+// The event store, chosen by the AppHost
+var databaseType = builder.Configuration["Sekiban:Database"];
 
-// Add Cosmos DB client for Orleans (if using Cosmos for clustering or grain storage)
-if (cfgClustering == "cosmos" || cfgGrainDefault == "cosmos")
-{
-    builder.AddAzureCosmosClient("OrleansCosmos");
-}
-
-var databaseType = builder.Configuration.GetSection("Sekiban").GetValue<string>("Database")?.ToLower();
-
-// Configure Orleans
 builder.UseOrleans(config =>
 {
     // Restoring a large multi-projection snapshot can take longer than the default 30 s activation timeout.
     config.Configure<Orleans.Configuration.GrainCollectionOptions>(options => options.ActivationTimeout = TimeSpan.FromMinutes(5));
-    if (builder.Environment.IsDevelopment())
-    {
-        config.UseLocalhostClustering();
-    }
-    else
-    {
-        if ((builder.Configuration["ORLEANS_CLUSTERING_TYPE"] ?? "").ToLower() == "cosmos")
-        {
-            var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                   throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-            config.UseCosmosClustering(options =>
-            {
-                options.ConfigureCosmosClient(connectionString);
-                // this can be enabled if you use Provisioning 
-                // options.IsResourceCreationEnabled = true;
-            });
-        }
-    }
-
-    var useInMemoryStreams = builder.Configuration.GetValue<bool>("Orleans:UseInMemoryStreams");
-    if (useInMemoryStreams)
-    {
-        config.AddMemoryStreams("EventStreamProvider", configurator =>
-        {
-            configurator.ConfigurePartitioning(8);
-            configurator.ConfigurePullingAgent(options =>
-            {
-                options.Configure(opt =>
-                {
-                    opt.GetQueueMsgsTimerPeriod = TimeSpan.FromMilliseconds(100);
-                    opt.BatchContainerBatchSize = 100;
-                });
-            });
-        });
-        config.AddMemoryStreams("DcbOrleansQueue", configurator =>
-        {
-            configurator.ConfigurePartitioning(8);
-            configurator.ConfigurePullingAgent(options =>
-            {
-                options.Configure(opt =>
-                {
-                    opt.GetQueueMsgsTimerPeriod = TimeSpan.FromMilliseconds(100);
-                    opt.BatchContainerBatchSize = 100;
-                });
-            });
-        });
-        config.AddMemoryGrainStorage("PubSubStore");
-    }
-    else
-    {
-        if ((builder.Configuration["ORLEANS_QUEUE_TYPE"] ?? "").ToLower() == "eventhub")
-        {
-            config.AddEventHubStreams(
-                "EventStreamProvider",
-                configurator =>
-                {
-                    // Existing Event Hub connection settings
-                    configurator.ConfigureEventHub(ob => ob.Configure(options =>
-                    {
-                        options.ConfigureEventHubConnection(
-                            builder.Configuration.GetConnectionString("OrleansEventHub") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:OrleansEventHub is missing."),
-                            builder.Configuration["ORLEANS_QUEUE_EVENTHUB_NAME"] ??
-                                throw new InvalidOperationException("Required setting ORLEANS_QUEUE_EVENTHUB_NAME is missing."),
-                            "$Default");
-                    }));
-                    // 🔑 NEW –‑ tell Orleans where to persist checkpoints
-                    configurator.UseAzureTableCheckpointer(ob => ob.Configure(cp =>
-                    {
-                        cp.TableName = "EventHubCheckpointsEventStreamsProvider"; // any table name you like
-                        cp.PersistInterval = TimeSpan.FromSeconds(10); // write frequency
-                        cp.TableServiceClient = new TableServiceClient(
-                            builder.Configuration.GetConnectionString("DcbOrleansGrainTable") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:DcbOrleansGrainTable is missing."));
-                    }));
-                });
-            config.AddEventHubStreams(
-                "DcbOrleansQueue",
-                configurator =>
-                {
-                    // Existing Event Hub connection settings
-                    configurator.ConfigureEventHub(ob => ob.Configure(options =>
-                    {
-                        options.ConfigureEventHubConnection(
-                            builder.Configuration.GetConnectionString("OrleansEventHub") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:OrleansEventHub is missing."),
-                            builder.Configuration["ORLEANS_QUEUE_EVENTHUB_NAME"] ??
-                                throw new InvalidOperationException("Required setting ORLEANS_QUEUE_EVENTHUB_NAME is missing."),
-                            "$Default");
-                    }));
-
-                    // 🔑 NEW –‑ tell Orleans where to persist checkpoints
-                    configurator.UseAzureTableCheckpointer(ob => ob.Configure(cp =>
-                    {
-                        cp.TableName = "EventHubCheckpointsOrleansSekibanQueue"; // any table name you like
-                        cp.PersistInterval = TimeSpan.FromSeconds(10); // write frequency
-                        cp.TableServiceClient = new TableServiceClient(
-                            builder.Configuration.GetConnectionString("DcbOrleansGrainTable") ??
-                                throw new InvalidOperationException("Required setting ConnectionStrings:DcbOrleansGrainTable is missing."));
-                    }));
-
-                    // …your cache, queue‑mapper, pulling‑agent settings remain unchanged …
-                });
-        }
-        else
-        {
-            config.AddAzureQueueStreams(
-                "EventStreamProvider",
-                options =>
-                {
-                    options.Configure<IServiceProvider>((queueOptions, sp) =>
-                    {
-                        queueOptions.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue") ??
-                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansQueue was not resolved.");
-                        queueOptions.QueueNames =
-                        [
-                            "dcborleans-eventstreamprovider-0",
-                            "dcborleans-eventstreamprovider-1",
-                            "dcborleans-eventstreamprovider-2"
-                        ];
-                        queueOptions.MessageVisibilityTimeout = TimeSpan.FromMinutes(2);
-                    });
-                });
-            config.ConfigureServices(services =>
-            {
-                services.Configure<HashRingStreamQueueMapperOptions>(
-                    "EventStreamProvider",
-                    o => o.TotalQueueCount = 3);
-                services.Configure<StreamPullingAgentOptions>(
-                    "EventStreamProvider",
-                    opt =>
-                    {
-                        opt.GetQueueMsgsTimerPeriod = TimeSpan.FromMilliseconds(1000);
-                        opt.BatchContainerBatchSize = 256;
-                        opt.StreamInactivityPeriod = TimeSpan.FromMinutes(10);
-                    });
-            });
-            config.AddAzureQueueStreams(
-                "DcbOrleansQueue",
-                options =>
-                {
-                    options.Configure<IServiceProvider>((queueOptions, sp) =>
-                    {
-                        queueOptions.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue") ??
-                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansQueue was not resolved.");
-                        queueOptions.QueueNames =
-                        [
-                            "dcborleans-queue-0",
-                            "dcborleans-queue-1",
-                            "dcborleans-queue-2"
-                        ];
-                        queueOptions.MessageVisibilityTimeout = TimeSpan.FromMinutes(2);
-                    });
-                });
-            config.ConfigureServices(services =>
-            {
-                services.Configure<HashRingStreamQueueMapperOptions>(
-                    "DcbOrleansQueue",
-                    o => o.TotalQueueCount = 3);
-                services.Configure<StreamPullingAgentOptions>(
-                    "DcbOrleansQueue",
-                    opt =>
-                    {
-                        opt.GetQueueMsgsTimerPeriod = TimeSpan.FromMilliseconds(1000);
-                        opt.BatchContainerBatchSize = 256;
-                        opt.StreamInactivityPeriod = TimeSpan.FromMinutes(10);
-                    });
-            });
-        }
-    }
-
-    // Configure grain storage providers
-    if (cfgGrainDefault == "cosmos")
-    {
-        config.AddCosmosGrainStorageAsDefault(options =>
-        {
-            var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                   throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-            options.ConfigureCosmosClient(connectionString);
-            options.IsResourceCreationEnabled = true;
-        });
-    }
-    else
-    {
-        // Default storage using Azure Blob Storage
-        config.AddAzureBlobGrainStorageAsDefault(options =>
-        {
-            options.Configure<IServiceProvider>((opt, sp) =>
-            {
-                opt.BlobServiceClient = sp.GetKeyedService<BlobServiceClient>("DcbOrleansGrainState") ??
-                    throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansGrainState was not resolved.");
-                opt.ContainerName = "sekiban-grainstate"; // 明示コンテナ
-            });
-        });
-    }
-
-    // OrleansStorage provider for MultiProjectionGrain
-    if (cfgGrainDefault == "cosmos")
-    {
-        config.AddCosmosGrainStorage(
-            "OrleansStorage",
-            options =>
-            {
-                var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                       throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-                options.ConfigureCosmosClient(connectionString);
-                options.IsResourceCreationEnabled = true;
-            });
-    }
-    else
-    {
-        config.AddAzureBlobGrainStorage(
-            "OrleansStorage",
-            options =>
-            {
-                options.Configure<IServiceProvider>((opt, sp) =>
-                {
-                    opt.BlobServiceClient = sp.GetKeyedService<BlobServiceClient>("DcbOrleansGrainState") ??
-                        throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansGrainState was not resolved.");
-                    opt.ContainerName = "sekiban-grainstate";
-                });
-            });
-    }
-
-    // Additional named storage providers
-    if (cfgGrainDefault == "cosmos")
-    {
-        config.AddCosmosGrainStorage(
-            "dcb-orleans-queue",
-            options =>
-            {
-                var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                       throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-                options.ConfigureCosmosClient(connectionString);
-                options.IsResourceCreationEnabled = true;
-            });
-    }
-    else
-    {
-        config.AddAzureBlobGrainStorage(
-            "dcb-orleans-queue",
-            options =>
-            {
-                options.Configure<IServiceProvider>((opt, sp) =>
-                {
-                    opt.BlobServiceClient = sp.GetKeyedService<BlobServiceClient>("DcbOrleansGrainState") ??
-                        throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansGrainState was not resolved.");
-                    opt.ContainerName = "sekiban-grainstate";
-                });
-            });
-    }
-
-    if (cfgGrainDefault == "cosmos")
-    {
-        config.AddCosmosGrainStorage(
-            "DcbOrleansGrainTable",
-            options =>
-            {
-                var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                       throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-                options.ConfigureCosmosClient(connectionString);
-                options.IsResourceCreationEnabled = true;
-            });
-    }
-    else
-    {
-        config.AddAzureTableGrainStorage(
-            "DcbOrleansGrainTable",
-            options =>
-            {
-                options.Configure<IServiceProvider>((opt, sp) =>
-                {
-                    opt.TableServiceClient = sp.GetKeyedService<TableServiceClient>("DcbOrleansGrainTable") ??
-                        throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansGrainTable was not resolved.");
-                });
-            });
-    }
-
-    // Add grain storage for PubSub (used by Orleans streaming) - only for Azure Queue Streams
-    if (!useInMemoryStreams)
-    {
-        if (cfgGrainDefault == "cosmos")
-        {
-            config.AddCosmosGrainStorage(
-                "PubSubStore",
-                options =>
-                {
-                    var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                           throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-                    options.ConfigureCosmosClient(connectionString);
-                    options.IsResourceCreationEnabled = true;
-                });
-        }
-        else
-        {
-            config.AddAzureTableGrainStorage(
-                "PubSubStore",
-                options =>
-                {
-                    options.Configure<IServiceProvider>((opt, sp) =>
-                    {
-                        opt.TableServiceClient = sp.GetKeyedService<TableServiceClient>("DcbOrleansGrainTable") ??
-                            throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansGrainTable was not resolved.");
-                        opt.GrainStorageSerializer = sp.GetRequiredService<NewtonsoftJsonDcbOrleansSerializer>();
-                    });
-                    options.Configure<IGrainStorageSerializer>((op, serializer) => op.GrainStorageSerializer = serializer);
-                });
-        }
-    }
-
-    // Add grain storage for the stream provider
-    if (cfgGrainDefault == "cosmos")
-    {
-        config.AddCosmosGrainStorage(
-            "EventStreamProvider",
-            options =>
-            {
-                var connectionString = builder.Configuration.GetConnectionString("OrleansCosmos") ??
-                                       throw new InvalidOperationException("Required setting ConnectionStrings:OrleansCosmos is missing.");
-                options.ConfigureCosmosClient(connectionString);
-                options.IsResourceCreationEnabled = true;
-            });
-    }
-    else
-    {
-        config.AddAzureTableGrainStorage(
-            "EventStreamProvider",
-            options =>
-            {
-                options.Configure<IServiceProvider>((opt, sp) =>
-                {
-                    opt.TableServiceClient = sp.GetKeyedService<TableServiceClient>("DcbOrleansGrainTable") ??
-                        throw new InvalidOperationException("Required storage client for ConnectionStrings:DcbOrleansGrainTable was not resolved.");
-                    opt.GrainStorageSerializer = sp.GetRequiredService<NewtonsoftJsonDcbOrleansSerializer>();
-                });
-                options.Configure<IGrainStorageSerializer>((op, serializer) => op.GrainStorageSerializer = serializer);
-            });
-    }
-
-    // Orleans will automatically discover grains in the same assembly
     SiloEndpoints.Configure(config, builder.Configuration, builder.Environment);
+    SiloStorage.Configure(config, builder.Configuration);
 
     config.ConfigureServices(services =>
     {
@@ -468,7 +101,7 @@ builder.UseOrleans(config =>
         var dynamicOptions = new GeneralMultiProjectionActorOptions
         {
             SafeWindowMs = databaseType == "sqlite" ? 5000 : 20000,
-            EnableDynamicSafeWindow = databaseType != "sqlite" && !builder.Configuration.GetValue<bool>("Orleans:UseInMemoryStreams"),
+            EnableDynamicSafeWindow = databaseType != "sqlite" && !SiloStorage.UsesMemoryStreams(builder.Configuration),
             MaxExtraSafeWindowMs = 30000,
             LagEmaAlpha = 0.3,
             LagDecayPerSecond = 0.98,
@@ -506,8 +139,15 @@ DefaultTypeMap.MatchNamesWithUnderscores = true;
 string? configuredDatabasePath = null;
 if (databaseType == "cosmos")
 {
-    // CosmosDB settings - Aspire will automatically provide CosmosClient if configured.
-    //
+    // The library writes camelCase and in bulk. It takes the client from the services.
+    builder.AddAzureCosmosClient("SekibanDcbCosmos", configureClientOptions: (_, options) =>
+    {
+        options.SerializerOptions = new CosmosSerializationOptions { PropertyNamingPolicy = CosmosPropertyNamingPolicy.CamelCase };
+        options.AllowBulkExecution = true;
+        options.MaxRetryAttemptsOnRateLimitedRequests = 15;
+        options.MaxRetryWaitTimeOnRateLimitedRequests = TimeSpan.FromSeconds(60);
+    });
+
     // RollForward is the right policy for a NEW deployment. Cosmos writes events and tag rows in two
     // phases, and when the tag phase fails in-process, RollForward retries it instead of deleting the
     // events it already wrote (the Compatible default deletes them, and multi-projections may already
@@ -534,12 +174,16 @@ else if (databaseType == "sqlite")
     configuredDatabasePath = Path.Combine(Directory.GetCurrentDirectory(), "events.db");
     builder.Services.AddSekibanDcbSqlite(configuredDatabasePath);
 }
-else
+else if (databaseType == "postgres")
 {
-    // Postgres settings (default)
     builder.Services.AddSingleton<IEventStore, PostgresEventStore>();
     builder.Services.AddSekibanDcbPostgresWithAspire();
     builder.Services.AddSingleton<IMultiProjectionStateStore, Sekiban.Dcb.Postgres.PostgresMultiProjectionStateStore>();
+}
+else
+{
+    throw new InvalidOperationException(
+        $"Sekiban:Database is '{databaseType}'. Use 'cosmos', 'postgres' or 'sqlite'. The AppHost sets it.");
 }
 
 // Wire the materialized view to a dedicated Postgres database when the host supplies the
@@ -553,20 +197,22 @@ if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("DcbMat
         registerHostedWorker: false);
     builder.Services.AddSekibanDcbMaterializedViewOrleans();
 
-    // Unsafe Window materialized view (v10.2.0) — safe/unsafe split read model
-    // with automatic safe promotion. Shares the `DcbMaterializedViewPostgres`
-    // database; the runtime owns DDL, catchup and promotion as a hosted service.
+    // Unsafe Window materialized view (v10.2.0) — safe/unsafe split read model with automatic safe promotion.
+    // Shares the `DcbMaterializedViewPostgres` database; the runtime owns DDL, catchup and promotion as a hosted
+    // service. The view has no notifications, it reads the event store again and again: every second, or every
+    // 5 seconds with Cosmos DB, which charges for each read. A new forecast can take that long to appear.
     builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
         builder.Configuration,
-        connectionStringName: "DcbMaterializedViewPostgres");
+        connectionStringName: "DcbMaterializedViewPostgres",
+        idleDelay: TimeSpan.FromSeconds(databaseType == "cosmos" ? 5 : 1));
 }
 builder.Services.AddTransient<IGrainStorageSerializer, NewtonsoftJsonDcbOrleansSerializer>();
 builder.Services.AddTransient<NewtonsoftJsonDcbOrleansSerializer>();
 builder.Services.AddSingleton<IStreamDestinationResolver>(sp =>
-    new DefaultOrleansStreamDestinationResolver("EventStreamProvider", "AllEvents", Guid.Empty,
+    new DefaultOrleansStreamDestinationResolver(SiloStorage.StreamProvider, "AllEvents", Guid.Empty,
         sp.GetRequiredService<IServiceIdProvider>()));
 builder.Services.AddSingleton<IEventSubscriptionResolver>(sp =>
-    new DefaultOrleansEventSubscriptionResolver("EventStreamProvider", "AllEvents", Guid.Empty));
+    new DefaultOrleansEventSubscriptionResolver(SiloStorage.StreamProvider, "AllEvents", Guid.Empty));
 builder.Services.AddSingleton<IEventPublisher, OrleansEventPublisher>();
 // Snapshot offload: Azure Blob Storage accessor using dedicated Aspire-configured BlobServiceClient
 builder.Services.AddSingleton<IBlobStorageSnapshotAccessor>(sp =>
@@ -595,7 +241,7 @@ var app = builder.Build();
 
 // Log startup configuration
 var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
-startupLogger.LogInformation("Database type: {DatabaseType}", databaseType ?? "postgres");
+startupLogger.LogInformation("Database type: {DatabaseType}", databaseType);
 if (configuredDatabasePath is not null)
     startupLogger.LogInformation("SQLite database path: {DatabasePath}", configuredDatabasePath);
 
