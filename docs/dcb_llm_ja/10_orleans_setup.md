@@ -27,7 +27,7 @@ DCB のアクター実装は Orleans 上で動作します。テンプレート�
 | 環境 | クラスタリング | Grain ストレージ | ストリーム |
 |-----|--------------|-----------------|----------|
 | **開発 (Aspire)** | Localhost | Memory | Memory |
-| **Azure** | Cosmos DB / Azure Table | Azure Blob | Azure Queue |
+| **Azure** | Cosmos DB / Azure Table | Cosmos DB / Azure Blob | Event Hubs / Azure Queue |
 | **AWS** | RDS PostgreSQL (ADO.NET) | Memory / Custom | Amazon SQS |
 
 ---
@@ -56,20 +56,23 @@ builder.UseOrleans(config =>
 
 ### Azure ストレージ
 
-- Grain 永続化: Blob/Table/Cosmos から選択 (`ORLEANS_GRAIN_DEFAULT_TYPE`)
+- Grain 永続化: Azure テンプレートの既定は Cosmos DB。AppHost で `Stack:GrainStorage=azurestorage` にすると Blob。クラスタリングとリマインダーも同じ選択に従う
 - TagState: Grain ストレージにスナップショットを保存可能
 - マルチプロジェクション: `IBlobStorageSnapshotAccessor` で Blob Storage に退避
 
 ### Azure ストリーム
 
+Azure テンプレートは、AppHost の `Stack:Stream`（`eventhubs` か `queue`）で選びます。API の `SiloStorage.cs` を参照してください。Azure Queue の例:
+
 ```csharp
 config.AddAzureQueueStreams("EventStreamProvider", configurator =>
 {
-    configurator.ConfigureAzureQueue(options =>
+    configurator.ConfigureAzureQueue(options => options.Configure<IServiceProvider>((queue, sp) =>
     {
-        options.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue");
-        options.QueueNames = ["dcborleans-eventstreamprovider-0", "-1", "-2"];
-    });
+        queue.QueueServiceClient = sp.GetRequiredKeyedService<QueueServiceClient>("DcbOrleansStreamQueue");
+        queue.QueueNames =
+            ["dcborleans-eventstreamprovider-0", "dcborleans-eventstreamprovider-1", "dcborleans-eventstreamprovider-2"];
+    }));
     configurator.ConfigureCacheSize(8192);
 });
 ```
@@ -157,8 +160,8 @@ builder.Services.AddSingleton<ISekibanExecutor, OrleansDcbExecutor>();
 ## デプロイ時の注意
 
 ### Azure
-- `ORLEANS_CLUSTERING_TYPE` を `azuretable` / `cosmos` に設定
-- Azure Queue を事前作成するか、プロビジョニング時に `IsResourceCreationEnabled` を有効にする
+- クラスタリング、リマインダー、Grain の保存先を Cosmos DB か Azure Storage から選ぶ
+- マネージド ID は Cosmos DB のコンテナーを作成できないため、事前に作成し、`IsResourceCreationEnabled` は無効のままにする。Azure テンプレートはこの構成
 
 ### AWS
 - RDS PostgreSQL でスキーマが自動作成されます

@@ -39,7 +39,7 @@ Orleans 10.4.2 では Core、Runtime、Serialization、Streaming.AzureStorage �
 
 | プラットフォーム | イベントストア | スナップショット | Orleans クラスタリング | Orleans ストリーム |
 |-----------------|---------------|-----------------|---------------------|-------------------|
-| **Azure** | Cosmos DB / Postgres | Azure Blob Storage | Cosmos DB / Azure Table | Azure Queue |
+| **Azure** | Cosmos DB / Postgres | Azure Blob Storage | Cosmos DB / Azure Table | Event Hubs / Azure Queue |
 | **AWS** | DynamoDB / Postgres | Amazon S3 | RDS PostgreSQL | Amazon SQS |
 
 ---
@@ -104,13 +104,15 @@ services.AddSingleton<IBlobStorageSnapshotAccessor>(sp =>
 
 ### Azure 設定例
 
+Azure テンプレートの AppHost の `appsettings.json`:
+
 ```json
 {
-  "Sekiban": {
-    "Database": "cosmos"
-  },
-  "ORLEANS_CLUSTERING_TYPE": "cosmos",
-  "ORLEANS_GRAIN_DEFAULT_TYPE": "blob"
+  "Stack": {
+    "EventStore": "cosmos",
+    "GrainStorage": "cosmos",
+    "Stream": "eventhubs"
+  }
 }
 ```
 
@@ -1234,10 +1236,10 @@ Sekiban はイベントストアにコミットしてからストリームに発
 
 ### 3. ストリームと PubSubStore の両方を永続化する
 
-本番ではストリームと購読情報を保持する `PubSubStore` の両方を永続化します。Orleans と Decider のテンプレートでは、両方を一緒にインメモリに切り替えます。例えば Orleans API テンプレートで `Orleans:UseInMemoryStreams=false` と `ORLEANS_GRAIN_DEFAULT_TYPE=table` を設定します。以下の両例では `AddAzureTableGrainStorage` で `PubSubStore` を登録し、接続文字列 `DcbOrleansGrainTable` を使います。
+本番ではストリームと購読情報を保持する `PubSubStore` の両方を永続化します。Azure テンプレートのローカル実行では、AppHost で `Orleans:UseInMemoryStreams=false` を設定しない限り、両方が一緒にインメモリになります。それ以外では、`PubSubStore` は `Stack:GrainStorage`（`cosmos` か `azurestorage`）で選んだ保存先に置かれます。
 
-- **Azure Queue** — `ORLEANS_QUEUE_TYPE=azurequeue` を設定し、`AddAzureQueueStreams` 用に接続文字列 `DcbOrleansQueue` を指定します。
-- **Event Hubs** — `ORLEANS_QUEUE_TYPE=eventhub` と `ORLEANS_QUEUE_EVENTHUB_NAME` を設定し、`AddEventHubStreams` 用に接続文字列 `OrleansEventHub` を指定します。`UseAzureTableCheckpointer` も `DcbOrleansGrainTable` を使います。ストリームのチェックポイントと `PubSubStore` は別々に登録します。
+- **Azure Queue** — `Stack:Stream=queue`。AppHost が `AddAzureQueueStreams` 用の接続 `DcbOrleansStreamQueue` を渡します。
+- **Event Hubs** — `Stack:Stream=eventhubs`（既定）。AppHost が `AddEventHubStreams` 用の接続 `DcbOrleansEvents` と、`UseAzureTableCheckpointer` 用の `DcbOrleansStreamCheckpoints` を渡します。ストリームのチェックポイントと `PubSubStore` は別々に登録します。
 
 ### 4. フォールバックチェックの間隔を調整する
 

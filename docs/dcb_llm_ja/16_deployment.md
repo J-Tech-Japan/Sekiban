@@ -27,7 +27,7 @@ DCB を本番運用する際のポイントをまとめます。DCB は Azure �
 | コンテナホスティング | Container Apps / App Service | ECS Fargate |
 | イベントストア | Postgres / Cosmos DB | DynamoDB |
 | Orleans クラスタリング | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
-| Orleans ストリーム | Azure Queue | Amazon SQS |
+| Orleans ストリーム | Event Hubs / Azure Queue | Amazon SQS |
 | スナップショット | Azure Blob Storage | Amazon S3 |
 | CDN | Azure CDN | CloudFront |
 
@@ -43,28 +43,30 @@ DCB を本番運用する際のポイントをまとめます。DCB は Azure �
 ## Azure デプロイ
 
 Azure テンプレートは `aspire deploy` でデプロイします。生成されたプロジェクトの AppHost が Azure のリソースも定義します（`AzureDeployment.cs`）。
-API は Container Apps か App Service、画面は Container Apps で動き、イベントは PostgreSQL に入ります。手順は生成されたプロジェクトの README に
-あります。この節の残りは、デプロイの定義を自分で書く場合の説明です。
+API は Container Apps か App Service、画面は Container Apps で動きます。既定では、イベントと Grain はサーバーレスの Cosmos DB に入り、
+ストリームは Event Hubs を通ります。AppHost の設定の `Stack` で、PostgreSQL、Azure Storage、Queue Storage に変更できます。マテリアライズドビューは
+PostgreSQL に置きます。API はマネージド ID を使い、Cosmos DB、Event Hubs、Storage はキーを受け付けません。手順は生成されたプロジェクトの README に
+あります。「インフラ構成」は、デプロイの定義を自分で書く場合の説明です。
 
 ### インフラ構成
 
 - **Orleans クラスタ**: 複数サイロをロードバランサ配下に配置 (App Service, AKS)
 - **イベントストア**: Azure Database for PostgreSQL / Cosmos DB
-- **Azure Storage**: Table (クラスタリング)、Queue (ストリーム)、Blob (Grain 状態 + スナップショット)
+- **ストリーム**: Event Hubs（チェックポイントは Azure Table）または Queue Storage
+- **Azure Storage**: Blob (スナップショット)。Cosmos DB と Event Hubs を使わない場合は Table (クラスタリング)、Queue (ストリーム)、Blob (Grain 状態) も
 - **Blazor/API**: Orleans クライアントとして独立デプロイし、個別にスケール
 
 ### 設定管理
 
+Azure テンプレートの AppHost の `appsettings.json`（既定値）:
+
 ```json
 {
-  "Sekiban": {
-    "Database": "postgres"
-  },
-  "ConnectionStrings": {
-    "SekibanDcb": "Host=...;Database=...;Username=...;Password=..."
-  },
-  "ORLEANS_CLUSTERING_TYPE": "azuretable",
-  "ORLEANS_GRAIN_DEFAULT_TYPE": "blob"
+  "Stack": {
+    "EventStore": "cosmos",
+    "GrainStorage": "cosmos",
+    "Stream": "eventhubs"
+  }
 }
 ```
 
@@ -119,7 +121,7 @@ cp lib/config/dev.sample.json lib/config/dev.json
 - OpenTelemetry エクスポーターを設定 (Azure Monitor, Grafana Tempo 等)
 - `ExecutionResult` をログ出力し、予約失敗率や処理時間を監視
 - `/health` エンドポイントを readiness/liveness チェックに利用
-- Azure Queue / Cosmos RU のメトリクスを監視
+- Event Hubs の consumer lag、Azure Queue の長さ、Cosmos RU のメトリクスを監視
 
 ## スケーリング
 

@@ -27,7 +27,7 @@ configures everything via `.UseOrleans` (`internalUsages/DcbOrleans.ApiService/P
 | Environment | Clustering | Grain Storage | Streams |
 |-------------|------------|---------------|---------|
 | **Development (Aspire)** | Localhost | Memory | Memory |
-| **Azure** | Cosmos DB / Azure Table | Azure Blob | Azure Queue |
+| **Azure** | Cosmos DB / Azure Table | Cosmos DB / Azure Blob | Event Hubs / Azure Queue |
 | **AWS** | RDS PostgreSQL (ADO.NET) | Memory / Custom | Amazon SQS |
 
 ---
@@ -116,7 +116,7 @@ await schemaInitializer.InitializeAsync(rdsConnectionString);
 
 ## Storage Providers
 
-- **Grain Storage** – Choose Blob, Table, or Cosmos via config (`ORLEANS_GRAIN_DEFAULT_TYPE`).
+- **Grain Storage** – The Azure templates use Cosmos DB, or Blob with `Stack:GrainStorage=azurestorage` in the AppHost. Clustering and reminders follow.
 - **TagState** – `TagStateGrain` persists optional snapshots using the configured grain storage.
 - **MultiProjection Snapshots** – Provide `IBlobStorageSnapshotAccessor` (see Storage Providers guide).
 
@@ -125,21 +125,21 @@ await schemaInitializer.InitializeAsync(rdsConnectionString);
 DCB relies on Orleans streams to deliver events to projections and downstream consumers.
 
 - Development: In-memory streams with high-frequency polling for fast feedback.
-- Production: Azure Queue streams with partitioned queues (`dcborleans-eventstreamprovider-0..2`).
+- Production: Event Hubs, or Azure Queue streams with partitioned queues (`dcborleans-eventstreamprovider-0..2`). The Azure
+  templates choose with `Stack:Stream` (`eventhubs` or `queue`) in the AppHost; see `SiloStorage.cs` of the API.
 
 ```csharp
 config.AddAzureQueueStreams("EventStreamProvider", configurator =>
 {
-    configurator.ConfigureAzureQueue(options =>
+    configurator.ConfigureAzureQueue(options => options.Configure<IServiceProvider>((queue, sp) =>
     {
-        options.QueueServiceClient = sp.GetKeyedService<QueueServiceClient>("DcbOrleansQueue");
-        options.QueueNames = ["dcborleans-eventstreamprovider-0", "-1", "-2"];
-    });
+        queue.QueueServiceClient = sp.GetRequiredKeyedService<QueueServiceClient>("DcbOrleansStreamQueue");
+        queue.QueueNames =
+            ["dcborleans-eventstreamprovider-0", "dcborleans-eventstreamprovider-1", "dcborleans-eventstreamprovider-2"];
+    }));
     configurator.ConfigureCacheSize(8192);
 });
 ```
-
-A second Azure Queue stream (`"DcbOrleansQueue"`) carries integration events from the `OrleansEventPublisher`.
 
 ## Grain Implementations
 
@@ -166,8 +166,9 @@ Dashboard. Add `app.MapHealthChecks("/health")` for readiness probes.
 ## Deployment Considerations
 
 ### Azure
-- Set `ORLEANS_CLUSTERING_TYPE` to `azuretable` or `cosmos`
-- Pre-create Azure Queues or enable `IsResourceCreationEnabled` during provisioning
+- Choose Cosmos DB or Azure Storage for clustering, reminders and grains
+- Pre-create the Cosmos DB containers when the application uses a managed identity, which cannot create them, and leave
+  `IsResourceCreationEnabled` off. The Azure templates do this
 
 ### AWS
 - RDS PostgreSQL schema is auto-created by `OrleansSchemaInitializer`

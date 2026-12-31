@@ -39,8 +39,8 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
 テンプレートには次が含まれます。
 
 - Orleans サイロと Aspire AppHost
-- Azure Queue ストリーム設定
-- PostgreSQL (マイグレーション プロジェクト付き) と Cosmos DB 切替
+- ローカルではメモリー、Azure では Event Hubs または Azure Queue のストリーム設定
+- イベントと Grain を保存する Cosmos DB（ローカルではエミュレーター）。PostgreSQL と Azure Storage にも変更可能。マテリアライズドビューは PostgreSQL
 - コマンド/クエリを公開する API サービス
 - React (Next.js、既定) または Blazor Server の画面。ブラウザーは画面のサーバーだけを呼び、そのサーバーが API を呼びます
 - ServiceDefaults プロジェクト (ログ/監視/Otel)
