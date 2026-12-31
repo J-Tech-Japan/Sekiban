@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # After an AppHost restart, read back the data that exercise-api.sh wrote before it.
 # usage: persist-check.sh <API_BASE> <ids file written by exercise-api.sh>
-# Expected: every line OK for sekiban-dcb-decider (named data volumes for Postgres and Azurite).
+# Expected: every line OK for sekiban-dcb-decider (named data volumes).
 # sekiban-dcb-decider-aws keeps no data across restarts (LocalStack community does not persist DynamoDB): run it with
 # TRIES=3 there and expect FAIL lines.
 B=${1:?api base}; IDS=${2:?ids file}

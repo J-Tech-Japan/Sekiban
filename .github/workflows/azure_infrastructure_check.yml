@@ -8,6 +8,8 @@ on:
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.WithoutResult/**'
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/**'
       - 'templates/Sekiban.Dcb.Templates/verification/common/check-azure-output.py'
+      - 'templates/Sekiban.Dcb.Templates/verification/common/publish-azure.sh'
+      - 'templates/Sekiban.Dcb.Templates/verification/cosmos-containers/**'
       - '.github/workflows/azure_infrastructure_check.yml'
   schedule:
     - cron: '51 4 * * 1'
@@ -49,6 +51,7 @@ jobs:
             shortName: sekiban-dcb-decider
             options: --Frontend react
             pages: webnext
+            stacks: all
           - name: Decider template (Blazor)
             template: Sekiban.Dcb.Orleans.Decider
             shortName: sekiban-dcb-decider
@@ -79,16 +82,22 @@ jobs:
           AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__Shape=vm stops "AzureDeployment:Shape is 'vm'"
           AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__Shape=appservice-api \
             AzureDeployment__AppServicePlan=F1 stops "AzureDeployment:AppServicePlan is 'F1'"
-      - name: Generate, check and compile both shapes
-        working-directory: ${{ runner.temp }}/app/Acme.Booking.AppHost
-        env:
-          AzureDeployment__AllowedIpRanges__0: 203.0.113.7/32
+          AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__EventHubsTier=Premium \
+            stops "AzureDeployment:EventHubsTier is 'Premium'"
+          Stack__EventStore=mysql stops "Stack:EventStore is 'mysql'. Use 'cosmos' or 'postgres'"
+          Stack__GrainStorage=redis stops "Stack:GrainStorage is 'redis'. Use 'cosmos' or 'azurestorage'"
+          Stack__Stream=kafka stops "Stack:Stream is 'kafka'. Use 'eventhubs' or 'queue'"
+      - name: Generate, check and compile
         run: |
           az bicep install
-          for shape in aca appservice-api; do
-            out="$RUNNER_TEMP/out/$shape"
-            AzureDeployment__Shape=$shape aspire publish --non-interactive --nologo --output-path "$out"
-            python3 "$GITHUB_WORKSPACE/templates/Sekiban.Dcb.Templates/verification/common/check-azure-output.py" \
-              "$out" "$shape" "$AzureDeployment__AllowedIpRanges__0" ${{ matrix.pages }}
-            find "$out" -name '*.bicep' -print0 | xargs -0 -n1 -I{} az bicep build --file {} --stdout > /dev/null
+          templates/Sekiban.Dcb.Templates/verification/common/publish-azure.sh "$RUNNER_TEMP/app/Acme.Booking.AppHost" \
+            "$RUNNER_TEMP/out" ${{ matrix.stacks || 'ends' }} ${{ matrix.pages }}
+      - name: The check of the containers finds a wrong key and a wrong index
+        run: |
+          file="$RUNNER_TEMP/out/defaults-aca/SekibanDcbCosmos/SekibanDcbCosmos.arm.json"
+          for change in 's#"/pk"#"/id"#' 's#"/sortableUniqueId"#"/id"#'; do
+            sed "$change" "$file" > changed.json
+            if cmp -s "$file" changed.json; then echo "Nothing to change: $change"; exit 1; fi
+            dotnet "$RUNNER_TEMP/out/cosmos-containers/cosmos-containers.dll" check changed.json events,grains > check.log && status=0 || status=$?
+            if [ "$status" != 1 ] || ! grep -q '^FAIL' check.log; then cat check.log; echo "The check must fail: $change"; exit 1; fi
           done

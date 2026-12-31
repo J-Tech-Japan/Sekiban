@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Run every command of a generated app's CLI (Orleans, WithoutResult and Decider templates) against the running
-# app's event store (Postgres, or SQLite for the Sekiban__Database=sqlite variant), and check the exit codes.
+# app's event store (Cosmos DB, Postgres, or SQLite for the Sekiban__Database=sqlite variant), and check the exit codes.
 # usage: exercise-cli.sh <CLI_BINARY> <CONNECTION> <WORK_DIR> [STUDENT_ID] [FORECAST_ID] [RESERVATION_ID]
 #   CLI_BINARY     e.g. MyApp/MyApp.Cli/bin/Debug/net11.0/MyApp.Cli
-#   CONNECTION     Postgres: ConnectionStrings__DcbPostgres of the running ApiService (common/process-env.sh prints it)
+#   CONNECTION     Cosmos:   ConnectionStrings__SekibanDcbCosmos of the running ApiService
+#                  Postgres: ConnectionStrings__DcbPostgres of the running ApiService (common/process-env.sh prints it)
 #                  SQLite:   sqlite:<path to events.db> (the Sekiban__Database=sqlite variant)
 #   WORK_DIR       output and cache directory (created)
 #   STUDENT_ID / FORECAST_ID   ids written by exercise-api.sh (<prefix>.ids, SID and FID)
@@ -22,14 +23,15 @@ FAILS=0
 # run EXPECT(ok|err) args... ; ok = exit 0, err = non-zero exit
 run() {
   local exp=$1; shift
-  echo; echo "================ \$ cli $*" | sed 's/Password=[^;]*/Password=***/g'
+  echo; echo "================ \$ cli $*" | sed -E 's/(Password|AccountKey)=[^; ]*/\1=***/g'
   "$CLI" "$@" > "$W/last.txt" 2>&1; local rc=$?
-  sed 's/Password=[^;]*/Password=***/g' "$W/last.txt" | head -"${LINES_MAX:-60}"
+  sed -E 's/(Password|AccountKey)=[^; ]*/\1=***/g' "$W/last.txt" | head -"${LINES_MAX:-60}"
   if { [ "$exp" = ok ] && [ $rc -eq 0 ]; } || { [ "$exp" = err ] && [ $rc -ne 0 ]; }; then echo "[exit $rc] PASS"
   else echo "[exit $rc] FAIL (expected $exp)"; FAILS=$((FAILS+1)); fi
 }
 case $CONN in
   sqlite:*) p=${CONN#sqlite:}; case $p in /*) ;; *) p=$OLDPWD/$p ;; esac; DC=(-d sqlite --sqlite-path "$p") ;;
+  *AccountEndpoint=*) DC=(-d cosmos --cosmos-connection-string "$CONN") ;;
   *) DC=(-d postgres -c "$CONN") ;;
 esac
 run ok --help
