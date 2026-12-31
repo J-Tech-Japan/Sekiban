@@ -293,11 +293,13 @@ builder.Services.AddSekibanDcbMaterializedViewPostgres(
 builder.Services.AddSekibanDcbMaterializedViewOrleans();
 builder.Services.AddSingleton<ViewReader>();
 
-// The weather sample shows the unsafe window view: new events are visible at once, and the runtime moves them
-// to the safe table later.
+// The weather sample shows the unsafe window view: it shows an event as soon as it reads it, and the runtime moves the
+// event to the safe table later. The view has no notifications, it reads the event store again and again: every
+// 5 seconds, because DynamoDB charges for each read. A new forecast can take that long to appear.
 builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
     builder.Configuration,
-    connectionStringName: ViewDatabase.ConnectionName);
+    connectionStringName: ViewDatabase.ConnectionName,
+    idleDelay: TimeSpan.FromSeconds(5));
 
 if (TemplateEnvironment.IsDevelopment(builder.Environment.EnvironmentName))
     builder.Services.AddHostedService<SampleUsers>();
