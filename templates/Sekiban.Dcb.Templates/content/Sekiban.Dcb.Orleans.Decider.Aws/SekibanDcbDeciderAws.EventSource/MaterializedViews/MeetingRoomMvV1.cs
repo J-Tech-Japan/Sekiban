@@ -10,7 +10,7 @@ namespace Dcb.EventSource.MaterializedViews;
 /// <summary>
 ///     Rooms, reservations and approval requests. They are tables of one view, so a query can join them and always
 ///     sees all three at the same event. The updates follow the deciders: each one names the state that the event
-///     applies to, and in every other state the event is ignored.
+///     applies to, and in every other state the event is ignored. Names are ordered by character code.
 /// </summary>
 public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
 {
@@ -35,13 +35,13 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
             $"""
              CREATE TABLE IF NOT EXISTS {Rooms.PhysicalName} (
                  room_id UUID PRIMARY KEY,
-                 name TEXT NOT NULL,
+                 name TEXT COLLATE "C" NOT NULL,
                  capacity INT NOT NULL,
                  location TEXT NOT NULL,
                  equipment TEXT[] NOT NULL,
                  requires_approval BOOLEAN NOT NULL,
                  is_active BOOLEAN NOT NULL,
-                 _last_sortable_unique_id TEXT NOT NULL
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL
              );
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -62,7 +62,7 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
                  approval_request_id UUID NULL,
                  approval_request_comment TEXT NULL,
                  approval_decision_comment TEXT NULL,
-                 _last_sortable_unique_id TEXT NOT NULL
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL
              );
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -87,7 +87,7 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
                  status TEXT NOT NULL,
                  decided_at TIMESTAMPTZ NULL,
                  decision_comment TEXT NULL,
-                 _last_sortable_unique_id TEXT NOT NULL
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL
              );
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -147,7 +147,8 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
         new(
             $"""
              UPDATE {Rooms.PhysicalName}
-             SET name = @Name, capacity = @Capacity, location = @Location, equipment = {TextArray("@Equipment")},
+             SET name = @Name, capacity = @Capacity, location = @Location,
+                 equipment = {TextArray("@Equipment")},
                  requires_approval = @RequiresApproval, _last_sortable_unique_id = @Position
              WHERE room_id = @RoomId AND _last_sortable_unique_id < @Position;
              """,
@@ -180,7 +181,7 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
             new
             {
                 created.ReservationId, created.RoomId, created.OrganizerId, created.OrganizerName,
-                StartTime = Utc(created.StartTime), EndTime = Utc(created.EndTime), created.Purpose,
+                StartTime = MvTime.Utc(created.StartTime), EndTime = MvTime.Utc(created.EndTime), created.Purpose,
                 SelectedEquipment = Json(created.SelectedEquipment ?? []), Position = position
             });
 
@@ -190,15 +191,15 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
              UPDATE {Reservations.PhysicalName}
              SET room_id = @RoomId, organizer_id = @OrganizerId, organizer_name = @OrganizerName,
                  start_time = @StartTime, end_time = @EndTime, purpose = @Purpose,
-                 selected_equipment = {TextArray("@SelectedEquipment")}, status = 'Held',
-                 requires_approval = @RequiresApproval, approval_request_id = @ApprovalRequestId,
+                 selected_equipment = {TextArray("@SelectedEquipment")},
+                 status = 'Held', requires_approval = @RequiresApproval, approval_request_id = @ApprovalRequestId,
                  approval_request_comment = @ApprovalRequestComment, _last_sortable_unique_id = @Position
              WHERE reservation_id = @ReservationId AND status = 'Draft' AND _last_sortable_unique_id < @Position;
              """,
             new
             {
                 committed.ReservationId, committed.RoomId, committed.OrganizerId, committed.OrganizerName,
-                StartTime = Utc(committed.StartTime), EndTime = Utc(committed.EndTime), committed.Purpose,
+                StartTime = MvTime.Utc(committed.StartTime), EndTime = MvTime.Utc(committed.EndTime), committed.Purpose,
                 SelectedEquipment = Json(committed.SelectedEquipment ?? []), committed.RequiresApproval,
                 committed.ApprovalRequestId, committed.ApprovalRequestComment, Position = position
             });
@@ -207,7 +208,8 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
         new(
             $"""
              UPDATE {Reservations.PhysicalName}
-             SET status = 'Confirmed', requires_approval = approval_request_id IS NOT NULL,
+             SET status = 'Confirmed',
+                 requires_approval = approval_request_id IS NOT NULL,
                  approval_decision_comment = @Comment, _last_sortable_unique_id = @Position
              WHERE reservation_id = @ReservationId AND status = 'Held' AND _last_sortable_unique_id < @Position;
              """,
@@ -222,7 +224,7 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
              """,
             new
             {
-                rescheduled.ReservationId, StartTime = Utc(rescheduled.StartTime), EndTime = Utc(rescheduled.EndTime),
+                rescheduled.ReservationId, StartTime = MvTime.Utc(rescheduled.StartTime), EndTime = MvTime.Utc(rescheduled.EndTime),
                 Position = position
             });
 
@@ -230,8 +232,9 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
         new(
             $"""
              UPDATE {Reservations.PhysicalName}
-             SET status = 'Cancelled', requires_approval = FALSE, approval_request_id = NULL,
-                 approval_decision_comment = @Reason, _last_sortable_unique_id = @Position
+             SET status = 'Cancelled',
+                 requires_approval = FALSE,
+                 approval_request_id = NULL, approval_decision_comment = @Reason, _last_sortable_unique_id = @Position
              WHERE reservation_id = @ReservationId AND status IN ('Draft', 'Held', 'Confirmed')
                AND _last_sortable_unique_id < @Position;
              """,
@@ -243,7 +246,8 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
              UPDATE {Reservations.PhysicalName}
              SET status = 'Rejected', approval_request_id = @ApprovalRequestId,
                  approval_decision_comment = @Reason, _last_sortable_unique_id = @Position
-             WHERE reservation_id = @ReservationId AND status = 'Held' AND requires_approval
+             WHERE reservation_id = @ReservationId AND status = 'Held'
+               AND requires_approval
                AND _last_sortable_unique_id < @Position;
              """,
             new { rejected.ReservationId, rejected.ApprovalRequestId, rejected.Reason, Position = position });
@@ -263,7 +267,7 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
             {
                 started.ApprovalRequestId, started.ReservationId, started.RoomId, started.RequesterId,
                 ApproverIds = Json(started.ApproverIds), started.RequestComment,
-                RequestedAt = Utc(started.RequestedAt), Position = position
+                RequestedAt = MvTime.Utc(started.RequestedAt), Position = position
             });
 
     private MvSqlStatement Close(Guid approvalRequestId, string status, string? comment, DateTime closedAt, string position) =>
@@ -275,7 +279,7 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
              """,
             new
             {
-                ApprovalRequestId = approvalRequestId, Status = status, DecidedAt = Utc(closedAt), Comment = comment,
+                ApprovalRequestId = approvalRequestId, Status = status, DecidedAt = MvTime.Utc(closedAt), Comment = comment,
                 Position = position
             });
 
@@ -283,8 +287,4 @@ public sealed class MeetingRoomMvV1 : IMaterializedViewProjector
     private static string Json<T>(List<T> values) => JsonSerializer.Serialize(values);
 
     private static string TextArray(string parameter) => $"ARRAY(SELECT jsonb_array_elements_text({parameter}::jsonb))";
-
-    // The template stores UTC times. A time that arrived without an offset is taken as UTC, not as local time.
-    private static DateTime Utc(DateTime value) =>
-        value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime();
 }

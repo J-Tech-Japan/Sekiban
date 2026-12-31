@@ -7,13 +7,23 @@ dotnet build SekibanDcbOrleansAws.slnx
 dotnet run --project SekibanDcbOrleansAws.AppHost --launch-profile http
 ```
 
-Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost configures the event store and the separate PostgreSQL MV target; `/api/mv/status`, `/api/mv/students`, `/api/mv/classrooms` and `/api/mv/enrollments` demonstrate the read model. `waitForSortableUniqueId` can wait for a command's position. `/api/weatherforecast-uwmv` demonstrates unsafe-window reads. It asks for new events every 5 seconds, because DynamoDB charges for each read: a new forecast can take that long to appear.
+Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store and a PostgreSQL database for the materialized views; `/api/mv/status` shows how far the view is. `/api/weatherforecast-uwmv` demonstrates unsafe-window reads. It asks for new events every 5 seconds, because DynamoDB charges for each read: a new forecast can take that long to appear.
+
+Names in the lists of the materialized view are ordered by character code: `Beta`, `alpha`, `beta`, then kana and kanji. The binary collation of the column decides this. The connection string of the views is `DcbMaterializedViewPostgres`. Without it, the API uses a database of this name on the PostgreSQL server of Orleans, and creates it when it does not exist. Without any PostgreSQL server the API does not start.
 
 [DCB 11.3.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.en.md) makes an idle materialized view read the event store every 60 seconds instead of about every 5 seconds ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.ja.md)).
 
 [DCB 11.2.1](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.en.md) fixes bugs in commits, storage providers and materialized views ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.1-library.ja.md)).
 
 [DCB 11.2.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.en.md) adds projection status counters and replay from event history ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.2.0-library.ja.md)).
+
+## Reading: materialized views
+
+The lists of students, classrooms and enrollments come from the materialized view `ClassRoomEnrollmentMvV1`. The pages read `/api/mv/students` and `/api/mv/classrooms`; `/api/mv/enrollments` gives the enrollments alone. A switch on these pages reads the same lists from the in-memory projection instead (`/api/students`, `/api/classrooms`). Both give the same data. The weather page reads only the in-memory projection.
+
+- **Reading your own change.** Every command returns a `sortableUniqueId`. Pass it as `waitForSortableUniqueId`, and the list answers when the view contains the change. After 10 seconds the API answers 504. The pages do this after each command. When a list cannot be read, the page shows an error and a button to try again.
+- **Speed or tolerance.** An event enters the view when it is older than `MaterializedView:SafeWindowMs` in `appsettings.json` of the API (1000), so a change takes one to two seconds to appear. A larger window tolerates slower commits: an event that another instance commits later than the window can be missing in the view until the view is built again.
+- **Changing a view.** The tables can always be built again. When you change what an event does to a row, raise `ViewVersion`: the new version builds its own tables from the first event.
 
 ## Missed Orleans stream events
 

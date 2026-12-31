@@ -14,9 +14,7 @@ var localstack = builder
 // ephemeral as well, so that it never holds rows for events that no longer exist. The snapshot bucket
 // is created by the ApiService in Development.
 
-// Materialized view database (kept separate from the DynamoDB event store so the read-side schema
-// can evolve independently). Optional — the ApiService only enables the MV runtime when the
-// connection string is wired through.
+// The database of the materialized views. The events are in DynamoDB.
 var materializedViewPostgres = builder
     .AddPostgres("dcbOrleansAwsPostgres")
     .AddDatabase("DcbMaterializedViewPostgres");

@@ -83,7 +83,7 @@ AWS では CDK を使用してインフラをプロビジョニングします�
 - **ECS Fargate**: API/Web コンテナをホスト
 - **CloudFront + ALB**: CDN とロードバランサ
 - **DynamoDB**: イベントストア (テーブル自動作成)
-- **RDS PostgreSQL**: Orleans クラスタリング
+- **RDS PostgreSQL**: Orleans クラスタリングと、専用のデータベースに置くマテリアライズドビュー
 - **Amazon SQS**: Orleans ストリーム
 - **Amazon S3**: マルチプロジェクションスナップショット
 

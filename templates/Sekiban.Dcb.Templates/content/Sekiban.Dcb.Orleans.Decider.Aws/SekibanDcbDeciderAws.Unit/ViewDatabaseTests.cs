@@ -31,8 +31,7 @@ public class ViewDatabaseTests
     [Category("Docker")]
     public async Task EnsureExists_CreatesTheDatabaseOnce()
     {
-        var connectionString = new NpgsqlConnectionStringBuilder(await ViewServer.ServerAsync())
-            { Database = "Lists \"A\"", Pooling = false }.ConnectionString;
+        var connectionString = await ViewServer.ConnectionStringAsync("Lists \"A\"");
         await PostgresDatabase.EnsureExistsAsync(connectionString);
         await PostgresDatabase.EnsureExistsAsync(connectionString);
         await using var connection = new NpgsqlConnection(connectionString);

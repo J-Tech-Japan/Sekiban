@@ -18,7 +18,7 @@ public sealed record StudentListItem
     public Guid StudentId { get; init; }
     public string Name { get; init; } = string.Empty;
     public int MaxClassCount { get; init; }
-    public Guid[] EnrolledClassRoomIds { get; init; } = [];
+    public IReadOnlyList<Guid> EnrolledClassRoomIds { get; init; } = [];
 }
 
 public sealed record EnrollmentListItem
@@ -39,7 +39,7 @@ public static class ClassRoomQueries
              SELECT class_room_id, name, max_students, enrolled_count
              FROM {view.Table(ClassRoomEnrollmentMvV1.ClassRoomsLogicalTable)}
              ORDER BY name, class_room_id
-             LIMIT @Limit OFFSET @Offset;
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
             paging,
             cancellationToken: cancellationToken))).AsList();
@@ -55,7 +55,7 @@ public static class ClassRoomQueries
                           ORDER BY e._last_sortable_unique_id) AS enrolled_class_room_ids
              FROM {view.Table(ClassRoomEnrollmentMvV1.StudentsLogicalTable)} s
              ORDER BY s.name, s.student_id
-             LIMIT @Limit OFFSET @Offset;
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
             paging,
             cancellationToken: cancellationToken))).AsList();
@@ -71,7 +71,7 @@ public static class ClassRoomQueries
              WHERE (@ClassRoomId::uuid IS NULL OR e.class_room_id = @ClassRoomId)
                AND (@StudentId::uuid IS NULL OR e.student_id = @StudentId)
              ORDER BY e._last_sortable_unique_id DESC, e.student_id, e.class_room_id
-             LIMIT @Limit OFFSET @Offset;
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
             new { ClassRoomId = classRoomId, StudentId = studentId, paging.Limit, paging.Offset },
             cancellationToken: cancellationToken))).AsList();

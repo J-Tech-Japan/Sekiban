@@ -5,9 +5,11 @@
 @attribute [StreamRendering]
 @rendermode InteractiveServer
 
-@inject IHttpClientFactory HttpClientFactory
+@inject StudentApiClient StudentApiClient
+@inject ClassRoomApiClient ClassRoomApiClient
 @inject EnrollmentApiClient EnrollmentApiClient
 @inject IJSRuntime JsRuntime
+@inject ILogger<Enrollments> Logger
 
 <PageTitle>Enrollments</PageTitle>
 
@@ -16,10 +18,10 @@
 <div class="mb-3">
     <label class="me-2"><strong>Query source:</strong></label>
     <div class="btn-group" role="group" aria-label="Query source">
-        <input type="radio" class="btn-check" name="enroll-query-source" id="enroll-qs-mem" autocomplete="off" checked="@(!useMaterializedView)" @onchange="() => OnQueryModeChanged(false)">
-        <label class="btn btn-outline-primary" for="enroll-qs-mem">Memory projection</label>
         <input type="radio" class="btn-check" name="enroll-query-source" id="enroll-qs-mv" autocomplete="off" checked="@useMaterializedView" @onchange="() => OnQueryModeChanged(true)">
         <label class="btn btn-outline-primary" for="enroll-qs-mv">Materialized view</label>
+        <input type="radio" class="btn-check" name="enroll-query-source" id="enroll-qs-mem" autocomplete="off" checked="@(!useMaterializedView)" @onchange="() => OnQueryModeChanged(false)">
+        <label class="btn btn-outline-primary" for="enroll-qs-mem">Memory projection</label>
     </div>
 </div>
 
@@ -38,7 +40,7 @@
                         {
                             @foreach (var student in students)
                             {
-                                <option value="@student.StudentId">@student.StudentName (max @student.MaxClassCount classes)</option>
+                                <option value="@student.StudentId">@student.Name (max @student.MaxClassCount classes)</option>
                             }
                         }
                     </select>
@@ -50,10 +52,10 @@
                         <option value="">-- Select a Classroom --</option>
                         @if (classrooms != null)
                         {
-                            @foreach (var classroom in classrooms.Where(c => c.EnrolledStudents.Count < c.MaxCapacity))
+                            @foreach (var classroom in classrooms.Where(c => !c.IsFull))
                             {
                                 <option value="@classroom.ClassRoomId">
-                                    @classroom.ClassName (Available: @(classroom.MaxCapacity - classroom.EnrolledStudents.Count)/@classroom.MaxCapacity)
+                                    @classroom.Name (Available: @classroom.RemainingCapacity/@classroom.MaxStudents)
                                 </option>
                             }
                         }
@@ -116,7 +118,13 @@
 <div class="mt-4">
     <h3>Current Enrollments</h3>
 
-    @if (enrollments == null)
+    @if (loadError != null)
+    {
+        <div class="alert alert-danger" role="alert">
+            @loadError
+            <button class="btn btn-sm btn-outline-danger ms-2" @onclick="() => LoadData(lastSortableUniqueId)">Try again</button>
+        </div>
+    } else if (enrollments == null)
     {
         <p><em>Loading...</em></p>
     } else if (enrollments.Count == 0)
@@ -156,8 +164,8 @@
 </div>
 
 @code {
-    private List<StudentView>? students;
-    private List<ClassroomView>? classrooms;
+    private List<StudentState>? students;
+    private List<ClassRoomItem>? classrooms;
     private List<EnrollmentView>? enrollments;
 
     private string selectedStudentId = string.Empty;
@@ -171,28 +179,9 @@
     private bool dropError;
 
     private string? lastSortableUniqueId;
-    private bool useMaterializedView;
-
-    public class StudentView
-    {
-        public Guid StudentId { get; set; }
-        public string StudentName { get; set; } = string.Empty;
-        public int MaxClassCount { get; set; }
-    }
-
-    public class ClassroomView
-    {
-        public Guid ClassRoomId { get; set; }
-        public string ClassName { get; set; } = string.Empty;
-        public int MaxCapacity { get; set; }
-        public List<EnrolledStudentView> EnrolledStudents { get; set; } = new();
-    }
-
-    public class EnrolledStudentView
-    {
-        public Guid StudentId { get; set; }
-        public string StudentName { get; set; } = string.Empty;
-    }
+    private string? loadError;
+    private int loadCount;
+    private bool useMaterializedView = true;
 
     public class EnrollmentView
     {
@@ -211,135 +200,52 @@
 
     private async Task LoadData(string? waitForSortableUniqueId = null)
     {
-        await Task.WhenAll(
-            LoadStudents(waitForSortableUniqueId),
-            LoadClassrooms(waitForSortableUniqueId),
-            LoadEnrollments(waitForSortableUniqueId));
-    }
+        // The user can ask for the lists again before they arrive. The page shows only the last ones.
+        var load = ++loadCount;
+        students = null;
+        classrooms = null;
+        enrollments = null;
+        loadError = null;
+        StateHasChanged();
+        try
+        {
+            var studentsTask = StudentApiClient.GetStudentsAsync(null, null, waitForSortableUniqueId, useMaterializedView);
+            var classroomsTask = ClassRoomApiClient.GetClassRoomsAsync(null, null, waitForSortableUniqueId, useMaterializedView);
+            await Task.WhenAll(studentsTask, classroomsTask);
+            if (load != loadCount)
+            {
+                return;
+            }
 
-    private string StudentsBasePath => useMaterializedView ? "api/mv/students" : "api/students";
-    private string ClassroomsBasePath => useMaterializedView ? "api/mv/classrooms" : "api/classrooms";
+            students = (await studentsTask).ToList();
+            classrooms = (await classroomsTask).ToList();
+            enrollments = (from student in students
+                from classRoomId in student.EnrolledClassRoomIds
+                join classroom in classrooms on classRoomId equals classroom.ClassRoomId
+                select new EnrollmentView
+                {
+                    StudentId = student.StudentId,
+                    StudentName = student.Name,
+                    MaxClassCount = student.MaxClassCount,
+                    ClassRoomId = classroom.ClassRoomId,
+                    ClassName = classroom.Name,
+                    EnrollmentDate = DateTime.Now // We don't have the actual enrollment date
+                }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error loading enrollments");
+            if (load == loadCount)
+            {
+                loadError = "The enrollments could not be loaded. Try again in a moment.";
+            }
+        }
+    }
 
     private async Task OnQueryModeChanged(bool useMv)
     {
         useMaterializedView = useMv;
         await LoadData(lastSortableUniqueId);
-    }
-
-    private async Task LoadStudents(string? waitForSortableUniqueId = null)
-    {
-        try
-        {
-            var httpClient = HttpClientFactory.CreateClient("ApiService");
-            var requestUri = !string.IsNullOrEmpty(waitForSortableUniqueId)
-                ? $"{StudentsBasePath}?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}"
-                : StudentsBasePath;
-            var response = await httpClient.GetFromJsonAsync<List<StudentState>>(requestUri);
-            if (response != null)
-            {
-                students = response.Select(s => new StudentView
-                {
-                    StudentId = s.StudentId,
-                    StudentName = s.Name,
-                    MaxClassCount = s.MaxClassCount
-                }).ToList();
-            }
-            else
-            {
-                students = new List<StudentView>();
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Error loading students: {ex.Message}");
-            students = new List<StudentView>();
-        }
-    }
-
-    private async Task LoadClassrooms(string? waitForSortableUniqueId = null)
-    {
-        try
-        {
-            var httpClient = HttpClientFactory.CreateClient("ApiService");
-            var requestUri = !string.IsNullOrEmpty(waitForSortableUniqueId)
-                ? $"{ClassroomsBasePath}?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}"
-                : ClassroomsBasePath;
-            var response = await httpClient.GetFromJsonAsync<List<ClassRoomItem>>(requestUri);
-            if (response != null)
-            {
-                classrooms = response.Select(c => new ClassroomView
-                {
-                    ClassRoomId = c.ClassRoomId,
-                    ClassName = c.Name,
-                    MaxCapacity = c.MaxStudents,
-                    // The .Where in the razor uses EnrolledStudents.Count, so we need to populate dummy entries
-                    EnrolledStudents = Enumerable.Range(0, c.EnrolledCount).Select(_ => new EnrolledStudentView()).ToList()
-                }).ToList();
-            }
-            else
-            {
-                classrooms = new List<ClassroomView>();
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Error loading classrooms: {ex.Message}");
-            classrooms = new List<ClassroomView>();
-        }
-    }
-
-    private async Task LoadEnrollments(string? waitForSortableUniqueId = null)
-    {
-        try
-        {
-            // Since there's no /api/enrollments endpoint, we need to build enrollment data
-            // from students and classrooms data that we already have
-            var httpClient = HttpClientFactory.CreateClient("ApiService");
-            
-            // Build query string with waitForSortableUniqueId if provided
-            var studentsUri = !string.IsNullOrEmpty(waitForSortableUniqueId)
-                ? $"{StudentsBasePath}?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}"
-                : StudentsBasePath;
-            var classroomsUri = !string.IsNullOrEmpty(waitForSortableUniqueId)
-                ? $"{ClassroomsBasePath}?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}"
-                : ClassroomsBasePath;
-            
-            // Get all students with their enrolled classrooms, waiting for the sortableUniqueId if provided
-            var studentsResponse = await httpClient.GetFromJsonAsync<List<StudentState>>(studentsUri);
-            var classroomsResponse = await httpClient.GetFromJsonAsync<List<ClassRoomItem>>(classroomsUri);
-            
-            var enrollmentsList = new List<EnrollmentView>();
-            
-            if (studentsResponse != null && classroomsResponse != null)
-            {
-                foreach (var student in studentsResponse)
-                {
-                    foreach (var classroomId in student.EnrolledClassRoomIds)
-                    {
-                        var classroom = classroomsResponse.FirstOrDefault(c => c.ClassRoomId == classroomId);
-                        if (classroom != null)
-                        {
-                            enrollmentsList.Add(new EnrollmentView
-                            {
-                                StudentId = student.StudentId,
-                                StudentName = student.Name,
-                                MaxClassCount = student.MaxClassCount,
-                                ClassRoomId = classroom.ClassRoomId,
-                                ClassName = classroom.Name,
-                                EnrollmentDate = DateTime.Now // We don't have the actual enrollment date
-                            });
-                        }
-                    }
-                }
-            }
-            
-            enrollments = enrollmentsList;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Error loading enrollments: {ex.Message}");
-            enrollments = new List<EnrollmentView>();
-        }
     }
 
     private async Task HandleEnrollStudent()

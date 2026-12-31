@@ -26,7 +26,7 @@ import { ErrorMessage } from "@/components/error-message";
 import { QuerySourceSwitch, type QuerySource } from "@/components/query-source";
 
 export default function StudentsPage() {
-  const [source, setSource] = useState<QuerySource>("memory");
+  const [source, setSource] = useState<QuerySource>("materialized-view");
   const [pageSize, setPageSize] = useState(10);
   const [currentPage, setCurrentPage] = useState(1);
   const [lastSortableUniqueId, setLastSortableUniqueId] = useState<string | undefined>();
@@ -115,7 +115,7 @@ export default function StudentsPage() {
           setCurrentPage(1);
         }}
       />
-      <ErrorMessage message={error?.message} />
+      <ErrorMessage message={error?.message} onRetry={() => refetch()} />
 
       {/* Stats Cards */}
       <div className="grid gap-4 md:grid-cols-3">
@@ -128,7 +128,7 @@ export default function StudentsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{totalStudents}</p>
+                <p className="text-2xl font-bold">{students ? totalStudents : "–"}</p>
                 <p className="text-sm text-muted-foreground">Total Students</p>
               </div>
             </div>
@@ -144,7 +144,7 @@ export default function StudentsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{activeStudents}</p>
+                <p className="text-2xl font-bold">{students ? activeStudents : "–"}</p>
                 <p className="text-sm text-muted-foreground">Enrolled</p>
               </div>
             </div>
@@ -160,7 +160,7 @@ export default function StudentsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{totalStudents - activeStudents}</p>
+                <p className="text-2xl font-bold">{students ? totalStudents - activeStudents : "–"}</p>
                 <p className="text-sm text-muted-foreground">Not Enrolled</p>
               </div>
             </div>
@@ -206,7 +206,9 @@ export default function StudentsPage() {
                 Loading students...
               </div>
             </div>
-          ) : students && students.length > 0 ? (
+          ) : !students ? (
+            <p className="px-6 pb-6 text-sm text-muted-foreground">The students could not be loaded.</p>
+          ) : students.length > 0 ? (
             <div className="border-t">
               <Table>
                 <TableHeader>

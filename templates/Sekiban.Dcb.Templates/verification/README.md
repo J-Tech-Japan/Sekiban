@@ -185,8 +185,11 @@ in the browser console.
 
 - All templates, with both values of `--Frontend`: home, weather (add, edit location, remove), students (add),
   classrooms (add), enrollments (enroll, drop).
-- Templates without the Decider: the switch between "Memory projection" and "Materialized view" on students, classrooms
-  and enrollments shows the same rows for both.
+- Templates without the Decider: students, classrooms and enrollments open with "Materialized view" and request
+  `/api/mv/...`. A change on the page appears in the list without a reload, after one to two seconds. The switch to
+  "Memory projection" and back shows the same rows for both.
+- Stop the ApiService in the Aspire dashboard and open the three pages: each shows an error and "Try again", and no empty
+  list. React and Blazor try a failed read several times first, so the error can take up to a minute.
 - Pages of the Decider templates (WebNext on `http://localhost:3000`, or Blazor Web with `--Frontend blazor`): register a user and choose it in the selector; meeting rooms (admin: create and
   edit; user: no create button); reservations (quick reservation, draft, hold, cancel, confirm as admin); approvals
   (admin: approve and reject, pending count updates); users (admin: monthly limit); weather, students,
@@ -213,7 +216,7 @@ in the browser console.
 - Decider: holding a draft in an approval room without an `approvalRequestId` starts the approval flow (200).
 - Decider: room create/update and the test-data routes are admin-only (403 for a regular user).
 - Decider: a command without a valid `X-Acting-User` answers 400. Reading needs no acting user.
-- Decider: a list with `waitForSortableUniqueId` answers after about a second, the safe window of the views.
+- A list of a materialized view with `waitForSortableUniqueId` answers after one to two seconds, because of the safe window of the views.
 - `GET /api/mv/students?waitForSortableUniqueId=<future id>` (Decider: `/api/students`) waits and answers 504; that is the intended timeout.
 
 ## Cleanup

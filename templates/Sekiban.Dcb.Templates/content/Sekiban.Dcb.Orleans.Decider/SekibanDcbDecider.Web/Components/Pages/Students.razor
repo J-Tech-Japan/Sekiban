@@ -41,7 +41,13 @@
     </div>
 </div>
 
-@if (students == null)
+@if (loadError != null)
+{
+    <div class="alert alert-danger" role="alert">
+        @loadError
+        <button class="btn btn-sm btn-outline-danger ms-2" @onclick="() => LoadStudents(lastSortableUniqueId)">Try again</button>
+    </div>
+} else if (students == null)
 {
     <p><em>Loading...</em></p>
 } else if (students.Count == 0)
@@ -148,6 +154,8 @@
     private List<StudentState>? students;
     private StudentModel studentModel = new();
     private string? lastSortableUniqueId;
+    private string? loadError;
+    private int loadCount;
 
     // Pagination fields
     private int currentPage = 1;
@@ -173,9 +181,18 @@
 
     private async Task LoadStudents(string? waitForSortableUniqueId = null)
     {
+        // The user can ask for another list before this one arrives. The page shows only the last one.
+        var load = ++loadCount;
+        students = null;
+        loadError = null;
+        StateHasChanged();
         try
         {
             var result = await StudentApiClient.GetStudentsAsync(currentPage, pageSize, waitForSortableUniqueId);
+            if (load != loadCount)
+            {
+                return;
+            }
 
             students = result?.ToList() ?? new List<StudentState>();
 
@@ -198,9 +215,10 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading students");
-            students = new List<StudentState>();
-            totalPages = 1;
-            totalItems = 0;
+            if (load == loadCount)
+            {
+                loadError = "The students could not be loaded. Try again in a moment.";
+            }
         }
     }
 
@@ -250,8 +268,8 @@
             {
                 lastSortableUniqueId = response.SortableUniqueId;
                 currentPage = 1; // Go to first page to see the new item
-                await LoadStudents(lastSortableUniqueId);
                 await CloseAddModal();
+                await LoadStudents(lastSortableUniqueId);
             } else
             {
                 studentModel.Error = response?.Error ?? "Failed to add student. Please try again.";

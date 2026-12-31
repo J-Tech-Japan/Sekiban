@@ -11,7 +11,8 @@ function getBaseUrl() {
 }
 
 export function TRPCProvider({ children }: { children: React.ReactNode }) {
-  const [queryClient] = useState(() => new QueryClient());
+  // A read can wait 10 seconds in the API. One retry, not three, so that a page shows an error soon enough.
+  const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1 } } }));
   const [trpcClient] = useState(() =>
     trpc.createClient({
       links: [

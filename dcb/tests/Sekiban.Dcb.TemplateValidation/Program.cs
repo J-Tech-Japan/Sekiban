@@ -364,55 +364,30 @@ internal static class Program
             Assert(!source.Contains("InitializationMode", StringComparison.Ordinal),
                 $"{programs[0]} changes materialized-view initialization mode.");
 
-            var conditional = source.IndexOf(
-                "if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString(\"DcbMaterializedViewPostgres\")))",
-                StringComparison.Ordinal);
             var isDecider = Directory.EnumerateFiles(root, "MeetingRoomMvV1.cs", SearchOption.AllDirectories).Any();
-            // Every template always runs the views, except the AWS template without the Decider.
-            if (isDecider || !source.Contains("AddSekibanDcbDynamoDbWithAspire()", StringComparison.Ordinal))
+            string[] registrations =
+            [
+                "AddSekibanDcbMaterializedView(", "AddMaterializedView<ClassRoomEnrollmentMvV1>()", "AddSekibanDcbMaterializedViewOrleans()"
+            ];
+            string[] deciderRegistrations = ["AddMaterializedView<MeetingRoomMvV1>()", "AddMaterializedView<UserDirectoryMvV1>()"];
+            foreach (var registration in isDecider ? [.. registrations, .. deciderRegistrations] : registrations)
             {
-                Assert(conditional < 0, $"{programs[0]} must register the materialized views unconditionally.");
-                string[] registrations =
-                [
-                    "AddSekibanDcbMaterializedView(", "AddMaterializedView<ClassRoomEnrollmentMvV1>()", "AddSekibanDcbMaterializedViewOrleans()"
-                ];
-                string[] deciderRegistrations = ["AddMaterializedView<MeetingRoomMvV1>()", "AddMaterializedView<UserDirectoryMvV1>()"];
-                foreach (var registration in isDecider ? [.. registrations, .. deciderRegistrations] : registrations)
-                {
-                    Assert(CountRegistrations(registration) == 1,
-                        $"{programs[0]} must register {registration} exactly once and unconditionally.");
-                }
-
-                // The source of an Azure template has both databases of --ViewDatabase, a generated project has one.
-                var databases = source.Contains("//#if (sqlserver)", StringComparison.Ordinal) ? 2 : 1;
-                var postgres = CountRegistrations("AddSekibanDcbMaterializedViewPostgres(");
-                var sqlServer = CountRegistrations("AddSekibanDcbMaterializedViewSqlServer(");
-                Assert(postgres <= 1 && sqlServer <= 1 && postgres + sqlServer == databases,
-                    $"{programs[0]} must register the views in {databases} database(s), found {postgres} PostgreSQL and {sqlServer} SQL Server.");
-                Assert(CountRegistrations("AddSekibanDcbUnsafeWindowMv<") == postgres &&
-                       CountRegistrations("AddSekibanDcbUnsafeWindowMvSqlServer<") == sqlServer,
-                    $"{programs[0]} must keep the unsafe-window view in the same database as the other views.");
-                continue;
-
-                // At the start of a line: a registration inside an "if" is indented.
-                int CountRegistrations(string registration) => CountOccurrences(source, "\nbuilder.Services." + registration);
+                Assert(CountRegistrations(registration) == 1,
+                    $"{programs[0]} must register {registration} exactly once and unconditionally.");
             }
 
-            Assert(conditional >= 0, $"{programs[0]} must conditionally register the Postgres materialized-view pieces.");
-            var branchOpen = source.IndexOf('{', conditional);
-            var branchClose = FindMatchingBrace(source, branchOpen);
-            var branch = source[branchOpen..(branchClose + 1)];
+            // The source of an Azure template has both databases of --ViewDatabase, a generated project has one.
+            var databases = source.Contains("//#if (sqlserver)", StringComparison.Ordinal) ? 2 : 1;
+            var postgres = CountRegistrations("AddSekibanDcbMaterializedViewPostgres(");
+            var sqlServer = CountRegistrations("AddSekibanDcbMaterializedViewSqlServer(");
+            Assert(postgres <= 1 && sqlServer <= 1 && postgres + sqlServer == databases,
+                $"{programs[0]} must register the views in {databases} database(s), found {postgres} PostgreSQL and {sqlServer} SQL Server.");
+            Assert(CountRegistrations("AddSekibanDcbUnsafeWindowMv<") == postgres &&
+                   CountRegistrations("AddSekibanDcbUnsafeWindowMvSqlServer<") == sqlServer,
+                $"{programs[0]} must keep the unsafe-window view in the same database as the other views.");
 
-            Assert(source.IndexOf("AddSekibanDcbMaterializedView(", StringComparison.Ordinal) < conditional,
-                $"{programs[0]} must register AddSekibanDcbMaterializedView unconditionally.");
-            Assert(source.IndexOf("AddMaterializedView<ClassRoomEnrollmentMvV1>", StringComparison.Ordinal) < conditional,
-                $"{programs[0]} must register AddMaterializedView<ClassRoomEnrollmentMvV1> unconditionally.");
-            Assert(branch.Contains("AddSekibanDcbMaterializedViewPostgres(", StringComparison.Ordinal),
-                $"{programs[0]} is missing the conditional Postgres materialized-view registration.");
-            Assert(branch.Contains("AddSekibanDcbMaterializedViewOrleans()", StringComparison.Ordinal),
-                $"{programs[0]} is missing the conditional Orleans materialized-view registration.");
-            Assert(branch.Contains("AddSekibanDcbUnsafeWindowMv<", StringComparison.Ordinal),
-                $"{programs[0]} is missing the conditional unsafe-window materialized-view registration.");
+            // At the start of a line: a registration inside an "if" is indented.
+            int CountRegistrations(string registration) => CountOccurrences(source, "\nbuilder.Services." + registration);
         }
 
         var allTemplateSources = Directory.EnumerateFiles(templateRoot, "*.cs", SearchOption.AllDirectories);
@@ -1536,31 +1511,6 @@ internal static class Program
                (result.Output.Trim() == expected ||
                 Regex.IsMatch(result.Output, $@"\b{Regex.Escape(property)}\b[^\r\n]*{Regex.Escape(expected)}", RegexOptions.CultureInvariant, RegexTimeout) ||
                 result.Output.Contains($"\"{property}\": \"{expected}\"", StringComparison.Ordinal));
-    }
-
-    private static int FindMatchingBrace(string source, int openingBrace)
-    {
-        Assert(openingBrace >= 0, "Expected opening brace was not found.");
-        var depth = 0;
-        for (var index = openingBrace; index < source.Length; index++)
-        {
-            switch (source[index])
-            {
-                case '{':
-                    depth++;
-                    break;
-                case '}':
-                    depth--;
-                    if (depth == 0)
-                    {
-                        return index;
-                    }
-
-                    break;
-            }
-        }
-
-        throw new InvalidOperationException("Expected matching closing brace was not found.");
     }
 
     private static int CountOccurrences(string source, string value)

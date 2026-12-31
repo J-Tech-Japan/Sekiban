@@ -9,6 +9,7 @@
 @inject IHttpClientFactory HttpClientFactory
 @inject EnrollmentApiClient EnrollmentApiClient
 @inject IJSRuntime JsRuntime
+@inject ILogger<Enrollments> Logger
 
 <PageTitle>Enrollments</PageTitle>
 
@@ -107,7 +108,13 @@
 <div class="mt-4">
     <h3>Current Enrollments</h3>
 
-    @if (enrollments == null)
+    @if (loadError != null)
+    {
+        <div class="alert alert-danger" role="alert">
+            @loadError
+            <button class="btn btn-sm btn-outline-danger ms-2" @onclick="() => LoadData(lastSortableUniqueId)">Try again</button>
+        </div>
+    } else if (enrollments == null)
     {
         <p><em>Loading...</em></p>
     } else if (enrollments.Count == 0)
@@ -158,6 +165,8 @@
     private bool dropError;
 
     private string? lastSortableUniqueId;
+    private string? loadError;
+    private int loadCount;
 
     protected override async Task OnInitializedAsync()
     {
@@ -166,28 +175,42 @@
 
     private async Task LoadData(string? waitForSortableUniqueId = null)
     {
-        var studentsTask = LoadAsync<StudentState>("students", waitForSortableUniqueId);
-        var classroomsTask = LoadAsync<ClassRoomItem>("classrooms", waitForSortableUniqueId);
-        var enrollmentsTask = LoadAsync<EnrollmentItem>("enrollments", waitForSortableUniqueId);
-        students = await studentsTask;
-        classrooms = await classroomsTask;
-        enrollments = await enrollmentsTask;
+        // The user can ask for the lists again before they arrive. The page shows only the last ones.
+        var load = ++loadCount;
+        students = null;
+        classrooms = null;
+        enrollments = null;
+        loadError = null;
+        StateHasChanged();
+        try
+        {
+            var studentsTask = LoadAsync<StudentState>("students", waitForSortableUniqueId);
+            var classroomsTask = LoadAsync<ClassRoomItem>("classrooms", waitForSortableUniqueId);
+            var enrollmentsTask = LoadAsync<EnrollmentItem>("enrollments", waitForSortableUniqueId);
+            await Task.WhenAll(studentsTask, classroomsTask, enrollmentsTask);
+            if (load == loadCount)
+            {
+                students = await studentsTask;
+                classrooms = await classroomsTask;
+                enrollments = await enrollmentsTask;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error loading enrollments");
+            if (load == loadCount)
+            {
+                loadError = "The enrollments could not be loaded. Try again in a moment.";
+            }
+        }
     }
 
     private async Task<List<T>> LoadAsync<T>(string list, string? waitForSortableUniqueId)
     {
-        try
-        {
-            var query = string.IsNullOrEmpty(waitForSortableUniqueId)
-                ? string.Empty
-                : $"?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}";
-            return await HttpClientFactory.CreateClient("ApiService").GetFromJsonAsync<List<T>>($"api/{list}{query}") ?? [];
-        }
-        catch (Exception ex)
-        {
-            await Console.Error.WriteLineAsync($"Error loading {list}: {ex.Message}");
-            return [];
-        }
+        var query = string.IsNullOrEmpty(waitForSortableUniqueId)
+            ? string.Empty
+            : $"?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}";
+        return await HttpClientFactory.CreateClient("ApiService").GetFromJsonAsync<List<T>>($"api/{list}{query}") ?? [];
     }
 
     private async Task HandleEnrollStudent()

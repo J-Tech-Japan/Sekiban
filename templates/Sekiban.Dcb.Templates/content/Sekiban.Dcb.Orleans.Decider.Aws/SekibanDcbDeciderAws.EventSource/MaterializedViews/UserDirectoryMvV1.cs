@@ -6,6 +6,7 @@ namespace Dcb.EventSource.MaterializedViews;
 
 /// <summary>
 ///     The users. The updates follow the deciders: each one names the state that the event applies to.
+///     Names are ordered by character code.
 /// </summary>
 public sealed class UserDirectoryMvV1 : IMaterializedViewProjector
 {
@@ -24,14 +25,14 @@ public sealed class UserDirectoryMvV1 : IMaterializedViewProjector
             $"""
              CREATE TABLE IF NOT EXISTS {Users.PhysicalName} (
                  user_id UUID PRIMARY KEY,
-                 display_name TEXT NOT NULL,
+                 display_name TEXT COLLATE "C" NOT NULL,
                  email TEXT NOT NULL,
                  department TEXT NULL,
                  is_admin BOOLEAN NOT NULL,
                  is_active BOOLEAN NOT NULL,
                  registered_at TIMESTAMPTZ NOT NULL,
                  monthly_reservation_limit INT NOT NULL,
-                 _last_sortable_unique_id TEXT NOT NULL
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL
              );
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -67,7 +68,7 @@ public sealed class UserDirectoryMvV1 : IMaterializedViewProjector
             new
             {
                 registered.UserId, registered.DisplayName, registered.Email, registered.Department, registered.IsAdmin,
-                RegisteredAt = registered.RegisteredAt.ToUniversalTime(), registered.MonthlyReservationLimit,
+                RegisteredAt = MvTime.Utc(registered.RegisteredAt), registered.MonthlyReservationLimit,
                 Position = position
             });
 

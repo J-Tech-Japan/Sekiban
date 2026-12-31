@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { router, publicProcedure } from "../api/trpc";
 import { apiFailure } from "../lib/api-error-helpers";
-import { listInputSchema, listUrl, type ListInput } from "../lib/query-source";
+import { fetchList, listInputSchema, type ListInput } from "../lib/query-source";
 
 const classroomSchema = z.object({
   classRoomId: z.string().uuid(),
@@ -18,7 +18,7 @@ const createClassroomSchema = z.object({
 });
 
 export async function fetchClassrooms(input: ListInput) {
-  const res = await fetch(listUrl("classrooms", input));
+  const res = await fetchList("classrooms", input);
   if (!res.ok) {
     throw await apiFailure(res, "Failed to fetch classrooms");
   }
