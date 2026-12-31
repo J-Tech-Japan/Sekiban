@@ -9,6 +9,7 @@ namespace Dcb.EventSource.MaterializedViews;
 /// <summary>
 ///     Materialized view for classrooms, students and enrollments.
 ///     The lists of the API read these tables.
+///     Names are ordered by character code.
 /// </summary>
 public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
 {
@@ -33,10 +34,10 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
             $"""
              CREATE TABLE IF NOT EXISTS {ClassRooms.PhysicalName} (
                  class_room_id UUID PRIMARY KEY,
-                 name TEXT NOT NULL,
+                 name TEXT COLLATE "C" NOT NULL,
                  max_students INT NOT NULL,
                  enrolled_count INT NOT NULL DEFAULT 0,
-                 _last_sortable_unique_id TEXT NOT NULL,
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL,
                  _last_applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
              );
              """,
@@ -46,10 +47,10 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
             $"""
              CREATE TABLE IF NOT EXISTS {Students.PhysicalName} (
                  student_id UUID PRIMARY KEY,
-                 name TEXT NOT NULL,
+                 name TEXT COLLATE "C" NOT NULL,
                  max_class_count INT NOT NULL,
                  enrolled_count INT NOT NULL DEFAULT 0,
-                 _last_sortable_unique_id TEXT NOT NULL,
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL,
                  _last_applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
              );
              """,
@@ -61,7 +62,7 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                  student_id UUID NOT NULL,
                  class_room_id UUID NOT NULL,
                  enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 _last_sortable_unique_id TEXT NOT NULL,
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL,
                  PRIMARY KEY (student_id, class_room_id)
              );
              """,
@@ -133,6 +134,8 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                 SortableUniqueId = sortableUniqueId
             });
 
+    // When the student and the classroom both have this or a later position, the enrollment was applied before. The
+    // student may have dropped the class since then, so the row must not come back.
     private IReadOnlyList<MvSqlStatement> InsertEnrollment(
         StudentEnrolledInClassRoom enrolled,
         string sortableUniqueId) =>
@@ -140,9 +143,16 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
         new(
             $"""
              INSERT INTO {Enrollments.PhysicalName}
-                 (student_id, class_room_id, enrolled_at, _last_sortable_unique_id)
-             VALUES
-                 (@StudentId, @ClassRoomId, NOW(), @SortableUniqueId)
+                 (student_id, class_room_id, _last_sortable_unique_id)
+             SELECT @StudentId, @ClassRoomId, @SortableUniqueId
+             WHERE NOT EXISTS (
+                 SELECT 1
+                 FROM {Students.PhysicalName} s
+                 CROSS JOIN {ClassRooms.PhysicalName} c
+                 WHERE s.student_id = @StudentId
+                   AND c.class_room_id = @ClassRoomId
+                   AND s._last_sortable_unique_id >= @SortableUniqueId
+                   AND c._last_sortable_unique_id >= @SortableUniqueId)
              ON CONFLICT (student_id, class_room_id) DO UPDATE SET
                  _last_sortable_unique_id = EXCLUDED._last_sortable_unique_id
              WHERE {Enrollments.PhysicalName}._last_sortable_unique_id < EXCLUDED._last_sortable_unique_id;

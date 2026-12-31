@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Npgsql;
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.MaterializedView.Orleans;
@@ -47,7 +48,7 @@ public sealed class ViewReader(IMvOrleansQueryAccessor accessor)
 }
 
 /// <summary>An open connection, and the physical name of each logical table of the view.</summary>
-public sealed record OpenView(NpgsqlConnection Connection, Func<string, string> Table) : IAsyncDisposable
+public sealed record OpenView(DbConnection Connection, Func<string, string> Table) : IAsyncDisposable
 {
     public ValueTask DisposeAsync() => Connection.DisposeAsync();
 }

@@ -28,9 +28,11 @@ using Sekiban.Dcb.MaterializedView.Orleans;
 using Sekiban.Dcb.MaterializedView.Postgres;
 using Sekiban.Dcb.Tags;
 using DcbOrleans.WithoutResult.ApiService;
-using DcbOrleans.WithoutResult.ApiService.Endpoints;
+using SekibanDcbOrleansAws.ApiService.Endpoints;
 using Dcb.Domain.WithoutResult.MaterializedViews;
 using Dapper;
+using UnsafeWindowRegistration = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration;
+using UnsafeWindowSchemaResolver = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver;
 
 var builder = WebApplication.CreateBuilder(args);
 // This identity partitions all event, projection and MV data. Keep it stable once data exists.
@@ -84,7 +86,7 @@ else if (isLocalDevelopment && !useInMemoryStreams)
         "Orleans:UseInMemoryStreams must be true for local development (LocalStack).");
 }
 
-// Build RDS connection string early (needed for schema init and Orleans config)
+// Build RDS connection string early (needed for schema init, Orleans config and the materialized views)
 string? rdsConnectionString = null;
 if (!isLocalDevelopment)
 {
@@ -140,6 +142,11 @@ if (!isLocalDevelopment)
         }
     }
 }
+
+// The materialized views are in PostgreSQL. The events are in DynamoDB.
+var viewConnectionString = ViewDatabase.ResolveConnectionString(builder.Configuration, rdsConnectionString);
+await PostgresDatabase.EnsureExistsAsync(viewConnectionString);
+builder.Configuration[$"ConnectionStrings:{ViewDatabase.ConnectionName}"] = viewConnectionString;
 
 // Configure Orleans
 builder.UseOrleans(config =>
@@ -278,35 +285,30 @@ builder.Services.AddSingleton(domainTypes);
 builder.Services.AddSekibanDcbNativeRuntime();
 builder.Services.AddSekibanDcbColdEventDefaults();
 
-// Register the materialized view runtime. The Postgres + Orleans pieces are wired only when a
-// `DcbMaterializedViewPostgres` connection string is supplied — the AWS template runs with
-// DynamoDB by default but can opt into a Postgres-backed read model.
+// The view of classrooms, students and enrollments
 builder.Services.AddSekibanDcbMaterializedView(options =>
 {
     options.ServiceId = serviceId;
     options.BatchSize = 100;
-    options.PollInterval = TimeSpan.FromSeconds(1);
+    options.PollInterval = TimeSpan.FromMilliseconds(200);
+    // An event enters a view when it is older than this window. A larger window tolerates slower commits,
+    // but a list that waits for the result of a command answers later.
+    options.SafeWindowMs = builder.Configuration.GetValue("MaterializedView:SafeWindowMs", 1000);
 });
 builder.Services.AddMaterializedView<ClassRoomEnrollmentMvV1>();
+builder.Services.AddSekibanDcbMaterializedViewPostgres(
+    builder.Configuration,
+    connectionStringName: ViewDatabase.ConnectionName,
+    registerHostedWorker: false);
+builder.Services.AddSekibanDcbMaterializedViewOrleans();
 
-if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("DcbMaterializedViewPostgres")))
-{
-    builder.Services.AddSekibanDcbMaterializedViewPostgres(
-        builder.Configuration,
-        connectionStringName: "DcbMaterializedViewPostgres",
-        registerHostedWorker: false);
-    builder.Services.AddSekibanDcbMaterializedViewOrleans();
-
-    // Unsafe Window materialized view (v10.2.0) — safe/unsafe split read model
-    // with automatic safe promotion. Shares the `DcbMaterializedViewPostgres`
-    // database; the runtime owns DDL, catchup and promotion as a hosted service.
-    // The view has no notifications, it reads the event store again and again: every 5 seconds,
-    // because DynamoDB charges for each read. A new forecast can take that long to appear.
-    builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
-        builder.Configuration,
-        connectionStringName: "DcbMaterializedViewPostgres",
-        idleDelay: TimeSpan.FromSeconds(5));
-}
+// The weather sample shows the unsafe window view: it shows an event as soon as it reads it, and the runtime moves the
+// event to the safe table later. The view has no notifications, it reads the event store again and again: every
+// 5 seconds, because DynamoDB charges for each read. A new forecast can take that long to appear.
+builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
+    builder.Configuration,
+    connectionStringName: ViewDatabase.ConnectionName,
+    idleDelay: TimeSpan.FromSeconds(5));
 
 // Map snake_case Postgres columns onto PascalCase row classes used by the materialized view endpoints.
 DefaultTypeMap.MatchNamesWithUnderscores = true;
@@ -950,93 +952,83 @@ apiRoute
     .WithName("RemoveWeatherForecast")
     ;
 
+apiRoute.MapMaterializedViewEndpoints();
 
-// Materialized view endpoints depend on the Orleans MV runtime, which is registered only when a
-// `DcbMaterializedViewPostgres` connection string is supplied. Skip the route when MV is off so
-// requests get a clean 404 rather than a DI resolution failure.
-if (app.Services.GetService<IMvOrleansQueryAccessor>() is not null)
-{
-    apiRoute.MapMaterializedViewEndpoints();
+// The sample of the unsafe window view: reads through the generated views `current` and `current_live`, and counters
+// for diagnostics.
+var uwmvResolverKey = UnsafeWindowRegistration.SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
+var uwmvConnectionKey = UnsafeWindowRegistration.ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
 
-    // Unsafe Window MV sample endpoints — unsafe-first reads via the generated
-    // `current` / `current_live` Postgres views plus a diagnostics counter.
-    // Registered only when the UWMV runtime was wired above.
-    var uwmvResolverKey = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration
-        .SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
-    var uwmvConnectionKey = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration
-        .ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
+apiRoute
+    .MapGet(
+        "/weatherforecast-uwmv",
+        async (
+            [FromServices] IServiceProvider sp,
+            [FromQuery] bool? includeDeleted,
+            CancellationToken ct) =>
+        {
+            var resolver = sp.GetRequiredKeyedService<UnsafeWindowSchemaResolver>(uwmvResolverKey);
+            var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
 
-    apiRoute
-        .MapGet(
-            "/weatherforecast-uwmv",
-            async (
-                [FromServices] IServiceProvider sp,
-                [FromQuery] bool? includeDeleted,
-                CancellationToken ct) =>
+            await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+            await connection.OpenAsync(ct);
+
+            var view = (includeDeleted ?? false) ? resolver.CurrentView : resolver.CurrentLiveView;
+            // Select only business columns (plus opt-in metadata) so the response shape is
+            // stable even if the framework adds or renames internal UWMV metadata columns.
+            var rows = await Dapper.SqlMapper.QueryAsync<WeatherForecastUnsafeMvReadModel>(
+                connection,
+                new Dapper.CommandDefinition(
+                    $"""
+                    SELECT forecast_id, location, forecast_date, temperature_c, summary,
+                           _is_deleted, _last_event_version, _last_sortable_unique_id
+                    FROM {view}
+                    ORDER BY forecast_date DESC, forecast_id
+                    """,
+                    cancellationToken: ct));
+            return Results.Ok(rows);
+        })
+    .WithName("GetWeatherForecastUnsafeWindowMv");
+
+apiRoute
+    .MapGet(
+        "/weatherforecast-uwmv/diagnostics",
+        async (
+            [FromServices] IServiceProvider sp,
+            CancellationToken ct) =>
+        {
+            var resolver = sp.GetRequiredKeyedService<UnsafeWindowSchemaResolver>(uwmvResolverKey);
+            var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
+
+            await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+            await connection.OpenAsync(ct);
+
+            var safeCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
+                connection,
+                new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable}", cancellationToken: ct));
+            var unsafeCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
+                connection,
+                new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable}", cancellationToken: ct));
+            var needsRebuildCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
+                connection,
+                new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = @Yes", new { Yes = true }, cancellationToken: ct));
+            var tombstoneCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
+                connection,
+                new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = @Yes", new { Yes = true }, cancellationToken: ct));
+
+            return Results.Ok(new
             {
-                var resolver = sp.GetRequiredKeyedService<Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
-                var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
-
-                await using var connection = new Npgsql.NpgsqlConnection(connectionString);
-                await connection.OpenAsync(ct);
-
-                var view = (includeDeleted ?? false) ? resolver.CurrentView : resolver.CurrentLiveView;
-                // Select only business columns (plus opt-in metadata) so the response shape is
-                // stable even if the framework adds or renames internal UWMV metadata columns.
-                var rows = await Dapper.SqlMapper.QueryAsync<WeatherForecastUnsafeMvReadModel>(
-                    connection,
-                    new Dapper.CommandDefinition(
-                        $"""
-                        SELECT forecast_id, location, forecast_date, temperature_c, summary,
-                               _is_deleted, _last_event_version, _last_sortable_unique_id
-                        FROM {view}
-                        ORDER BY forecast_date DESC, forecast_id
-                        """,
-                        cancellationToken: ct));
-                return Results.Ok(rows);
-            })
-        .WithName("GetWeatherForecastUnsafeWindowMv");
-
-    apiRoute
-        .MapGet(
-            "/weatherforecast-uwmv/diagnostics",
-            async (
-                [FromServices] IServiceProvider sp,
-                CancellationToken ct) =>
-            {
-                var resolver = sp.GetRequiredKeyedService<Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
-                var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
-
-                await using var connection = new Npgsql.NpgsqlConnection(connectionString);
-                await connection.OpenAsync(ct);
-
-                var safeCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable}", cancellationToken: ct));
-                var unsafeCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable}", cancellationToken: ct));
-                var needsRebuildCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = TRUE", cancellationToken: ct));
-                var tombstoneCount = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-                    connection,
-                    new Dapper.CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = TRUE", cancellationToken: ct));
-
-                return Results.Ok(new
-                {
-                    safeTable = resolver.SafeTable,
-                    unsafeTable = resolver.UnsafeTable,
-                    currentView = resolver.CurrentView,
-                    currentLiveView = resolver.CurrentLiveView,
-                    safeCount,
-                    unsafeCount,
-                    needsRebuildCount,
-                    tombstoneCount
-                });
-            })
-        .WithName("GetWeatherForecastUnsafeWindowMvDiagnostics");
-}
+                safeTable = resolver.SafeTable,
+                unsafeTable = resolver.UnsafeTable,
+                currentView = resolver.CurrentView,
+                currentLiveView = resolver.CurrentLiveView,
+                safeCount,
+                unsafeCount,
+                needsRebuildCount,
+                tombstoneCount
+            });
+        })
+    .WithName("GetWeatherForecastUnsafeWindowMvDiagnostics");
 
 app.MapDefaultEndpoints();
 

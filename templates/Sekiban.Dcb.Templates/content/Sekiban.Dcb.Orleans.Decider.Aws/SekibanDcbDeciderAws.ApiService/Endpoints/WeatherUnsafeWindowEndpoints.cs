@@ -2,7 +2,8 @@ using Dapper;
 using Dcb.EventSource.MaterializedViews;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
-using Sekiban.Dcb.MaterializedView.Postgres;
+using Registration = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration;
+using SchemaResolver = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver;
 
 namespace SekibanDcbDeciderAws.ApiService.Endpoints;
 
@@ -14,10 +15,8 @@ public static class WeatherUnsafeWindowEndpoints
 {
     public static void MapWeatherUnsafeWindowEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var uwmvResolverKey = UnsafeWindowMvRegistration
-            .SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
-        var uwmvConnectionKey = UnsafeWindowMvRegistration
-            .ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
+        var uwmvResolverKey = Registration.SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
+        var uwmvConnectionKey = Registration.ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
 
         endpoints
             .MapGet(
@@ -27,7 +26,7 @@ public static class WeatherUnsafeWindowEndpoints
                     [FromQuery] bool? includeDeleted,
                     CancellationToken ct) =>
                 {
-                    var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
+                    var resolver = sp.GetRequiredKeyedService<SchemaResolver>(uwmvResolverKey);
                     var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
 
                     await using var connection = new NpgsqlConnection(connectionString);
@@ -57,7 +56,7 @@ public static class WeatherUnsafeWindowEndpoints
                     [FromServices] IServiceProvider sp,
                     CancellationToken ct) =>
                 {
-                    var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
+                    var resolver = sp.GetRequiredKeyedService<SchemaResolver>(uwmvResolverKey);
                     var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
 
                     await using var connection = new NpgsqlConnection(connectionString);
@@ -71,10 +70,10 @@ public static class WeatherUnsafeWindowEndpoints
                         new CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable}", cancellationToken: ct));
                     var needsRebuildCount = await SqlMapper.ExecuteScalarAsync<long>(
                         connection,
-                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = TRUE", cancellationToken: ct));
+                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = @Yes", new { Yes = true }, cancellationToken: ct));
                     var tombstoneCount = await SqlMapper.ExecuteScalarAsync<long>(
                         connection,
-                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = TRUE", cancellationToken: ct));
+                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = @Yes", new { Yes = true }, cancellationToken: ct));
 
                     return Results.Ok(new
                     {
