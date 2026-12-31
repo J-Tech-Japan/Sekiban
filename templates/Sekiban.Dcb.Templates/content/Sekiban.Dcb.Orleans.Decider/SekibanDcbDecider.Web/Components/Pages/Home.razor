@@ -1,6 +1,7 @@
 @page "/"
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @implements IDisposable
+@using Polly
 @inject MeetingRoomApiClient Api
 @inject WeatherApiClient WeatherApi
 @inject StudentApiClient StudentApi
@@ -79,6 +80,11 @@
         catch (Exception exception) when (exception is ApiException or HttpRequestException)
         {
             error = exception.Message;
+        }
+        catch (ExecutionRejectedException)
+        {
+            // The clients of weather, students and classrooms do not turn a timeout into an ApiException.
+            error = "The API did not answer in time. Reload the page to see the current data.";
         }
     }
 

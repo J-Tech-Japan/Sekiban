@@ -40,7 +40,13 @@
     </div>
 </div>
 
-@if (classrooms == null)
+@if (loadError != null)
+{
+    <div class="alert alert-danger" role="alert">
+        @loadError
+        <button class="btn btn-sm btn-outline-danger ms-2" @onclick="() => LoadClassrooms(lastSortableUniqueId)">Try again</button>
+    </div>
+} else if (classrooms == null)
 {
     <p><em>Loading...</em></p>
 } else if (classrooms.Count == 0)
@@ -154,6 +160,8 @@
     private ClassroomModel classroomModel = new();
     private string errorMessage = string.Empty;
     private string? lastSortableUniqueId;
+    private string? loadError;
+    private int loadCount;
 
     // Pagination fields
     private int currentPage = 1;
@@ -175,9 +183,19 @@
 
     private async Task LoadClassrooms(string? waitForSortableUniqueId = null)
     {
+        // The user can ask for another list before this one arrives. The page shows only the last one.
+        var load = ++loadCount;
+        classrooms = null;
+        loadError = null;
+        StateHasChanged();
         try
         {
             var result = await ClassRoomApiClient.GetClassRoomsAsync(currentPage, pageSize, waitForSortableUniqueId);
+            if (load != loadCount)
+            {
+                return;
+            }
+
             classrooms = result?.ToList() ?? new List<ClassRoomItem>();
 
             // For now, estimate total pages based on if we got a full page
@@ -199,9 +217,10 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading classrooms");
-            classrooms = new List<ClassRoomItem>();
-            totalPages = 1;
-            totalItems = 0;
+            if (load == loadCount)
+            {
+                loadError = "The classrooms could not be loaded. Try again in a moment.";
+            }
         }
     }
 
@@ -257,8 +276,8 @@
             {
                 lastSortableUniqueId = response.SortableUniqueId;
                 currentPage = 1; // Go to first page to see the new item
-                await LoadClassrooms(lastSortableUniqueId);
                 await CloseAddModal();
+                await LoadClassrooms(lastSortableUniqueId);
             } else
             {
                 errorMessage = response?.Error ?? "Failed to add classroom. Please try again.";

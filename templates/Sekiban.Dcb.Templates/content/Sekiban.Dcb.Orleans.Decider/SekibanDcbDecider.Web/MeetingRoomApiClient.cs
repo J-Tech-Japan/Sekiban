@@ -1,4 +1,5 @@
 using System.Net;
+using Polly;
 
 namespace SekibanDcbOrleans.Web;
 
@@ -99,7 +100,17 @@ public sealed class MeetingRoomApiClient(HttpClient httpClient, ActingUser actin
         }
 
         actingUser.AddTo(request);
-        var response = await httpClient.SendAsync(request);
+        HttpResponseMessage response;
+        try
+        {
+            response = await httpClient.SendAsync(request);
+        }
+        catch (ExecutionRejectedException)
+        {
+            // The timeout or the circuit breaker of AddStandardResilienceHandler. A command may have been executed.
+            throw new ApiException("The API did not answer in time. Reload the page to see the current data.");
+        }
+
         if (response.IsSuccessStatusCode)
         {
             return response;
