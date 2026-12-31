@@ -28,10 +28,10 @@ A full pass of all five templates takes about half a day. The Decider API script
 | `common/process-env.sh` | Print an environment variable of a running process, for example the event store connection string the AppHost gave the ApiService. |
 | `common/exercise-cli.sh` | Every CLI command against the Cosmos DB, Postgres or SQLite event store (Orleans, WithoutResult, Decider templates), with exit-code checks. |
 | `common/exercise-cli-aws.sh` | The CLI of the AWS templates (only `list`). |
-| `common/publish-azure.sh` | Azure templates: `aspire publish` for the choices of `Stack` and both shapes, the two checks below, and Bicep. CI runs it. |
+| `common/publish-azure.sh` | Azure templates: `aspire publish` for the choices of `Stack` and both shapes, the two checks below, and Bicep. Takes the `--ViewDatabase` of the app. CI runs it. |
 | `common/check-azure-output.py` | Azure templates: resource, network and secret rules in the files that `aspire publish` writes. |
 | `cosmos-containers` | Compares the Cosmos DB containers of a deployment with those the libraries create, or creates them in the emulator. |
-| `common/azure-containers.py` | Azure templates: run the images of `aspire do build` with the published settings on local Docker, as a cluster of two API containers with the pages. Works for every choice of `Stack`. |
+| `common/azure-containers.py` | Azure templates: run the images of `aspire do build` with the published settings on local Docker, as a cluster of two API containers with the pages. Works for every choice of `Stack` and both values of `--ViewDatabase`. |
 | `common/offload-check.sh`, `common/bulk-forecast.sh` | AWS templates: grow a projection snapshot past the DynamoDB item limit and check that it is offloaded to S3. |
 | `samples/exercise-api.sh`, `samples/persist-check.sh` | API and restart checks for `sekiban-dcb-orleans`, `sekiban-dcb-orleans-withoutresult`, `sekiban-dcb-orleans-aws`. |
 | `decider/exercise-api.sh`, `decider/persist-check.sh` | API and restart checks for `sekiban-dcb-decider`, `sekiban-dcb-decider-aws`. |
@@ -40,7 +40,9 @@ The scripts are bash. They run on macOS and Linux, and use `curl -q` so that a p
 
 ## Prerequisites
 
-- Docker, running and healthy. The AppHosts start Postgres, the Cosmos DB emulator, Azurite or LocalStack, and admin tools as containers.
+- Docker, running and healthy. The AppHosts start SQL Server, Postgres, the Cosmos DB emulator, Azurite or LocalStack, and admin tools as containers.
+  The unit tests of the Azure templates start SQL Server or Postgres too. SQL Server has an x64 image only: on a Mac with
+  Apple silicon, turn on Rosetta for x86_64/amd64 emulation in Docker Desktop.
 - The .NET 11 SDK.
 - Node.js 20 or later and npm, for the Next.js pages (`WebNext`). The AppHost runs `npm install`
   and `next dev` itself.
@@ -64,9 +66,9 @@ The scripts are bash. They run on macOS and Linux, and use `curl -q` so that a p
 
 ## 1. Generate the apps
 
-First check that no data volumes of an earlier run are left. Each generated app gets a new Postgres password, and a
-volume left by an earlier app generated at the same path can make the new app fail to log in to Postgres or start with
-old data:
+First check that no data volumes of an earlier run are left. Each generated app gets new passwords for SQL Server and
+Postgres, and a volume left by an earlier app generated at the same path can make the new app fail to log in or start
+with old data:
 
 ```bash
 docker volume ls --format '{{.Name}}' | grep -E '^v(orleans|withoutresult|decider)\.apphost-'   # expect no output
@@ -142,6 +144,9 @@ falls back to its profile or user secrets, which can point at a real database.
 Every template has two variants. `--Frontend react` (default) generates WebNext on `http://localhost:3000` and no Blazor
 Web; `--Frontend blazor` generates Blazor Web and no WebNext. Check both.
 
+The Azure templates also have `--ViewDatabase sqlserver` (default) and `--ViewDatabase postgres`. Generate and run each
+template once with both. The scripts are the same. After the restart, the view tables must still hold their rows.
+
 The dashboard (`http://localhost:15258`) lists every resource with its URL. Check it when a port differs.
 
 The Decider templates register the sample users "Admin User" (administrator), "Sample User 1" and "Sample User 2" in
@@ -203,7 +208,7 @@ in the browser console.
 ### Expected behaviour that looks like a failure
 
 - AWS templates keep no data across an AppHost restart: LocalStack community does not persist DynamoDB. Their persist
-  check fails by design; run it with `TRIES=3` to finish quickly. The non-AWS templates keep Cosmos DB, Postgres and Azurite data
+  check fails by design; run it with `TRIES=3` to finish quickly. The non-AWS templates keep Cosmos DB, SQL Server, Postgres and Azurite data
   in named volumes, so their persist check must pass.
 - Decider: holding a draft in an approval room without an `approvalRequestId` starts the approval flow (200).
 - Decider: room create/update and the test-data routes are admin-only (403 for a regular user).

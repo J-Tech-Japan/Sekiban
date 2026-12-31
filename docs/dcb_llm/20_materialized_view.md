@@ -195,7 +195,9 @@ Do not rely on an implicit `default` identity for an ordinary multi-service regi
 mismatched identities are rejected before materialized-view infrastructure or event-store I/O.
 
 Projectors still emit SQL directly. For portable projectors, branch on `ctx.DatabaseType` and emit the SQL dialect that
-matches the selected provider. Unsafe Window MV remains PostgreSQL-only in v1.
+matches the selected provider. The Azure templates show the same projectors for SQL Server and for PostgreSQL: generate a
+project with `--ViewDatabase sqlserver` and one with `--ViewDatabase postgres`, and compare them. Unsafe Window MV also has
+a registration for each of the four databases; see [Unsafe Window MV](21_unsafe_window_materialized_view.md#registration).
 
 ## Writing a Projector
 

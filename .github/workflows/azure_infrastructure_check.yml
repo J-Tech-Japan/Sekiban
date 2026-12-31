@@ -26,36 +26,42 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Orleans template (React)
+          - name: Orleans template (React, SQL Server)
             template: Sekiban.Dcb.Orleans
             shortName: sekiban-dcb-orleans
-            options: --Frontend react
+            options: --Frontend react --ViewDatabase sqlserver
+            views: sqlserver
             pages: webnext
-          - name: Orleans template (Blazor)
+          - name: Orleans template (Blazor, PostgreSQL)
             template: Sekiban.Dcb.Orleans
             shortName: sekiban-dcb-orleans
-            options: --Frontend blazor
+            options: --Frontend blazor --ViewDatabase postgres
+            views: postgres
             pages: webfrontend
-          - name: WithoutResult template (React)
+          - name: WithoutResult template (React, PostgreSQL)
             template: Sekiban.Dcb.Orleans.WithoutResult
             shortName: sekiban-dcb-orleans-withoutresult
-            options: --Frontend react
+            options: --Frontend react --ViewDatabase postgres
+            views: postgres
             pages: webnext
-          - name: WithoutResult template (Blazor)
+          - name: WithoutResult template (Blazor, SQL Server)
             template: Sekiban.Dcb.Orleans.WithoutResult
             shortName: sekiban-dcb-orleans-withoutresult
-            options: --Frontend blazor
+            options: --Frontend blazor --ViewDatabase sqlserver
+            views: sqlserver
             pages: webfrontend
-          - name: Decider template (React)
+          - name: Decider template (React, SQL Server)
             template: Sekiban.Dcb.Orleans.Decider
             shortName: sekiban-dcb-decider
-            options: --Frontend react
+            options: --Frontend react --ViewDatabase sqlserver
+            views: sqlserver
             pages: webnext
             stacks: all
-          - name: Decider template (Blazor)
+          - name: Decider template (Blazor, PostgreSQL)
             template: Sekiban.Dcb.Orleans.Decider
             shortName: sekiban-dcb-decider
-            options: --Frontend blazor
+            options: --Frontend blazor --ViewDatabase postgres
+            views: postgres
             pages: webfrontend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -84,6 +90,10 @@ jobs:
             AzureDeployment__AppServicePlan=F1 stops "AzureDeployment:AppServicePlan is 'F1'"
           AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__EventHubsTier=Premium \
             stops "AzureDeployment:EventHubsTier is 'Premium'"
+          if [ "${{ matrix.views }}" = sqlserver ]; then
+            AzureDeployment__AllowedIpRanges__0=203.0.113.7/32 AzureDeployment__SqlDatabaseSize=S9 \
+              stops "AzureDeployment:SqlDatabaseSize is 'S9'. Use one of: Basic, S0, S1, S2"
+          fi
           Stack__EventStore=mysql stops "Stack:EventStore is 'mysql'. Use 'cosmos' or 'postgres'"
           Stack__GrainStorage=redis stops "Stack:GrainStorage is 'redis'. Use 'cosmos' or 'azurestorage'"
           Stack__Stream=kafka stops "Stack:Stream is 'kafka'. Use 'eventhubs' or 'queue'"
@@ -91,7 +101,7 @@ jobs:
         run: |
           az bicep install
           templates/Sekiban.Dcb.Templates/verification/common/publish-azure.sh "$RUNNER_TEMP/app/Acme.Booking.AppHost" \
-            "$RUNNER_TEMP/out" ${{ matrix.stacks || 'ends' }} ${{ matrix.pages }}
+            "$RUNNER_TEMP/out" ${{ matrix.stacks || 'ends' }} ${{ matrix.views }} ${{ matrix.pages }}
       - name: The check of the containers finds a wrong key and a wrong index
         run: |
           file="$RUNNER_TEMP/out/defaults-aca/SekibanDcbCosmos/SekibanDcbCosmos.arm.json"

@@ -27,6 +27,18 @@
     },
     "react": { "type": "computed", "value": "Frontend == \"react\"" },
     "blazor": { "type": "computed", "value": "Frontend == \"blazor\"" },
+    "ViewDatabase": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "sqlserver",
+      "description": "The database of the materialized views. The events have a store of their own",
+      "choices": [
+        { "choice": "sqlserver", "description": "SQL Server in Docker, Azure SQL Database in Azure" },
+        { "choice": "postgres", "description": "PostgreSQL in Docker, Azure Database for PostgreSQL in Azure" }
+      ]
+    },
+    "sqlserver": { "type": "computed", "value": "ViewDatabase == \"sqlserver\"" },
+    "postgres": { "type": "computed", "value": "ViewDatabase == \"postgres\"" },
     "IncludeTests": {
       "type": "parameter",
       "datatype": "bool",
@@ -50,6 +62,8 @@
       "modifiers": [
         { "condition": "(!react)", "exclude": [ "SekibanDcbDecider.WebNext/**/*" ] },
         { "condition": "(!blazor)", "exclude": [ "SekibanDcbDecider.Web/**/*" ] },
+        { "condition": "(!sqlserver)", "exclude": [ "SekibanDcbDecider.ApiService/SqlServerDatabase.cs", "SekibanDcbDecider.ApiService/SqlServerDate.cs", "SekibanDcbDecider.ApiService/Views/SqlServerTypes.cs" ] },
+        { "condition": "(!postgres)", "exclude": [ "SekibanDcbDecider.EventSource/MaterializedViews/MvNames.cs" ] },
         {
           "condition": "(!IncludeTests)",
           "exclude": [

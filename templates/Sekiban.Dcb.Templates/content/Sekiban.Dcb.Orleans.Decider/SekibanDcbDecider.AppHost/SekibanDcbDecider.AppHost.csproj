@@ -20,6 +20,11 @@
         <PackageReference Include="Aspire.Hosting.Azure.EventHubs" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.Azure.Network" Version="17.0.2" />
         <PackageReference Include="Aspire.Hosting.Azure.PostgreSQL" Version="17.0.2" />
+        <!--#if (sqlserver) -->
+        <PackageReference Include="Aspire.Hosting.Azure.Sql" Version="17.0.2" />
+        <!-- Aspire.Hosting.Azure.Sql 17.0.2 brings Microsoft.Bcl.Cryptography 10.0.15 (GHSA-jhxf-6qff-p2jg). Remove once it brings a fixed version. -->
+        <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+        <!--#endif -->
         <PackageReference Include="Aspire.Hosting.Azure.Storage" Version="17.0.2" />
         <!--#if (react) -->
         <PackageReference Include="Aspire.Hosting.JavaScript" Version="17.0.2" />

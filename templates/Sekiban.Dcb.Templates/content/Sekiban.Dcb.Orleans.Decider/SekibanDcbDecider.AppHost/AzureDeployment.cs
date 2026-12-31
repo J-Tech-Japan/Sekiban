@@ -14,6 +14,10 @@ using Azure.Provisioning.EventHubs;
 using Azure.Provisioning.Network;
 using Azure.Provisioning.PrivateDns;
 using Azure.Provisioning.Resources;
+//#if (sqlserver)
+using Azure.Provisioning.Roles;
+using Azure.Provisioning.Sql;
+//#endif
 using Azure.Provisioning.Storage;
 using Microsoft.Extensions.Configuration;
 
@@ -33,11 +37,18 @@ internal sealed class AzureDeployment(
     private const string ApiOnAppService = "appservice-api";
     private static readonly string[] AppServicePlans = ["B1", "B2", "P0v3"];
     private static readonly string[] EventHubsTiers = ["Basic", "Standard"];
+    //#if (sqlserver)
+    private static readonly string[] SqlDatabaseSizes = ["Basic", "S0", "S1", "S2"];
+    //#endif
 
     public static AzureDeployment Configure(
         IDistributedApplicationBuilder builder,
         IResourceBuilder<AzureStorageResource> storage,
+        //#if (sqlserver)
+        IResourceBuilder<AzureSqlServerResource> sqlServer,
+        //#else
         IResourceBuilder<AzurePostgresFlexibleServerResource> postgres,
+        //#endif
         Stack stack,
         IResourceBuilder<DotnetProjectResource> api)
     {
@@ -56,7 +67,17 @@ internal sealed class AzureDeployment(
         var privateEndpoints = network.AddSubnet("private-endpoints", "10.0.2.0/24");
 
         // The databases have no public address. Only this network reaches them.
+        //#if (sqlserver)
+        ConfigureSqlServer(builder, sqlServer, settings["SqlDatabaseSize"] ?? SqlDatabaseSizes[0], api);
+        privateEndpoints.AddPrivateEndpoint(sqlServer);
+        if (stack.Postgres is { } postgres)
+        {
+            privateEndpoints.AddPrivateEndpoint(postgres);
+        }
+
+        //#else
         privateEndpoints.AddPrivateEndpoint(postgres);
+        //#endif
         if (stack.Cosmos is { } cosmos)
         {
             privateEndpoints.AddPrivateEndpoint(cosmos);
@@ -93,6 +114,41 @@ internal sealed class AzureDeployment(
     /// <summary>The application with the pages is the only one with a public address.</summary>
     public void AddPages(IResourceBuilder<NextJsAppResource> pages) =>
         pages.WithComputeEnvironment(containerApps).PublishAsAzureContainerApp((_, app) => RestrictAccess(app));
+
+    //#endif
+    //#if (sqlserver)
+    private static void ConfigureSqlServer(
+        IDistributedApplicationBuilder builder,
+        IResourceBuilder<AzureSqlServerResource> sqlServer,
+        string size,
+        IResourceBuilder<DotnetProjectResource> api)
+    {
+        if (!SqlDatabaseSizes.Contains(size))
+        {
+            throw new InvalidOperationException(
+                $"AzureDeployment:SqlDatabaseSize is '{size}'. Use one of: {string.Join(", ", SqlDatabaseSizes)}.");
+        }
+
+        // The server knows only one login, the identity of the API. It is the administrator, so no script has to run
+        // inside the network to create a user for it.
+        var identity = builder.AddAzureUserAssignedIdentity("apiservice-identity");
+        api.WithAzureUserAssignedIdentity(identity);
+        sqlServer.ClearDefaultRoleAssignments();
+        sqlServer.ConfigureInfrastructure(infrastructure =>
+        {
+            var resources = infrastructure.GetProvisionableResources().ToList();
+            var administrators = resources.OfType<SqlServer>().Single().Administrators;
+            administrators.Login = identity.Resource.PrincipalName.AsProvisioningParameter(infrastructure);
+            administrators.Sid = identity.Resource.PrincipalId.AsProvisioningParameter(infrastructure);
+            // Aspire adds an administrator of its own, which nothing uses here.
+            infrastructure.Remove(resources.OfType<UserAssignedIdentity>().Single());
+
+            var database = resources.OfType<SqlDatabase>().Single();
+            database.Sku = new SqlSku { Name = size, Tier = size == "Basic" ? "Basic" : "Standard" };
+            database.UseFreeLimit.ClearValue();
+            database.FreeLimitExhaustionBehavior.ClearValue();
+        });
+    }
 
     //#endif
     private static void ConfigureEventHubs(

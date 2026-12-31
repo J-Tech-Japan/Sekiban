@@ -281,8 +281,8 @@ internal static class Program
             .Distinct(StringComparer.Ordinal)
             .Count();
         Assert(csprojPaths.Length == 26, $"Migration baseline changed: expected 26 DCB-referencing csproj files, found {csprojPaths.Length}.");
-        Assert(packageReferences.Count == 87, $"Migration baseline changed: expected 87 DCB package references, found {packageReferences.Count}.");
-        Assert(distinctPackageIds == 17, $"Migration baseline changed: expected 17 DCB package IDs, found {distinctPackageIds}.");
+        Assert(packageReferences.Count == 90, $"Migration baseline changed: expected 90 DCB package references, found {packageReferences.Count}.");
+        Assert(distinctPackageIds == 18, $"Migration baseline changed: expected 18 DCB package IDs, found {distinctPackageIds}.");
     }
 
     private static void ValidatePackage(string packagePath, string expectedVersion)
@@ -343,9 +343,9 @@ internal static class Program
         }
 
         Assert(csprojCount == 26, $"Packed migration baseline expected 26 DCB-referencing csproj files, found {csprojCount}.");
-        Assert(references.Count == 87, $"Packed migration baseline expected 87 DCB references, found {references.Count}.");
-        Assert(references.Select(reference => reference.Attribute("Include")!.Value).Distinct(StringComparer.Ordinal).Count() == 17,
-            "Packed migration baseline expected 17 DCB package IDs.");
+        Assert(references.Count == 90, $"Packed migration baseline expected 90 DCB references, found {references.Count}.");
+        Assert(references.Select(reference => reference.Attribute("Include")!.Value).Distinct(StringComparer.Ordinal).Count() == 18,
+            "Packed migration baseline expected 18 DCB package IDs.");
     }
 
     private static void ValidateMaterializedViewSurface(string templateRoot, string repoRoot, bool requireAllTemplateRoots)
@@ -367,24 +367,35 @@ internal static class Program
             var conditional = source.IndexOf(
                 "if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString(\"DcbMaterializedViewPostgres\")))",
                 StringComparison.Ordinal);
-            // The lists of the Decider templates come from the views, so these templates always run them.
-            if (Directory.EnumerateFiles(root, "MeetingRoomMvV1.cs", SearchOption.AllDirectories).Any())
+            var isDecider = Directory.EnumerateFiles(root, "MeetingRoomMvV1.cs", SearchOption.AllDirectories).Any();
+            // Every template always runs the views, except the AWS template without the Decider.
+            if (isDecider || !source.Contains("AddSekibanDcbDynamoDbWithAspire()", StringComparison.Ordinal))
             {
                 Assert(conditional < 0, $"{programs[0]} must register the materialized views unconditionally.");
-                foreach (var registration in new[]
-                         {
-                             "AddSekibanDcbMaterializedView(", "AddMaterializedView<MeetingRoomMvV1>()",
-                             "AddMaterializedView<UserDirectoryMvV1>()", "AddMaterializedView<ClassRoomEnrollmentMvV1>()",
-                             "AddSekibanDcbMaterializedViewPostgres(", "AddSekibanDcbMaterializedViewOrleans()",
-                             "AddSekibanDcbUnsafeWindowMv<"
-                         })
+                string[] registrations =
+                [
+                    "AddSekibanDcbMaterializedView(", "AddMaterializedView<ClassRoomEnrollmentMvV1>()", "AddSekibanDcbMaterializedViewOrleans()"
+                ];
+                string[] deciderRegistrations = ["AddMaterializedView<MeetingRoomMvV1>()", "AddMaterializedView<UserDirectoryMvV1>()"];
+                foreach (var registration in isDecider ? [.. registrations, .. deciderRegistrations] : registrations)
                 {
-                    // At the start of a line: a registration inside an "if" is indented.
-                    Assert(CountOccurrences(source, "\nbuilder.Services." + registration) == 1,
+                    Assert(CountRegistrations(registration) == 1,
                         $"{programs[0]} must register {registration} exactly once and unconditionally.");
                 }
 
+                // The source of an Azure template has both databases of --ViewDatabase, a generated project has one.
+                var databases = source.Contains("//#if (sqlserver)", StringComparison.Ordinal) ? 2 : 1;
+                var postgres = CountRegistrations("AddSekibanDcbMaterializedViewPostgres(");
+                var sqlServer = CountRegistrations("AddSekibanDcbMaterializedViewSqlServer(");
+                Assert(postgres <= 1 && sqlServer <= 1 && postgres + sqlServer == databases,
+                    $"{programs[0]} must register the views in {databases} database(s), found {postgres} PostgreSQL and {sqlServer} SQL Server.");
+                Assert(CountRegistrations("AddSekibanDcbUnsafeWindowMv<") == postgres &&
+                       CountRegistrations("AddSekibanDcbUnsafeWindowMvSqlServer<") == sqlServer,
+                    $"{programs[0]} must keep the unsafe-window view in the same database as the other views.");
                 continue;
+
+                // At the start of a line: a registration inside an "if" is indented.
+                int CountRegistrations(string registration) => CountOccurrences(source, "\nbuilder.Services." + registration);
             }
 
             Assert(conditional >= 0, $"{programs[0]} must conditionally register the Postgres materialized-view pieces.");
@@ -478,7 +489,7 @@ internal static class Program
         string[] shared =
         [
             "AppHost/AzureDeployment.cs", "AppHost/CosmosContainers.cs", "AppHost/Stack.cs", "ApiService/SiloEndpoints.cs",
-            "ApiService/SiloStorage.cs"
+            "ApiService/SiloStorage.cs", "ApiService/SqlServerDatabase.cs", "ApiService/SqlServerDate.cs"
         ];
 
         var roots = Templates.Select(template => template.Root).Where(root => !root.EndsWith(".Aws", StringComparison.Ordinal)).ToArray();
@@ -1466,7 +1477,7 @@ internal static class Program
                 var program = Directory.EnumerateFiles(destination, "Program.cs", SearchOption.AllDirectories)
                     .Single(path => path.Contains("ApiService", StringComparison.Ordinal));
                 var programSource = File.ReadAllText(program);
-                const string registration = "    builder.Services.AddSekibanDcbMaterializedViewOrleans();";
+                const string registration = "builder.Services.AddSekibanDcbMaterializedViewOrleans();";
                 Assert(programSource.Contains(registration, StringComparison.Ordinal), "Expected Orleans MV registration was not found.");
                 File.WriteAllText(program, programSource.Replace(registration, string.Empty, StringComparison.Ordinal));
                 return;

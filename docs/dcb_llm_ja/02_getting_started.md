@@ -31,16 +31,23 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb
 
 # 画面を Blazor Server にする場合
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
+
+# マテリアライズドビューを SQL Server ではなく PostgreSQL に置く場合 (Azure のテンプレート)
+dotnet new sekiban-dcb-orleans -n Contoso.Dcb --ViewDatabase postgres
 ```
 
 .NET 11 SDK が必要です。テンプレートは、C# 15 を使う .NET 11 のプロジェクトを生成します。公開済みのテンプレート 11.2.1 は、Blazor の画面を持つ
-.NET 10 のプロジェクトを生成し、`--Frontend` オプションはありません。ライブラリは `net10.0` と `net11.0` の両方に対応しています。
+.NET 10 のプロジェクトを生成し、`--Frontend` と `--ViewDatabase` のオプションはありません。ライブラリは `net10.0` と `net11.0` の両方に対応しています。
 
 テンプレートには次が含まれます。
 
 - Orleans サイロと Aspire AppHost
 - ローカルではメモリー、Azure では Event Hubs または Azure Queue のストリーム設定
-- イベントと Grain を保存する Cosmos DB（ローカルではエミュレーター）。PostgreSQL と Azure Storage にも変更可能。マテリアライズドビューは PostgreSQL
+- イベントと Grain を保存する Cosmos DB（ローカルではエミュレーター）。PostgreSQL と Azure Storage にも変更可能
+- マテリアライズドビューを保存する SQL Server（Azure では Azure SQL Database）。`--ViewDatabase postgres` では PostgreSQL。
+  生成されたプロジェクトには、選んだデータベースのコードだけが入ります。ビューはイベントから組み立てるので、データベースを空のものに
+  替えても作り直されます。SQL Server のイメージは x64 用だけです。Apple シリコンの Mac では、Docker Desktop の設定で Rosetta による
+  x86_64/amd64 のエミュレーションを有効にしてください
 - コマンド/クエリを公開する API サービス
 - React (Next.js、既定) または Blazor Server の画面。ブラウザーは画面のサーバーだけを呼び、そのサーバーが API を呼びます
 - ServiceDefaults プロジェクト (ログ/監視/Otel)

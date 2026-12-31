@@ -708,14 +708,15 @@ var executor = new InMemoryDcbExecutor(domainTypes, new InMemoryEventStore());
 
 ## マテリアライズドビュー用ストレージ
 
-マテリアライズドビューは現在 PostgreSQL 向けに実装されています。
+マテリアライズドビューは PostgreSQL、SQL Server、MySQL、SQLite に置けます。Azure のテンプレートは既定で SQL Server を使い、
+`--ViewDatabase postgres` で PostgreSQL を使います。AWS のテンプレートは PostgreSQL を使います。
 
 - `Sekiban.Dcb.MaterializedView` : 共通契約と catch-up worker
-- `Sekiban.Dcb.MaterializedView.Postgres` : registry、executor、行アクセス、table update
+- `Sekiban.Dcb.MaterializedView.Postgres`、`.SqlServer`、`.MySql`、`.Sqlite` : registry、executor、行アクセス、table update
 - `Sekiban.Dcb.MaterializedView.Orleans` : Orleans grain 制御と query accessor
 
-これはメインの event store package とは別レイヤーです。現在の PoC では、イベントストアの DB と
-マテリアライズドビューの DB を分離した構成も取れます。詳細は [マテリアライズドビュー基礎](20_materialized_view.md)
+これはメインの event store package とは別レイヤーです。イベントストアの DB と
+マテリアライズドビューの DB は、別の種類のデータベースにできます。詳細は [マテリアライズドビュー基礎](20_materialized_view.md)
 を参照してください。
 
 ## 条件付き（ユニークキー）追記 — SEK-G15

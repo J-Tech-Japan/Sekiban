@@ -8,7 +8,13 @@ namespace Dcb.Domain.MaterializedViews;
 
 /// <summary>
 ///     Materialized view for classrooms, students and enrollments.
-///     Mirrors the in-memory MultiProjections but persisted into PostgreSQL tables.
+///     Mirrors the in-memory MultiProjections, but persisted into tables.
+//#if (sqlserver)
+///     The statements need no lock hints: the library locks the registry rows of the view before it applies an event,
+///     so only one instance at a time changes these tables. Names are ordered by character code.
+//#else
+///     Names are ordered by character code.
+//#endif
 /// </summary>
 public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
 {
@@ -31,41 +37,77 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
 
         await ctx.ExecuteAsync(
             $"""
-             CREATE TABLE IF NOT EXISTS {ClassRooms.PhysicalName} (
-                 class_room_id UUID PRIMARY KEY,
-                 name TEXT NOT NULL,
+             //#if (sqlserver)
+             IF OBJECT_ID(N'{ClassRooms.PhysicalName}', N'U') IS NULL
+             CREATE TABLE {ClassRooms.PhysicalName} (
+                 class_room_id UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+                 name NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
                  max_students INT NOT NULL,
                  enrolled_count INT NOT NULL DEFAULT 0,
-                 _last_sortable_unique_id TEXT NOT NULL,
+                 _last_sortable_unique_id NVARCHAR(64) COLLATE Latin1_General_BIN2 NOT NULL,
+                 _last_applied_at DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME()
+             );
+             //#else
+             CREATE TABLE IF NOT EXISTS {ClassRooms.PhysicalName} (
+                 class_room_id UUID PRIMARY KEY,
+                 name TEXT COLLATE "C" NOT NULL,
+                 max_students INT NOT NULL,
+                 enrolled_count INT NOT NULL DEFAULT 0,
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL,
                  _last_applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
              );
+             //#endif
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         await ctx.ExecuteAsync(
             $"""
-             CREATE TABLE IF NOT EXISTS {Students.PhysicalName} (
-                 student_id UUID PRIMARY KEY,
-                 name TEXT NOT NULL,
+             //#if (sqlserver)
+             IF OBJECT_ID(N'{Students.PhysicalName}', N'U') IS NULL
+             CREATE TABLE {Students.PhysicalName} (
+                 student_id UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+                 name NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
                  max_class_count INT NOT NULL,
                  enrolled_count INT NOT NULL DEFAULT 0,
-                 _last_sortable_unique_id TEXT NOT NULL,
+                 _last_sortable_unique_id NVARCHAR(64) COLLATE Latin1_General_BIN2 NOT NULL,
+                 _last_applied_at DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME()
+             );
+             //#else
+             CREATE TABLE IF NOT EXISTS {Students.PhysicalName} (
+                 student_id UUID PRIMARY KEY,
+                 name TEXT COLLATE "C" NOT NULL,
+                 max_class_count INT NOT NULL,
+                 enrolled_count INT NOT NULL DEFAULT 0,
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL,
                  _last_applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
              );
+             //#endif
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         await ctx.ExecuteAsync(
             $"""
+             //#if (sqlserver)
+             IF OBJECT_ID(N'{Enrollments.PhysicalName}', N'U') IS NULL
+             CREATE TABLE {Enrollments.PhysicalName} (
+                 student_id UNIQUEIDENTIFIER NOT NULL,
+                 class_room_id UNIQUEIDENTIFIER NOT NULL INDEX idx_class_room,
+                 enrolled_at DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME(),
+                 _last_sortable_unique_id NVARCHAR(64) COLLATE Latin1_General_BIN2 NOT NULL,
+                 PRIMARY KEY (student_id, class_room_id)
+             );
+             //#else
              CREATE TABLE IF NOT EXISTS {Enrollments.PhysicalName} (
                  student_id UUID NOT NULL,
                  class_room_id UUID NOT NULL,
                  enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 _last_sortable_unique_id TEXT NOT NULL,
+                 _last_sortable_unique_id TEXT COLLATE "C" NOT NULL,
                  PRIMARY KEY (student_id, class_room_id)
              );
+             //#endif
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
+        //#if (postgres)
 
         await ctx.ExecuteAsync(
             $"""
@@ -73,6 +115,7 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
              ON {Enrollments.PhysicalName} (class_room_id);
              """,
             cancellationToken: cancellationToken).ConfigureAwait(false);
+        //#endif
     }
 
     public Task<IReadOnlyList<MvSqlStatement>> ApplyToViewAsync(
@@ -92,6 +135,20 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
     private MvSqlStatement InsertClassRoom(ClassRoomCreated created, string sortableUniqueId) =>
         new(
             $"""
+             //#if (sqlserver)
+             UPDATE {ClassRooms.PhysicalName}
+             SET name = @Name,
+                 max_students = @MaxStudents,
+                 _last_sortable_unique_id = @SortableUniqueId,
+                 _last_applied_at = SYSUTCDATETIME()
+             WHERE class_room_id = @ClassRoomId
+               AND _last_sortable_unique_id < @SortableUniqueId;
+
+             INSERT INTO {ClassRooms.PhysicalName}
+                 (class_room_id, name, max_students, enrolled_count, _last_sortable_unique_id)
+             SELECT @ClassRoomId, @Name, @MaxStudents, 0, @SortableUniqueId
+             WHERE NOT EXISTS (SELECT 1 FROM {ClassRooms.PhysicalName} WHERE class_room_id = @ClassRoomId);
+             //#else
              INSERT INTO {ClassRooms.PhysicalName}
                  (class_room_id, name, max_students, enrolled_count, _last_sortable_unique_id, _last_applied_at)
              VALUES
@@ -102,6 +159,7 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                  _last_sortable_unique_id = EXCLUDED._last_sortable_unique_id,
                  _last_applied_at = EXCLUDED._last_applied_at
              WHERE {ClassRooms.PhysicalName}._last_sortable_unique_id < EXCLUDED._last_sortable_unique_id;
+             //#endif
              """,
             new
             {
@@ -114,6 +172,20 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
     private MvSqlStatement InsertStudent(StudentCreated created, string sortableUniqueId) =>
         new(
             $"""
+             //#if (sqlserver)
+             UPDATE {Students.PhysicalName}
+             SET name = @Name,
+                 max_class_count = @MaxClassCount,
+                 _last_sortable_unique_id = @SortableUniqueId,
+                 _last_applied_at = SYSUTCDATETIME()
+             WHERE student_id = @StudentId
+               AND _last_sortable_unique_id < @SortableUniqueId;
+
+             INSERT INTO {Students.PhysicalName}
+                 (student_id, name, max_class_count, enrolled_count, _last_sortable_unique_id)
+             SELECT @StudentId, @Name, @MaxClassCount, 0, @SortableUniqueId
+             WHERE NOT EXISTS (SELECT 1 FROM {Students.PhysicalName} WHERE student_id = @StudentId);
+             //#else
              INSERT INTO {Students.PhysicalName}
                  (student_id, name, max_class_count, enrolled_count, _last_sortable_unique_id, _last_applied_at)
              VALUES
@@ -124,6 +196,7 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                  _last_sortable_unique_id = EXCLUDED._last_sortable_unique_id,
                  _last_applied_at = EXCLUDED._last_applied_at
              WHERE {Students.PhysicalName}._last_sortable_unique_id < EXCLUDED._last_sortable_unique_id;
+             //#endif
              """,
             new
             {
@@ -133,19 +206,42 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                 SortableUniqueId = sortableUniqueId
             });
 
+    // When the student and the classroom both have this or a later position, the enrollment was applied before. The
+    // student may have dropped the class since then, so the row must not come back.
     private IReadOnlyList<MvSqlStatement> InsertEnrollment(
         StudentEnrolledInClassRoom enrolled,
         string sortableUniqueId) =>
     [
         new(
             $"""
+             //#if (sqlserver)
+             UPDATE {Enrollments.PhysicalName}
+             SET _last_sortable_unique_id = @SortableUniqueId
+             WHERE student_id = @StudentId
+               AND class_room_id = @ClassRoomId
+               AND _last_sortable_unique_id < @SortableUniqueId;
+
+             //#endif
              INSERT INTO {Enrollments.PhysicalName}
-                 (student_id, class_room_id, enrolled_at, _last_sortable_unique_id)
-             VALUES
-                 (@StudentId, @ClassRoomId, NOW(), @SortableUniqueId)
+                 (student_id, class_room_id, _last_sortable_unique_id)
+             SELECT @StudentId, @ClassRoomId, @SortableUniqueId
+             WHERE NOT EXISTS (
+                 SELECT 1
+                 FROM {Students.PhysicalName} s
+                 CROSS JOIN {ClassRooms.PhysicalName} c
+                 WHERE s.student_id = @StudentId
+                   AND c.class_room_id = @ClassRoomId
+                   AND s._last_sortable_unique_id >= @SortableUniqueId
+                   AND c._last_sortable_unique_id >= @SortableUniqueId)
+             //#if (sqlserver)
+               AND NOT EXISTS (
+                 SELECT 1 FROM {Enrollments.PhysicalName}
+                 WHERE student_id = @StudentId AND class_room_id = @ClassRoomId);
+             //#else
              ON CONFLICT (student_id, class_room_id) DO UPDATE SET
                  _last_sortable_unique_id = EXCLUDED._last_sortable_unique_id
              WHERE {Enrollments.PhysicalName}._last_sortable_unique_id < EXCLUDED._last_sortable_unique_id;
+             //#endif
              """,
             new
             {
@@ -187,7 +283,11 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                      WHERE class_room_id = @ClassRoomId
                  ),
                  _last_sortable_unique_id = @SortableUniqueId,
+                 //#if (sqlserver)
+                 _last_applied_at = SYSUTCDATETIME()
+                 //#else
                  _last_applied_at = NOW()
+                 //#endif
              WHERE class_room_id = @ClassRoomId
                AND _last_sortable_unique_id < @SortableUniqueId;
              """,
@@ -206,7 +306,11 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                      WHERE student_id = @StudentId
                  ),
                  _last_sortable_unique_id = @SortableUniqueId,
+                 //#if (sqlserver)
+                 _last_applied_at = SYSUTCDATETIME()
+                 //#else
                  _last_applied_at = NOW()
+                 //#endif
              WHERE student_id = @StudentId
                AND _last_sortable_unique_id < @SortableUniqueId;
              """,
@@ -215,6 +319,7 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
                 StudentId = studentId,
                 SortableUniqueId = sortableUniqueId
             });
+    //#if (postgres)
 
     private static string BuildIndexName(string physicalTable, string suffix)
     {
@@ -234,6 +339,7 @@ public sealed class ClassRoomEnrollmentMvV1 : IMaterializedViewProjector
         var head = physicalTable.Substring(0, Math.Min(headroom, physicalTable.Length));
         return prefix + head + "_" + hash + tail;
     }
+    //#endif
 }
 
 public sealed class ClassRoomMvRow

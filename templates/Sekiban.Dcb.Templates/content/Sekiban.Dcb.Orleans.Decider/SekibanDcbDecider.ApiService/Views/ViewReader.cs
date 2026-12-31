@@ -1,4 +1,9 @@
+using System.Data.Common;
+//#if (sqlserver)
+using Microsoft.Data.SqlClient;
+//#else
 using Npgsql;
+//#endif
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.MaterializedView.Orleans;
 
@@ -26,7 +31,11 @@ public sealed class ViewReader(IMvOrleansQueryAccessor accessor)
             await WaitAsync(context, waitForSortableUniqueId, cancellationToken);
         }
 
+        //#if (sqlserver)
+        var connection = new SqlConnection(context.ConnectionString);
+        //#else
         var connection = new NpgsqlConnection(context.ConnectionString);
+        //#endif
         await connection.OpenAsync(cancellationToken);
         return new OpenView(connection, name => context.GetRequiredTable(name).PhysicalTable);
     }
@@ -47,7 +56,7 @@ public sealed class ViewReader(IMvOrleansQueryAccessor accessor)
 }
 
 /// <summary>An open connection, and the physical name of each logical table of the view.</summary>
-public sealed record OpenView(NpgsqlConnection Connection, Func<string, string> Table) : IAsyncDisposable
+public sealed record OpenView(DbConnection Connection, Func<string, string> Table) : IAsyncDisposable
 {
     public ValueTask DisposeAsync() => Connection.DisposeAsync();
 }

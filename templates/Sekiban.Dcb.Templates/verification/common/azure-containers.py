@@ -4,10 +4,10 @@
 usage: azure-containers.py <publish output of one shape> <image tag of the API> [<page image>=<bicep name> ...]
 
 Two containers of the API must form one Orleans cluster: a command goes to the first, the query to the second.
-Only the addresses and credentials of the services are replaced, by Azurite, PostgreSQL and the emulators of Cosmos DB
-and Event Hubs. Every choice of Stack works. The containers in Cosmos DB are created as the deployment defines them,
-because the API does not create any there. That step needs the .NET SDK, and Bicep: BICEP is the command that compiles
-one file (default: az bicep build --file).
+Only the addresses and credentials of the services are replaced, by Azurite, SQL Server, PostgreSQL and the emulators of
+Cosmos DB and Event Hubs. Every choice of Stack and of --ViewDatabase works. The containers in Cosmos DB are created as
+the deployment defines them, because the API does not create any there. That step needs the .NET SDK, and Bicep: BICEP is
+the command that compiles one file (default: az bicep build --file).
 This does not replace a deployment: managed identities, Key Vault and the network of Azure are not covered.
 """
 import json, os, pathlib, re, secrets, shlex, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
@@ -15,6 +15,7 @@ import json, os, pathlib, re, secrets, shlex, subprocess, sys, tempfile, time, u
 RUN = "dcbazure-" + secrets.token_hex(3)
 SUBNET = "10.213.7"
 PASSWORD = secrets.token_hex(12)
+SQL_PASSWORD = "Aa1!" + secrets.token_hex(12)
 # The published development account of Azurite.
 KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 STORAGE = ("DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=" + KEY + ";" + ";".join(
@@ -44,6 +45,9 @@ def settings(output, name):
         if database:
             name_of = key.removeprefix("ConnectionStrings__")
             value = f"Host={SUBNET}.11;Username=postgres;Password={PASSWORD};Database={name_of}"
+        elif "sqlserver_outputs" in value:
+            value = (f"Server=tcp:{SUBNET}.14,1433;Encrypt=True;TrustServerCertificate=True;User ID=sa;Password={SQL_PASSWORD};"
+                     f"Database={re.search(r'Database=([A-Za-z]+)', value)[1]}")
         elif "azurestorage_outputs" in value:
             value = STORAGE
         elif "sekibandcbcosmos_outputs" in value:
@@ -128,6 +132,15 @@ def start_event_hubs(hub):
     wait("the Event Hubs emulator is ready", lambda: "Successfully Up" in docker("logs", name))
 
 
+def start_postgres(databases):
+    run("postgres", 11, "postgres:16-alpine", {"POSTGRES_PASSWORD": PASSWORD})
+    wait("PostgreSQL is ready", lambda: "1 row" in subprocess.run(
+        ["docker", "exec", "-e", f"PGPASSWORD={PASSWORD}", f"{RUN}-postgres", "psql", "-h", f"{SUBNET}.11", "-U", "postgres",
+         "-c", "select 1"], capture_output=True, text=True).stdout)
+    for database in databases:
+        docker("exec", f"{RUN}-postgres", "createdb", "-U", "postgres", database)
+
+
 def check(output, api_image, pages):
     env = settings(output, "apiservice")
     app_service = "Microsoft.Web/sites" in (pathlib.Path(output) / "apiservice/apiservice.bicep").read_text()
@@ -135,13 +148,12 @@ def check(output, api_image, pages):
     docker("network", "create", "--subnet", f"{SUBNET}.0/24", RUN)
     run("storage", 10, ["mcr.microsoft.com/azure-storage/azurite:3.35.0", "azurite", "--blobHost", "0.0.0.0", "--queueHost",
                         "0.0.0.0", "--tableHost", "0.0.0.0", "--skipApiVersionCheck"], {})
-    run("postgres", 11, "postgres:16-alpine", {"POSTGRES_PASSWORD": PASSWORD})
-    wait("PostgreSQL is ready", lambda: "1 row" in subprocess.run(
-        ["docker", "exec", "-e", f"PGPASSWORD={PASSWORD}", f"{RUN}-postgres", "psql", "-h", f"{SUBNET}.11", "-U", "postgres",
-         "-c", "select 1"], capture_output=True, text=True).stdout)
-    for database in {re.search("Database=(.*)", v)[1] for v in env.values() if "Database=" in v}:
-        docker("exec", f"{RUN}-postgres", "createdb", "-U", "postgres", database)
-
+    databases = {re.search("Database=(.*)", v)[1] for v in env.values() if v.startswith("Host=")}
+    if databases:
+        start_postgres(databases)
+    if any(v.startswith("Server=tcp:") for v in env.values()):
+        # The API waits for the server and creates the database. In Azure the deployment creates it.
+        run("sqlserver", 14, "mcr.microsoft.com/mssql/server:2022-latest", {"ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": SQL_PASSWORD})
     if "ConnectionStrings__SekibanDcbCosmos" in env:
         start_cosmos(output)
     if "ConnectionStrings__DcbOrleansEvents" in env:
@@ -166,6 +178,8 @@ def check(output, api_image, pages):
     for number, api in enumerate(apis, 1):
         wait(f"the query on API {number} shows all 20", lambda: all(
             f"{location}-{n}\"" in call(api + "/api/weatherforecast?pageSize=100")[1] for n in range(20)), 90)
+        wait(f"the materialized view on API {number} shows all 20", lambda: all(
+            f"{location}-{n}\"" in call(api + "/api/weatherforecast-uwmv")[1] for n in range(20)), 90)
 
     for index, page in enumerate(pages):
         image, name = page.split("=")

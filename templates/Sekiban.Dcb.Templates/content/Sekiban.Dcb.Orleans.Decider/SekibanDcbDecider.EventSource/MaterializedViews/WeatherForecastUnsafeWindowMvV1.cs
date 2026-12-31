@@ -27,11 +27,19 @@ public sealed class WeatherForecastUnsafeWindowMvV1 : IUnsafeWindowMvProjector<W
     public UnsafeWindowMvSchema Schema { get; } = new(
         new UnsafeWindowMvColumn(
             "forecast_id",
+            //#if (sqlserver)
+            "UNIQUEIDENTIFIER NOT NULL",
+            //#else
             "UUID NOT NULL",
+            //#endif
             row => ((WeatherForecastUnsafeRow)row).ForecastId),
         new UnsafeWindowMvColumn(
             "location",
+            //#if (sqlserver)
+            "NVARCHAR(MAX) NOT NULL",
+            //#else
             "TEXT NOT NULL",
+            //#endif
             row => ((WeatherForecastUnsafeRow)row).Location),
         new UnsafeWindowMvColumn(
             "forecast_date",
@@ -43,7 +51,11 @@ public sealed class WeatherForecastUnsafeWindowMvV1 : IUnsafeWindowMvProjector<W
             row => ((WeatherForecastUnsafeRow)row).TemperatureC),
         new UnsafeWindowMvColumn(
             "summary",
+            //#if (sqlserver)
+            "NVARCHAR(MAX) NULL",
+            //#else
             "TEXT NULL",
+            //#endif
             row => (object?)((WeatherForecastUnsafeRow)row).Summary));
 
     public string? GetProjectionKey(Event ev) => ev.Payload switch

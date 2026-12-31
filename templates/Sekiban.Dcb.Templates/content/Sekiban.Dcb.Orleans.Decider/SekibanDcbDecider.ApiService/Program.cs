@@ -24,7 +24,11 @@ using Sekiban.Dcb.BlobStorage.AzureStorage;
 using Sekiban.Dcb.ColdEvents;
 using Sekiban.Dcb.MaterializedView;
 using Sekiban.Dcb.MaterializedView.Orleans;
+//#if (sqlserver)
+using Sekiban.Dcb.MaterializedView.SqlServer;
+//#else
 using Sekiban.Dcb.MaterializedView.Postgres;
+//#endif
 using Sekiban.Dcb.ServiceId;
 using Dcb.EventSource.MaterializedViews;
 using Dapper;
@@ -36,9 +40,13 @@ using SekibanDcbDecider.ApiService.Realtime;
 using SekibanDcbDecider.ApiService.Users;
 using SekibanDcbDecider.ApiService.Views;
 
-// Map snake_case Postgres columns onto PascalCase row properties when Dapper hydrates rows
+// Map snake_case columns onto PascalCase row properties when Dapper hydrates rows
 // returned from the materialized view tables.
 DefaultTypeMap.MatchNamesWithUnderscores = true;
+//#if (sqlserver)
+SqlServerTypes.Register();
+SqlMapper.AddTypeHandler(new SqlServerDate());
+//#endif
 
 const string EnsurePostgresDatabaseExistsConfigKey = "Postgres:EnsureDatabaseExists";
 
@@ -73,10 +81,15 @@ if (builder.Configuration.GetValue<bool>(EnsurePostgresDatabaseExistsConfigKey) 
     await PostgresDatabase.EnsureExistsAsync(eventStoreConnectionString);
 }
 
+//#if (sqlserver)
+// The lists of the application are materialized views in SQL Server, whatever the event store is.
+await SqlServerDatabase.EnsureExistsAsync(ViewDatabase.ResolveConnectionString(builder.Configuration));
+//#else
 // The lists of the application are materialized views in PostgreSQL, whatever the event store is.
 var viewConnectionString = ViewDatabase.ResolveConnectionString(builder.Configuration, eventStoreConnectionString);
 await PostgresDatabase.EnsureExistsAsync(viewConnectionString);
 builder.Configuration[$"ConnectionStrings:{ViewDatabase.ConnectionName}"] = viewConnectionString;
+//#endif
 
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
@@ -174,7 +187,11 @@ builder.Services.AddSekibanDcbMaterializedView(options =>
 builder.Services.AddMaterializedView<MeetingRoomMvV1>();
 builder.Services.AddMaterializedView<UserDirectoryMvV1>();
 builder.Services.AddMaterializedView<ClassRoomEnrollmentMvV1>();
+//#if (sqlserver)
+builder.Services.AddSekibanDcbMaterializedViewSqlServer(
+//#else
 builder.Services.AddSekibanDcbMaterializedViewPostgres(
+//#endif
     builder.Configuration,
     connectionStringName: ViewDatabase.ConnectionName,
     registerHostedWorker: false);
@@ -184,7 +201,11 @@ builder.Services.AddSingleton<ViewReader>();
 // The weather sample shows the unsafe window view: it shows an event as soon as it reads it, and the runtime moves the
 // event to the safe table later. The view has no notifications, it reads the event store again and again: every second,
 // or every 5 seconds with Cosmos DB, which charges for each read. A new forecast can take that long to appear.
+//#if (sqlserver)
+builder.Services.AddSekibanDcbUnsafeWindowMvSqlServer<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
+//#else
 builder.Services.AddSekibanDcbUnsafeWindowMv<WeatherForecastUnsafeWindowMvV1, WeatherForecastUnsafeRow>(
+//#endif
     builder.Configuration,
     connectionStringName: ViewDatabase.ConnectionName,
     idleDelay: TimeSpan.FromSeconds(databaseType == "cosmos" ? 5 : 1));

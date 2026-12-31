@@ -20,6 +20,15 @@ var storage = builder
     .RunAsEmulator(opt => opt.WithDataVolume());
 var multiProjectionOffload = storage.AddBlobs("MultiProjectionOffload");
 
+//#if (sqlserver)
+// SQL Server: the materialized views. They are apart from the events, so they can be built again at any time.
+var sqlServer = builder
+    .AddAzureSqlServer("dcbOrleansSqlServer")
+    // Named data volume: the data survives an AppHost restart. The generated password is kept in the
+    // AppHost user secrets, so it stays the same across restarts and matches the volume.
+    .RunAsContainer(container => container.WithDataVolume());
+var materializedViews = sqlServer.AddDatabase("DcbMaterializedViewSqlServer");
+//#else
 // PostgreSQL: the materialized views, and the events with Stack:EventStore=postgres
 var postgresServer = builder
     .AddAzurePostgresFlexibleServer("dcbOrleansPostgres")
@@ -32,7 +41,8 @@ var postgresServer = builder
 
 // Materialized view database (kept separate from the event store so that the
 // read-side schema can evolve without touching the source-of-truth event log).
-var materializedViewPostgres = postgresServer.AddDatabase("DcbMaterializedViewPostgres");
+var materializedViews = postgresServer.AddDatabase("DcbMaterializedViewPostgres");
+//#endif
 
 // Add the API Service
 var apiService = builder
@@ -40,10 +50,14 @@ var apiService = builder
     .WithHttpHealthCheck("/health", endpointName: "http")
     // Only connection strings. Aspire would also pass the database password in settings of its own.
     .WithReferenceEnvironment(ReferenceEnvironmentInjectionFlags.ConnectionString)
-    .WithReference(materializedViewPostgres)
+    .WithReference(materializedViews)
     .WithReference(multiProjectionOffload)
-    .WaitFor(materializedViewPostgres);
-var stack = Stack.AddTo(apiService, storage, postgresServer);
+    .WaitFor(materializedViews);
+//#if (sqlserver)
+var stack = Stack.AddTo(apiService, storage);
+//#else
+var stack = Stack.AddTo(apiService, postgresServer, storage);
+//#endif
 
 //#if (blazor)
 // The pages: Blazor Server. The browser calls only this application, and its server calls the API.
@@ -73,7 +87,11 @@ if (builder.ExecutionContext.IsRunMode)
 }
 else
 {
+    //#if (sqlserver)
+    var azure = AzureDeployment.Configure(builder, storage, sqlServer, stack, apiService);
+    //#else
     var azure = AzureDeployment.Configure(builder, storage, postgresServer, stack, apiService);
+    //#endif
     //#if (blazor)
     azure.AddPages(web);
     //#endif
