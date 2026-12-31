@@ -178,6 +178,8 @@ def check(output, api_image, pages):
     for number, api in enumerate(apis, 1):
         wait(f"the query on API {number} shows all 20", lambda: all(
             f"{location}-{n}\"" in call(api + "/api/weatherforecast?pageSize=100")[1] for n in range(20)), 90)
+        wait(f"the materialized view on API {number} shows all 20", lambda: all(
+            f"{location}-{n}\"" in call(api + "/api/weatherforecast-uwmv")[1] for n in range(20)), 90)
 
     for index, page in enumerate(pages):
         image, name = page.split("=")
