@@ -823,6 +823,15 @@ operators who need `VerifyOnly` must explicitly choose it after the target schem
 and after they have accepted that first-run convenience is no longer available. Keep that operational
 choice in the application deployment policy rather than changing the template default.
 
+Every DCB template always runs its materialized views, and the pages read their lists from them. Only the weather page
+reads the in-memory projection. In the templates without the Decider a switch on the pages reads the same lists from
+the in-memory projection instead.
+
+The templates set `PollInterval` to 200 ms and `SafeWindowMs` to 1000 (the setting `MaterializedView:SafeWindowMs` of the
+API; the library default is 5000), so the result of a command is normally in the list after one to two seconds. A
+smaller window is faster but tolerates less: an event that another instance commits later than the window can be missing
+in the view until the view is built again.
+
 ## Related Reading
 
 - [MultiProjection](04_multiple_aggregate_projector.md)

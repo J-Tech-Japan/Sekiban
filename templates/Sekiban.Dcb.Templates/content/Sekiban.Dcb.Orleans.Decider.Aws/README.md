@@ -59,6 +59,7 @@ Commands decide on tag states. Lists come from PostgreSQL tables that are built 
 - **Changing a view.** The tables can always be built again. When you change what an event does to a row, raise
   `ViewVersion`: the new version builds its own tables from the first event.
 - `/api/views/status` shows how far each view is.
+- **Names** are ordered by character code: `Beta`, `alpha`, `beta`, then kana and kanji. The binary collation of the column decides this.
 
 The connection string is `DcbMaterializedViewPostgres`. Without it, the API uses a database of this name on the PostgreSQL server
 of Orleans, and creates it when it does not exist. Without any PostgreSQL server the API does not start.

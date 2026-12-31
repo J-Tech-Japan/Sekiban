@@ -84,7 +84,7 @@ AWS uses CDK for infrastructure provisioning:
 - **ECS Fargate** – Hosts API/Web containers
 - **CloudFront + ALB** – CDN and load balancing
 - **DynamoDB** – Event store (tables auto-created)
-- **RDS PostgreSQL** – Orleans clustering
+- **RDS PostgreSQL** – Orleans clustering and the materialized views, in a database of their own
 - **Amazon SQS** – Orleans streams
 - **Amazon S3** – MultiProjection snapshots
 
