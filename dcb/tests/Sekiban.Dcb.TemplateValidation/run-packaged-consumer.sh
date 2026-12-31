@@ -223,11 +223,12 @@ template_specs=(
   'sekiban-dcb-orleans-aws|TemplateWithoutResultAws|SekibanDcbOrleansAws.slnx'
   'sekiban-dcb-decider|TemplateDecider|SekibanDcbDecider.slnx'
   'sekiban-dcb-decider-aws|TemplateDeciderAws|SekibanDcbDeciderAws.slnx'
-  # The test projects are the same for both page applications, so they run only above.
-  'sekiban-dcb-orleans|TemplateOrleansBlazor|SekibanDcbOrleans.slnx|--Frontend blazor --IncludeTests false'
-  'sekiban-dcb-orleans-withoutresult|TemplateWithoutResultBlazor|SekibanDcbOrleans.slnx|--Frontend blazor --IncludeTests false'
+  # The Azure templates keep their views in SQL Server above and in PostgreSQL here.
+  'sekiban-dcb-orleans|TemplateOrleansBlazor|SekibanDcbOrleans.slnx|--Frontend blazor --ViewDatabase postgres'
+  'sekiban-dcb-orleans-withoutresult|TemplateWithoutResultBlazor|SekibanDcbOrleans.slnx|--Frontend blazor --ViewDatabase postgres'
+  # The test projects of the AWS templates are the same for both page applications, so they run only above.
   'sekiban-dcb-orleans-aws|TemplateWithoutResultAwsBlazor|SekibanDcbOrleansAws.slnx|--Frontend blazor --IncludeTests false'
-  'sekiban-dcb-decider|TemplateDeciderBlazor|SekibanDcbDecider.slnx|--Frontend blazor --IncludeTests false'
+  'sekiban-dcb-decider|TemplateDeciderBlazor|SekibanDcbDecider.slnx|--Frontend blazor --ViewDatabase postgres'
   'sekiban-dcb-decider-aws|TemplateDeciderAwsBlazor|SekibanDcbDeciderAws.slnx|--Frontend blazor --IncludeTests false'
 )
 
@@ -248,6 +249,45 @@ check_one_frontend() {
     return 1
   fi
 }
+
+# A project generated for one database of the views must not name the other one, and shows no trace of the option.
+# PostgreSQL stays a choice for the events, so only the views, their queries and their tests must not know it.
+check_one_view_database() {
+  local directory="$1" name="$2" database="$3" exclude='--exclude-dir=node_modules --exclude-dir=bin --exclude-dir=obj'
+  if grep -rnE '#(if|else|endif)\b|--ViewDatabase' "$directory" --include='*.cs' --include='*.csproj' --include='*.json' \
+      --include='*.md' --include='*.slnx' --include='*.razor' --include='*.props' $exclude >&2; then
+    echo "The ${database} output of $name shows the template option." >&2
+    return 1
+  fi
+  if [[ "$database" == postgres ]]; then
+    if grep -rniE 'sql ?server|SqlClient|Azure\.Sql|Azure SQL|mssql' "$directory" --exclude=package-lock.json $exclude >&2; then
+      echo "The postgres output of $name names SQL Server." >&2
+      return 1
+    fi
+    grep -rq 'Sekiban.Dcb.MaterializedView.Postgres' "$directory/$name.ApiService/$name.ApiService.csproj"
+    return
+  fi
+  if grep -rnE 'MaterializedView\.Postgres|MaterializedViewPostgres|UnsafeWindowMvRegistration|Testcontainers\.PostgreSql' "$directory" $exclude >&2 ||
+      find "$directory" -name '*.cs' -not -path '*/obj/*' \( -path '*/MaterializedViews/*' -o -path '*/Views/*' \
+        -o -path '*/Endpoints/MaterializedView*' -o -path '*/Endpoints/WeatherUnsafeWindow*' -o -path "*/$name.Unit/*View*" \) -print0 |
+      xargs -0 grep -niE 'npgsql|postgre|on conflict|timestamptz|::|jsonb|= (true|false)\b.*"' >&2; then
+    echo "The sqlserver output of $name keeps something of PostgreSQL in its views." >&2
+    return 1
+  fi
+  grep -rq 'Sekiban.Dcb.MaterializedView.SqlServer' "$directory/$name.ApiService/$name.ApiService.csproj"
+}
+
+# The combinations that are built below are checked there. These two are only generated.
+for template in orleans:Orleans orleans-withoutresult:WithoutResult decider:Decider; do
+  for options in 'react postgres' 'blazor sqlserver'; do
+    read -r frontend view_database <<< "$options"
+    name="Template${template#*:}${frontend}"
+    run_net10 new "sekiban-dcb-${template%%:*}" --name "$name" --output "$work_root/generated-only/$name" \
+      --debug:custom-hive "$template_hive" --Frontend "$frontend" --ViewDatabase "$view_database" --no-restore
+    check_one_frontend "$work_root/generated-only/$name" "$name" "$frontend"
+    check_one_view_database "$work_root/generated-only/$name" "$name" "$view_database"
+  done
+done
 
 test_project_count=0
 for spec in "${template_specs[@]}"; do
@@ -271,6 +311,11 @@ for spec in "${template_specs[@]}"; do
   frontend=react
   if [[ "$options" == *'--Frontend blazor'* ]]; then frontend=blazor; fi
   check_one_frontend "$output_directory" "$output_name" "$frontend"
+  if [[ "$short_name" != *-aws ]]; then
+    view_database=sqlserver
+    if [[ "$options" == *'--ViewDatabase postgres'* ]]; then view_database=postgres; fi
+    check_one_view_database "$output_directory" "$output_name" "$view_database"
+  fi
 
   solution="$(find "$output_directory" -maxdepth 1 -name '*.slnx' -print -quit)"
   if [[ -z "$solution" ]]; then
@@ -286,8 +331,8 @@ for spec in "${template_specs[@]}"; do
   done < <(find "$output_directory" -type f -name '*Unit.csproj' -print | sort)
 done
 
-if (( test_project_count != 11 )); then
-  echo "Expected 11 bundled template test projects, ran ${test_project_count}." >&2
+if (( test_project_count != 17 )); then
+  echo "Expected 17 bundled template test projects, ran ${test_project_count}." >&2
   exit 1
 fi
 
