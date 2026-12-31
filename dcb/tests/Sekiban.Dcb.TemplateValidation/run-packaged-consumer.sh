@@ -284,7 +284,7 @@ for template in orleans:Orleans orleans-withoutresult:WithoutResult decider:Deci
     read -r frontend view_database <<< "$options"
     name="Template${template#*:}${frontend}"
     run_net10 new "sekiban-dcb-${template%%:*}" --name "$name" --output "$work_root/generated-only/$name" \
-      --debug:custom-hive "$template_hive" --Frontend "$frontend" --ViewDatabase "$view_database" --no-restore
+      --debug:custom-hive "$template_hive" --Frontend "$frontend" --ViewDatabase "$view_database"
     check_one_frontend "$work_root/generated-only/$name" "$name" "$frontend"
     check_one_view_database "$work_root/generated-only/$name" "$name" "$view_database"
   done
