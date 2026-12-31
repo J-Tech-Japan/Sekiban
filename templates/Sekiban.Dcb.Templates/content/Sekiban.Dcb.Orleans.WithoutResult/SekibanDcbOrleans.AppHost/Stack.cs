@@ -7,16 +7,25 @@ namespace SekibanDcbOrleans.AppHost;
 /// <summary>
 ///     Where the application keeps its events and grains, and how it passes events on: the section <c>Stack</c> of the
 ///     AppHost settings. The choices apply to local runs and to the deployment. The AppHost reads them once and tells
+//#if (sqlserver)
+///     the API. The views are always in SQL Server.
+//#else
 ///     the API. The views are always in PostgreSQL.
+//#endif
 /// </summary>
 internal sealed record Stack(
     IResourceBuilder<AzureCosmosDBResource>? Cosmos,
+    //#if (sqlserver)
+    IResourceBuilder<AzurePostgresFlexibleServerResource>? Postgres,
+    //#endif
     IResourceBuilder<AzureEventHubsResource>? EventHubs)
 {
     public static Stack AddTo(
         IResourceBuilder<DotnetProjectResource> api,
-        IResourceBuilder<AzureStorageResource> storage,
-        IResourceBuilder<AzurePostgresFlexibleServerResource> postgres)
+        //#if (postgres)
+        IResourceBuilder<AzurePostgresFlexibleServerResource> postgres,
+        //#endif
+        IResourceBuilder<AzureStorageResource> storage)
     {
         var builder = api.ApplicationBuilder;
         var eventStore = Choose(builder.Configuration, "EventStore", "cosmos", "postgres");
@@ -32,7 +41,12 @@ internal sealed record Stack(
         var sqlite = builder.ExecutionContext.IsRunMode && builder.Configuration["Sekiban:Database"] == "sqlite";
 
         var cosmos = eventStore == "cosmos" || grainStorage == "cosmos" ? AddCosmos(api) : null;
+        //#if (sqlserver)
+        var postgres = eventStore == "postgres" ? AddPostgres(builder) : null;
+        if (postgres is not null)
+        //#else
         if (eventStore == "postgres")
+        //#endif
         {
             var events = postgres.AddDatabase("DcbPostgres");
             api.WithReference(events).WaitFor(events);
@@ -67,9 +81,22 @@ internal sealed record Stack(
             CosmosContainers.Define(cosmos, events: eventStore == "cosmos", grains: grainStorage == "cosmos");
         }
 
+        //#if (sqlserver)
+        return new Stack(cosmos, postgres, eventHubs);
+        //#else
         return new Stack(cosmos, eventHubs);
+        //#endif
     }
 
+    //#if (sqlserver)
+    private static IResourceBuilder<AzurePostgresFlexibleServerResource> AddPostgres(IDistributedApplicationBuilder builder) =>
+        builder.AddAzurePostgresFlexibleServer("dcbOrleansPostgres")
+            .WithPasswordAuthentication()
+            // Named data volume: the events survive an AppHost restart. The generated password is kept in the
+            // AppHost user secrets, so it stays the same across restarts and matches the volume.
+            .RunAsContainer(container => container.WithDataVolume().WithDbGate());
+
+    //#endif
     private static IResourceBuilder<AzureCosmosDBResource> AddCosmos(IResourceBuilder<DotnetProjectResource> api)
     {
         var builder = api.ApplicationBuilder;

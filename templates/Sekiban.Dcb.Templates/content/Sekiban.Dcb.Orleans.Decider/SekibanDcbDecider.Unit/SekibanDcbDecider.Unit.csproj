@@ -16,8 +16,12 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <!-- Starts PostgreSQL in Docker for the tests of the materialized views -->
+    <!-- Starts the database in Docker for the tests of the materialized views -->
+    <!--#if (sqlserver) -->
+    <PackageReference Include="Testcontainers.MsSql" Version="4.17.0" />
+    <!--#else -->
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <!--#endif -->
     <PackageReference Include="Sekiban.Dcb.WithoutResult" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.Core.Testing" Version="$(SekibanDcbVersion)" />
     <PackageReference Include="Sekiban.Dcb.WithoutResult.Testing" Version="$(SekibanDcbVersion)" />

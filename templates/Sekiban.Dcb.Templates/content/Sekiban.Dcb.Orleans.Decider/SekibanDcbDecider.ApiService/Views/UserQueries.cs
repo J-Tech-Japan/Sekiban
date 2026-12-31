@@ -25,10 +25,14 @@ public static class UserQueries
              SELECT user_id, display_name, email, department, is_admin, is_active, registered_at,
                     monthly_reservation_limit
              FROM {view.Table(UserDirectoryMvV1.UsersLogicalTable)}
-             {(activeOnly ? "WHERE is_active" : "")}
+             {(activeOnly ? "WHERE is_active = @IsActive" : "")}
+             //#if (sqlserver)
+             ORDER BY display_name, CONVERT(CHAR(36), user_id)
+             //#else
              ORDER BY display_name, user_id
-             LIMIT @Limit OFFSET @Offset;
+             //#endif
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
-            paging,
+            new { IsActive = true, paging.Limit, paging.Offset },
             cancellationToken: cancellationToken))).AsList();
 }

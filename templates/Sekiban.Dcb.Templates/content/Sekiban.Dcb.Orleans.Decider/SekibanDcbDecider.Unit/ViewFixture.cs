@@ -1,19 +1,64 @@
+using System.Data.Common;
 using Dapper;
 using Dcb.EventSource;
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
 using NUnit.Framework;
 using Sekiban.Dcb.Common;
 using Sekiban.Dcb.Events;
 using Sekiban.Dcb.MaterializedView;
-using Sekiban.Dcb.MaterializedView.Postgres;
 using Sekiban.Dcb.Storage;
 using Sekiban.Dcb.Testing;
+using SekibanDcbDecider.ApiService;
 using SekibanDcbDecider.ApiService.Views;
+//#if (sqlserver)
+using Microsoft.Data.SqlClient;
+using Sekiban.Dcb.MaterializedView.SqlServer;
+using Testcontainers.MsSql;
+//#else
+using Npgsql;
+using Sekiban.Dcb.MaterializedView.Postgres;
 using Testcontainers.PostgreSql;
+//#endif
 
 namespace SekibanDcbDecider.Unit;
 
+//#if (sqlserver)
+/// <summary>One SQL Server in Docker for all tests of the views. Each test gets a database of its own.</summary>
+[SetUpFixture]
+public class ViewServer
+{
+    private static readonly Lazy<Task<MsSqlContainer>> Container = new(StartAsync);
+
+    public static async Task<string> CreateDatabaseAsync()
+    {
+        var connectionString = await ConnectionStringAsync($"views_{Guid.CreateVersion7():N}");
+        await SqlServerDatabase.EnsureExistsAsync(connectionString);
+        return connectionString;
+    }
+
+    public static async Task<string> ConnectionStringAsync(string database) =>
+        new SqlConnectionStringBuilder((await Container.Value).GetConnectionString())
+            { InitialCatalog = database, Pooling = false }.ConnectionString;
+
+    [OneTimeTearDown]
+    public async Task StopAsync()
+    {
+        if (Container.IsValueCreated)
+        {
+            await (await Container.Value).DisposeAsync();
+        }
+    }
+
+    private static async Task<MsSqlContainer> StartAsync()
+    {
+        DefaultTypeMap.MatchNamesWithUnderscores = true;
+        SqlServerTypes.Register();
+        var container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
+        await container.StartAsync();
+        return container;
+    }
+}
+//#else
 /// <summary>One PostgreSQL server in Docker for all tests of the views. Each test gets a database of its own.</summary>
 [SetUpFixture]
 public class ViewServer
@@ -22,14 +67,14 @@ public class ViewServer
 
     public static async Task<string> CreateDatabaseAsync()
     {
-        var server = (await Container.Value).GetConnectionString();
-        var name = $"views_{Guid.CreateVersion7():N}";
-        await using var connection = new NpgsqlConnection(server);
-        await connection.ExecuteAsync($"CREATE DATABASE {name};");
-        return new NpgsqlConnectionStringBuilder(server) { Database = name, Pooling = false }.ConnectionString;
+        var connectionString = await ConnectionStringAsync($"views_{Guid.CreateVersion7():N}");
+        await PostgresDatabase.EnsureExistsAsync(connectionString);
+        return connectionString;
     }
 
-    public static async Task<string> ServerAsync() => (await Container.Value).GetConnectionString();
+    public static async Task<string> ConnectionStringAsync(string database) =>
+        new NpgsqlConnectionStringBuilder((await Container.Value).GetConnectionString())
+            { Database = database, Pooling = false }.ConnectionString;
 
     [OneTimeTearDown]
     public async Task StopAsync()
@@ -48,6 +93,7 @@ public class ViewServer
         return container;
     }
 }
+//#endif
 
 /// <summary>Builds one materialized view from a list of events with the executor of the library.</summary>
 public sealed class ViewUnderTest<TProjector> : IAsyncDisposable
@@ -72,7 +118,11 @@ public sealed class ViewUnderTest<TProjector> : IAsyncDisposable
             options.SafeWindowMs = 0;
         });
         services.AddMaterializedView<TProjector>();
+        //#if (sqlserver)
+        services.AddSekibanDcbMaterializedViewSqlServer(connectionString, registerHostedWorker: false);
+        //#else
         services.AddSekibanDcbMaterializedViewPostgres(connectionString, registerHostedWorker: false);
+        //#endif
         _services = services.BuildServiceProvider();
         _executor = _services.GetRequiredService<IMvExecutor>();
         var projector = new TProjector();
@@ -92,20 +142,34 @@ public sealed class ViewUnderTest<TProjector> : IAsyncDisposable
         var store = new InMemoryEventStore(DomainType.GetDomainTypes().EventTypes);
         // Each event gets a later position than the one before.
         var time = DateTime.UtcNow.AddHours(-1);
-        await store.WriteEventsAsync(events.Select((payload, index) => new Event(
-            payload,
-            SortableUniqueId.Generate(time.AddMilliseconds(index), Guid.CreateVersion7()),
-            payload.GetType().Name,
-            Guid.CreateVersion7(),
-            new EventMetadata("test", "test", "test"),
-            [])).ToList());
+        await store.WriteEventsAsync(events.Select((payload, index) => ToEvent(payload, time.AddMilliseconds(index))).ToList());
         return await BuildAsync(store);
+    }
+
+    /// <summary>Two instances of the application create the tables of a new database at the same moment.</summary>
+    public static async Task CreateTwiceAtTheSameTimeAsync()
+    {
+        var connectionString = await ViewServer.CreateDatabaseAsync();
+        var store = new InMemoryEventStore(DomainType.GetDomainTypes().EventTypes);
+        await using var first = new ViewUnderTest<TProjector>(connectionString, store);
+        await using var second = new ViewUnderTest<TProjector>(connectionString, store);
+        await Task.WhenAll(
+            Task.Run(() => first._executor.InitializeAsync(first._host)),
+            Task.Run(() => second._executor.InitializeAsync(second._host)));
+        Assert.That(await first.CatchUpAsync(), Is.Zero);
+    }
+
+    /// <summary>Applies one more event, which is older than all events in the view.</summary>
+    public async Task ApplyOlderAsync(IEventPayload payload)
+    {
+        var older = ToEvent(payload, DateTime.UtcNow.AddHours(-2));
+        await _executor.ApplySerializableEventsAsync(_host, [older.ToSerializableEvent(DomainType.GetDomainTypes().EventTypes)]);
     }
 
     /// <summary>Forgets how far the view was built, so every event is applied a second time to the same rows.</summary>
     public async Task ApplyEverythingAgainAsync()
     {
-        await using var connection = new NpgsqlConnection(_connectionString);
+        await using var connection = Connect();
         var changed = await connection.ExecuteAsync(
             """
             UPDATE sekiban_mv_registry
@@ -118,7 +182,7 @@ public sealed class ViewUnderTest<TProjector> : IAsyncDisposable
 
     public async Task<OpenView> OpenAsync()
     {
-        var connection = new NpgsqlConnection(_connectionString);
+        var connection = Connect();
         await connection.OpenAsync();
         var tables = (await connection.QueryAsync<(string Logical, string Physical)>(
             "SELECT logical_table, physical_table FROM sekiban_mv_registry;")).ToDictionary(t => t.Logical, t => t.Physical);
@@ -126,6 +190,20 @@ public sealed class ViewUnderTest<TProjector> : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => _services.DisposeAsync();
+
+    //#if (sqlserver)
+    private DbConnection Connect() => new SqlConnection(_connectionString);
+    //#else
+    private DbConnection Connect() => new NpgsqlConnection(_connectionString);
+    //#endif
+
+    private static Event ToEvent(IEventPayload payload, DateTime time) => new(
+        payload,
+        SortableUniqueId.Generate(time, Guid.CreateVersion7()),
+        payload.GetType().Name,
+        Guid.CreateVersion7(),
+        new EventMetadata("test", "test", "test"),
+        []);
 
     private async Task<int> CatchUpAsync()
     {

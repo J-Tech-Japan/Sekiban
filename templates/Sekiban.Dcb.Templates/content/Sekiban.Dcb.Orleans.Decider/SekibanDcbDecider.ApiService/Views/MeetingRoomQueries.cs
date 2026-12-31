@@ -9,7 +9,7 @@ public sealed record RoomListItem
     public string Name { get; init; } = string.Empty;
     public int Capacity { get; init; }
     public string Location { get; init; } = string.Empty;
-    public string[] Equipment { get; init; } = [];
+    public IReadOnlyList<string> Equipment { get; init; } = [];
     public bool RequiresApproval { get; init; }
     public bool IsActive { get; init; }
 }
@@ -23,7 +23,7 @@ public sealed record ReservationListItem
     public DateTime StartTime { get; init; }
     public DateTime EndTime { get; init; }
     public string Purpose { get; init; } = string.Empty;
-    public string[] SelectedEquipment { get; init; } = [];
+    public IReadOnlyList<string> SelectedEquipment { get; init; } = [];
     public string Status { get; init; } = string.Empty;
     public bool RequiresApproval { get; init; }
     public Guid? ApprovalRequestId { get; init; }
@@ -44,7 +44,7 @@ public sealed record ApprovalInboxItem
     public string? Purpose { get; init; }
     public DateTime? StartTime { get; init; }
     public DateTime? EndTime { get; init; }
-    public Guid[] ApproverIds { get; init; } = [];
+    public IReadOnlyList<Guid> ApproverIds { get; init; } = [];
     public DateTime RequestedAt { get; init; }
     public string Status { get; init; } = string.Empty;
     public DateTime? DecidedAt { get; init; }
@@ -60,8 +60,12 @@ public static class MeetingRoomQueries
             $"""
              SELECT room_id, name, capacity, location, equipment, requires_approval, is_active
              FROM {view.Table(MeetingRoomMvV1.RoomsLogicalTable)}
+             //#if (sqlserver)
+             ORDER BY name, CONVERT(CHAR(36), room_id)
+             //#else
              ORDER BY name, room_id
-             LIMIT @Limit OFFSET @Offset;
+             //#endif
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
             paging,
             cancellationToken: cancellationToken))).AsList();
@@ -75,8 +79,12 @@ public static class MeetingRoomQueries
                     approval_decision_comment
              FROM {view.Table(MeetingRoomMvV1.ReservationsLogicalTable)}
              {(roomId is null ? "" : "WHERE room_id = @RoomId")}
+             //#if (sqlserver)
+             ORDER BY start_time, CONVERT(CHAR(36), reservation_id)
+             //#else
              ORDER BY start_time, reservation_id
-             LIMIT @Limit OFFSET @Offset;
+             //#endif
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
             new { RoomId = roomId, paging.Limit, paging.Offset },
             cancellationToken: cancellationToken))).AsList();
@@ -90,11 +98,15 @@ public static class MeetingRoomQueries
                     a.request_comment, r.organizer_id, r.organizer_name, r.purpose, r.start_time, r.end_time,
                     a.approver_ids, a.requested_at, a.status, a.decided_at, a.decision_comment
              FROM {view.Table(MeetingRoomMvV1.ApprovalRequestsLogicalTable)} a
-             LEFT JOIN {view.Table(MeetingRoomMvV1.ReservationsLogicalTable)} r USING (reservation_id)
+             LEFT JOIN {view.Table(MeetingRoomMvV1.ReservationsLogicalTable)} r ON r.reservation_id = a.reservation_id
              LEFT JOIN {view.Table(MeetingRoomMvV1.RoomsLogicalTable)} room ON room.room_id = a.room_id
              {(pendingOnly ? "WHERE a.status = 'Pending'" : "")}
+             //#if (sqlserver)
+             ORDER BY a.requested_at DESC, CONVERT(CHAR(36), a.approval_request_id)
+             //#else
              ORDER BY a.requested_at DESC, a.approval_request_id
-             LIMIT @Limit OFFSET @Offset;
+             //#endif
+             OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
              """,
             paging,
             cancellationToken: cancellationToken))).AsList();

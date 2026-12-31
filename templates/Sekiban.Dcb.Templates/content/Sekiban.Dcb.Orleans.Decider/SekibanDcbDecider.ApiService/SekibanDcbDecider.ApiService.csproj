@@ -48,7 +48,13 @@
         <PackageReference Include="Sekiban.Dcb.CosmosDb" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Sekiban.Dcb.Sqlite" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Sekiban.Dcb.MaterializedView" Version="$(SekibanDcbVersion)" />
+        <!--#if (sqlserver) -->
+        <PackageReference Include="Sekiban.Dcb.MaterializedView.SqlServer" Version="$(SekibanDcbVersion)" />
+        <!-- Lets Microsoft.Data.SqlClient log in with the managed identity in Azure -->
+        <PackageReference Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="8.0.0" />
+        <!--#else -->
         <PackageReference Include="Sekiban.Dcb.MaterializedView.Postgres" Version="$(SekibanDcbVersion)" />
+        <!--#endif -->
         <PackageReference Include="Sekiban.Dcb.MaterializedView.Orleans" Version="$(SekibanDcbVersion)" />
         <PackageReference Include="Dapper" Version="2.1.100" />
     </ItemGroup>

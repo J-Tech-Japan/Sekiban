@@ -1,8 +1,15 @@
 using Dapper;
 using Dcb.EventSource.MaterializedViews;
 using Microsoft.AspNetCore.Mvc;
+//#if (sqlserver)
+using Microsoft.Data.SqlClient;
+using Registration = Sekiban.Dcb.MaterializedView.SqlServer.UnsafeWindowMvSqlServerRegistration;
+using SchemaResolver = Sekiban.Dcb.MaterializedView.SqlServer.UnsafeWindowMvSqlServerSchemaResolver;
+//#else
 using Npgsql;
-using Sekiban.Dcb.MaterializedView.Postgres;
+using Registration = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvRegistration;
+using SchemaResolver = Sekiban.Dcb.MaterializedView.Postgres.UnsafeWindowMvSchemaResolver;
+//#endif
 
 namespace SekibanDcbDecider.ApiService.Endpoints;
 
@@ -14,10 +21,8 @@ public static class WeatherUnsafeWindowEndpoints
 {
     public static void MapWeatherUnsafeWindowEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var uwmvResolverKey = UnsafeWindowMvRegistration
-            .SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
-        var uwmvConnectionKey = UnsafeWindowMvRegistration
-            .ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
+        var uwmvResolverKey = Registration.SchemaResolverKey<WeatherForecastUnsafeWindowMvV1>();
+        var uwmvConnectionKey = Registration.ConnectionStringKey<WeatherForecastUnsafeWindowMvV1>();
 
         endpoints
             .MapGet(
@@ -27,10 +32,14 @@ public static class WeatherUnsafeWindowEndpoints
                     [FromQuery] bool? includeDeleted,
                     CancellationToken ct) =>
                 {
-                    var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
+                    var resolver = sp.GetRequiredKeyedService<SchemaResolver>(uwmvResolverKey);
                     var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
 
+                    //#if (sqlserver)
+                    await using var connection = new SqlConnection(connectionString);
+                    //#else
                     await using var connection = new NpgsqlConnection(connectionString);
+                    //#endif
                     await connection.OpenAsync(ct);
 
                     var view = (includeDeleted ?? false) ? resolver.CurrentView : resolver.CurrentLiveView;
@@ -43,7 +52,11 @@ public static class WeatherUnsafeWindowEndpoints
                             SELECT forecast_id, location, forecast_date, temperature_c, summary,
                                    _is_deleted, _last_event_version, _last_sortable_unique_id
                             FROM {view}
+                            //#if (sqlserver)
+                            ORDER BY forecast_date DESC, CONVERT(CHAR(36), forecast_id)
+                            //#else
                             ORDER BY forecast_date DESC, forecast_id
+                            //#endif
                             """,
                             cancellationToken: ct));
                     return Results.Ok(rows);
@@ -57,10 +70,14 @@ public static class WeatherUnsafeWindowEndpoints
                     [FromServices] IServiceProvider sp,
                     CancellationToken ct) =>
                 {
-                    var resolver = sp.GetRequiredKeyedService<UnsafeWindowMvSchemaResolver>(uwmvResolverKey);
+                    var resolver = sp.GetRequiredKeyedService<SchemaResolver>(uwmvResolverKey);
                     var connectionString = sp.GetRequiredKeyedService<string>(uwmvConnectionKey);
 
+                    //#if (sqlserver)
+                    await using var connection = new SqlConnection(connectionString);
+                    //#else
                     await using var connection = new NpgsqlConnection(connectionString);
+                    //#endif
                     await connection.OpenAsync(ct);
 
                     var safeCount = await SqlMapper.ExecuteScalarAsync<long>(
@@ -71,10 +88,10 @@ public static class WeatherUnsafeWindowEndpoints
                         new CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable}", cancellationToken: ct));
                     var needsRebuildCount = await SqlMapper.ExecuteScalarAsync<long>(
                         connection,
-                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = TRUE", cancellationToken: ct));
+                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.UnsafeTable} WHERE _needs_rebuild = @Yes", new { Yes = true }, cancellationToken: ct));
                     var tombstoneCount = await SqlMapper.ExecuteScalarAsync<long>(
                         connection,
-                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = TRUE", cancellationToken: ct));
+                        new CommandDefinition($"SELECT COUNT(*) FROM {resolver.SafeTable} WHERE _is_deleted = @Yes", new { Yes = true }, cancellationToken: ct));
 
                     return Results.Ok(new
                     {
