@@ -45,7 +45,9 @@ DCB を本番運用する際のポイントをまとめます。DCB は Azure �
 Azure テンプレートは `aspire deploy` でデプロイします。生成されたプロジェクトの AppHost が Azure のリソースも定義します（`AzureDeployment.cs`）。
 API は Container Apps か App Service、画面は Container Apps で動きます。既定では、イベントと Grain はサーバーレスの Cosmos DB に入り、
 ストリームは Event Hubs を通ります。AppHost の設定の `Stack` で、PostgreSQL、Azure Storage、Queue Storage に変更できます。マテリアライズドビューは
-PostgreSQL に置きます。API はマネージド ID を使い、Cosmos DB、Event Hubs、Storage はキーを受け付けません。手順は生成されたプロジェクトの README に
+Azure SQL Database に置きます。`--ViewDatabase postgres` で生成したプロジェクトでは PostgreSQL に置きます。Azure SQL のデータベースのサイズは
+`Basic` で、`AzureDeployment:SqlDatabaseSize` で `S0`、`S1`、`S2` に変更できます。API はマネージド ID を使い、この ID が SQL サーバーの管理者も
+兼ねます。Azure SQL はパスワードを、Cosmos DB、Event Hubs、Storage はキーを受け付けません。手順は生成されたプロジェクトの README に
 あります。「インフラ構成」は、デプロイの定義を自分で書く場合の説明です。
 
 ### インフラ構成

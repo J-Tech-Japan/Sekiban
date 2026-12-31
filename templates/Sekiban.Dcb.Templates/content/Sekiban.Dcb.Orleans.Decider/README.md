@@ -7,7 +7,11 @@ dotnet build SekibanDcbDecider.slnx
 dotnet run --project SekibanDcbDecider.AppHost --launch-profile http
 ```
 
+<!--#if (sqlserver) -->
+Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store (the emulator of Cosmos DB by default) and SQL Server for the materialized views.
+<!--#else -->
 Use the Aspire dashboard for the endpoints of the pages, the API and the databases. The AppHost and project launch profiles set `ASPNETCORE_ENVIRONMENT=Development`. Stop the AppHost when finished. The AppHost starts the event store (the emulator of Cosmos DB by default) and a PostgreSQL database for the materialized views.
+<!--#endif -->
 
 [DCB 11.3.0](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.en.md) makes an idle materialized view read the event store every 60 seconds instead of about every 5 seconds ([日本語](https://github.com/J-Tech-Japan/Sekiban/blob/main/docs/releases/dcb-v11.3.0-library.ja.md)).
 
@@ -43,7 +47,7 @@ register the first administrator on the page "Users", or with
 
 ## Reading: materialized views
 
-Commands decide on tag states. Lists come from PostgreSQL tables that are built from the events:
+Commands decide on tag states. Lists come from tables that are built from the events:
 
 | View | Tables | Lists |
 |---|---|---|
@@ -56,12 +60,20 @@ Commands decide on tag states. Lists come from PostgreSQL tables that are built 
   `MaterializedView:SafeWindowMs` (1000), so this takes a little more than a second. Without the parameter a list
   answers at once and may be a moment behind. After 10 seconds the API answers 504.
 - **Paging.** `pageNumber` and `pageSize` (default 100, at most 1000) run in SQL, like the filters and the sorting.
+- **Order of names.** Names are ordered by character code: `Beta`, `alpha`, `beta`, then kana and kanji. The binary
+  collation of the column decides this. For the order of a language, give the column another collation.
 - **Changing a view.** The tables can always be built again. When you change what an event does to a row, raise
   `ViewVersion`: the new version builds its own tables from the first event.
 - `/api/views/status` shows how far each view is.
 
+<!--#if (sqlserver) -->
+The connection string is `DcbMaterializedViewSqlServer`. Without it the API does not start. The API creates the database
+when it does not exist, and turns `READ_COMMITTED_SNAPSHOT` on, so that a list reads all its tables at the same moment and
+does not wait for an event that is being applied. Azure SQL has this setting on from the start.
+<!--#else -->
 The connection string is `DcbMaterializedViewPostgres`. Without it, the API uses a database of this name on the PostgreSQL server
 of the event store, and creates it when it does not exist. Without any PostgreSQL server the API does not start.
+<!--#endif -->
 
 Weather shows two other ways to read: `/api/weatherforecast` comes from an in-memory projection, and
 `/api/weatherforecast-uwmv` from an unsafe window view. That view shows an event as soon as it reads it, but it can miss an event
@@ -110,7 +122,17 @@ The section `Stack` in `appsettings.json` of the AppHost chooses the services, f
 | `GrainStorage` (grains, clustering, reminders) | `cosmos` | `azurestorage` |
 | `Stream` | `eventhubs` | `queue` (Azure Queue Storage) |
 
+<!--#if (sqlserver) -->
+The materialized views are always in SQL Server, and large snapshots in Blob storage. A local run starts only the services it needs, in containers. Their data survives a restart of the AppHost. The choice does not move data. When you change `EventStore`, start with empty stores, because the stored grains and views belong to the old events: locally, stop the AppHost and remove the volumes of the application (`docker volume ls`).
+
+The views hold nothing of their own. When you replace their database by an empty one, the API builds them again from the events.
+
+The image of SQL Server exists for x64 only. On a Mac with Apple silicon Docker Desktop runs it with Rosetta, which its settings must allow ("Use Rosetta for x86_64/amd64 emulation on Apple Silicon"). It needs about 2 GB of memory, and the first start takes longer.
+<!--#else -->
 The materialized views are always in PostgreSQL, and large snapshots in Blob storage. A local run starts only the services it needs, in containers. Their data survives a restart of the AppHost. The choice does not move data. When you change `EventStore`, start with empty stores, because the stored grains and views belong to the old events: locally, stop the AppHost and remove the volumes of the application (`docker volume ls`).
+
+The views hold nothing of their own. When you replace their database by an empty one, the API builds them again from the events.
+<!--#endif -->
 
 Local streams stay in the memory of the API and do not guarantee delivery on restart. `Orleans:UseInMemoryStreams=false` in the settings of the AppHost uses the emulator of the chosen `Stream` instead.
 
@@ -143,10 +165,24 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 - `AllowedIpRanges` takes IPv4 ranges. All commands stop while it is empty, because the application has no login. `0.0.0.0/0` opens the pages to everybody.
 - Only the application with the pages has a public address. The API is reached inside the virtual network.
 - `EventHubsTier` is `Basic` (default) or `Standard`. Event Hubs keeps an event for one day. In `Basic` it has a public address; in `Standard` it is reached only through a private endpoint.
+<!--#if (sqlserver) -->
+- `SqlDatabaseSize` is the size of the Azure SQL database with the views: `Basic` (default, at most 2 GB), `S0`, `S1` or `S2`. Use a larger one when lists get slow or the views get large.
+- Cosmos DB and Azure SQL are reached only through private endpoints. Cosmos DB, Event Hubs and the storage account accept no keys: the API has roles through its managed identity. Azure SQL accepts no password: the identity of the API is the administrator of the server and its only login. To look into the database yourself, make a Microsoft Entra group the administrator, with your account and the identity of the API in it.
+- With `EventStore` `postgres` there is a PostgreSQL server too, behind a private endpoint. Its password is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role.
+<!--#else -->
 - Cosmos DB and PostgreSQL are reached only through private endpoints. Cosmos DB, Event Hubs and the storage account accept no keys: the API has roles through its managed identity. The password of PostgreSQL is generated and kept in Key Vault. The storage account and Key Vault keep their public endpoints; access needs a role.
+<!--#endif -->
 - The deployment creates the containers in Cosmos DB (`CosmosContainers.cs`), because an identity cannot create them. Add a container of your own there.
+<!--#if (sqlserver) -->
+- The generated sizes are small: each application starts with one replica, and a PostgreSQL server for the events is burstable and has no standby. Change them in `AzureDeployment.cs`.
+<!--#else -->
 - The generated sizes are small: each application starts with one replica, and there is a burstable PostgreSQL server without a standby. Change them in `AzureDeployment.cs`.
+<!--#endif -->
+<!--#if (sqlserver) -->
+- Cosmos DB is serverless: it costs per request and per stored gigabyte, and also while nobody uses the application, because the silos and the views keep reading. Event Hubs costs per hour, private endpoints too, and `Standard` more than `Basic`. Azure SQL costs per hour, also when nobody uses it. Look at the prices of the resources before you deploy.
+<!--#else -->
 - Cosmos DB is serverless: it costs per request and per stored gigabyte, and also while nobody uses the application, because the silos and the views keep reading. Event Hubs costs per hour, private endpoints too, and `Standard` more than `Basic`. PostgreSQL costs per hour even when it holds only the views. Look at the prices of the resources before you deploy.
+<!--#endif -->
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
 ## Before production
@@ -217,7 +253,7 @@ this was a mistake?". `formal/User.lean` does the same for users, and `formal/En
 student and a classroom never disagree about an enrollment. The models generate `formal/transitions.json`, and
 `ReservationStateMachineTests`, `UserStateMachineTests` and `EnrollmentStateTests` run every entry through the
 real handlers and projectors. `MeetingRoomViewTests` and `UserDirectoryViewTests` compare the rows of the views with
-these states (they start PostgreSQL in Docker). `EveryEventIsWrittenByACommand` finds an event without a command. When you add a
+these states (they start a database in Docker). `EveryEventIsWrittenByACommand` finds an event without a command. When you add a
 state, an event or a command, the tests fail until the table covers it. You need Lean only to change a model.
 
 ## Command validation

@@ -31,15 +31,22 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb
 
 # The same with Blazor Server pages
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
+
+# The materialized views in PostgreSQL instead of SQL Server (Azure templates)
+dotnet new sekiban-dcb-orleans -n Contoso.Dcb --ViewDatabase postgres
 ```
 
 The .NET 11 SDK is required: the templates generate .NET 11 projects that use C# 15. The published templates 11.2.1 still
-generate .NET 10 projects with Blazor pages and have no `--Frontend` option. The libraries support both `net10.0` and `net11.0`.
+generate .NET 10 projects with Blazor pages and have neither `--Frontend` nor `--ViewDatabase`. The libraries support both `net10.0` and `net11.0`.
 
 The template provisions:
 
 - Orleans silo + Aspire AppHost, with memory streams locally and Event Hubs or Azure Queue streams in Azure
-- Cosmos DB for events and grains (the emulator locally), or PostgreSQL and Azure Storage; PostgreSQL for the materialized views
+- Cosmos DB for events and grains (the emulator locally), or PostgreSQL and Azure Storage
+- SQL Server for the materialized views (Azure SQL Database in Azure), or PostgreSQL with `--ViewDatabase postgres`. The
+  generated project contains the code for the chosen database only. A view is built from the events, so an empty database
+  is filled again when you replace the old one. The image of SQL Server exists for x64 only: on a Mac with Apple silicon,
+  turn on Rosetta for x86_64/amd64 emulation in Docker Desktop
 - API service exposing command/query endpoints
 - Pages in React (Next.js, the default) or Blazor Server. The browser calls only the server of the pages, which calls the API
 - ServiceDefaults project for health checks, logging, and OpenTelemetry

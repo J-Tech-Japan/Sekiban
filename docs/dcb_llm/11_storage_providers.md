@@ -702,14 +702,15 @@ so that the store is a decision somebody made, visible in the code that made it.
 
 ## Materialized View Storage
 
-Materialized views are currently implemented for PostgreSQL:
+Materialized views can be in PostgreSQL, SQL Server, MySQL or SQLite. The Azure templates use SQL Server by default and
+PostgreSQL with `--ViewDatabase postgres`; the AWS template uses PostgreSQL.
 
 - `Sekiban.Dcb.MaterializedView` – core contracts and hosted catch-up worker
-- `Sekiban.Dcb.MaterializedView.Postgres` – registry, executor, row access, and table updates
+- `Sekiban.Dcb.MaterializedView.Postgres`, `.SqlServer`, `.MySql`, `.Sqlite` – registry, executor, row access, and table updates
 - `Sekiban.Dcb.MaterializedView.Orleans` – grain orchestration and query accessor
 
-This is separate from the main event store package. In the current PoC, a service can store events in one database and
-materialized view tables in another PostgreSQL database or schema. See [Materialized View Basics](20_materialized_view.md).
+This is separate from the main event store package. A service can store events in one database and materialized view
+tables in another one of a different kind. See [Materialized View Basics](20_materialized_view.md).
 
 ## Conditional (Unique-Key) Append — SEK-G15
 

@@ -46,8 +46,10 @@ The Azure templates deploy with `aspire deploy`: the AppHost of the generated pr
 (`AzureDeployment.cs`). The API runs on Container Apps or on App Service, and the pages run on Container Apps. By
 default serverless Cosmos DB holds the events and the grains, and Event Hubs carries the stream. `Stack` in the
 settings of the AppHost changes this to PostgreSQL, Azure Storage and Queue Storage. The materialized views are in
-PostgreSQL. The API uses a managed identity; Cosmos DB, Event Hubs and Storage accept no keys. The README of the
-generated project has the steps. The part "Infrastructure" is for a deployment that you write yourself.
+Azure SQL Database, or in PostgreSQL when the project was generated with `--ViewDatabase postgres`. The size of the Azure
+SQL database is `Basic`; `AzureDeployment:SqlDatabaseSize` changes it to `S0`, `S1` or `S2`. The API uses a managed
+identity, which is also the administrator of the SQL server; Azure SQL accepts no password, and Cosmos DB, Event Hubs and
+Storage accept no keys. The README of the generated project has the steps. The part "Infrastructure" is for a deployment that you write yourself.
 
 ### Infrastructure
 

@@ -199,7 +199,9 @@ builder.Services.AddSekibanDcbMaterializedView(options =>
 呼び出し元と不一致の場合は、MV の infrastructure やイベントストアへの I/O より前に拒否されます。
 
 プロジェクターは引き続き SQL を直接返します。複数 provider で 1 つの projector を使いたい場合は、
-`ctx.DatabaseType` を見て SQL 方言を切り替えてください。Unsafe Window MV は v1 時点では PostgreSQL のみです。
+`ctx.DatabaseType` を見て SQL 方言を切り替えてください。Azure のテンプレートには、同じプロジェクターの
+SQL Server 版と PostgreSQL 版があります。`--ViewDatabase sqlserver` と `--ViewDatabase postgres` で生成したプロジェクトを見比べてください。
+Unsafe Window MV にも 4 つのデータベースそれぞれの登録メソッドがあります（[登録](21_unsafe_window_materialized_view.md#登録)）。
 
 ## プロジェクターの書き方
 

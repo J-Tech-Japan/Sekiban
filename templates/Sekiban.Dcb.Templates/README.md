@@ -20,11 +20,22 @@ dotnet new install Sekiban.Dcb.Templates
 | `sekiban-dcb-decider` | WithoutResult (Decider パターン) | Cosmos DB / Postgres / SQLite | Azure Blob | Azure |
 | `sekiban-dcb-decider-aws` | WithoutResult (Decider パターン) | DynamoDB | Amazon S3 | AWS |
 
-Azure のテンプレートは、既定でイベントと Grain を Cosmos DB（サーバーレス）に保存し、ストリームに Event Hubs を使います。AppHost の `appsettings.json` の `Stack` で、イベントストアを PostgreSQL、Grain を Azure Storage、ストリームを Queue Storage に変更できます。ローカル実行ではエミュレーターを使い、ストリームはメモリー上で動きます。マテリアライズドビューは常に PostgreSQL に置きます。
+Azure のテンプレートは、既定でイベントと Grain を Cosmos DB（サーバーレス）に保存し、ストリームに Event Hubs を使います。AppHost の `appsettings.json` の `Stack` で、イベントストアを PostgreSQL、Grain を Azure Storage、ストリームを Queue Storage に変更できます。ローカル実行ではエミュレーターを使い、ストリームはメモリー上で動きます。
 
-Decider の 2 つのテンプレートは、部屋・予約・承認・利用者の一覧をマテリアライズドビューから読みます。そのため、イベントストアの種類にかかわらず PostgreSQL が必要です。ログイン機能はなく、操作する利用者を画面で選びます。公開する前に、ログインを追加するか、接続元を制限してください。
+Azure のテンプレートは、マテリアライズドビューのデータベースを `--ViewDatabase` で選べます。生成されたプロジェクトには、選んだほうのコードだけが入ります。後から切り替える設定はありません。ビューはイベントから作り直せるので、データベースを空のものに替えても、API がイベントから組み立て直します。
 
-Azure テンプレートのイベントストアは生成後に `Sekiban:Database` 設定で切り替えます (既定は Postgres)。AWS テンプレートは DynamoDB のみをサポートし、既定も DynamoDB です。
+| `--ViewDatabase` | ローカル実行 | Azure |
+|---|---|---|
+| `sqlserver` (既定) | SQL Server のコンテナー | Azure SQL Database（既定のサイズは `Basic`。`AzureDeployment:SqlDatabaseSize` で `S0`、`S1`、`S2` に変更できます） |
+| `postgres` | PostgreSQL のコンテナー | Azure Database for PostgreSQL |
+
+SQL Server のイメージは x64 用だけです。Apple シリコンの Mac では、Docker Desktop の設定で Rosetta による x86_64/amd64 のエミュレーションを有効にしてください。
+
+名前の一覧は、どちらのデータベースでも文字コード順に並びます（大文字、小文字、かな、漢字の順）。基本多言語面の外にある文字（「𠮷」など）と、全角英数字・半角カナとの前後だけは、2 つのデータベースで異なります。
+
+Decider の 2 つのテンプレートは、部屋・予約・承認・利用者の一覧をマテリアライズドビューから読みます。そのため、イベントストアの種類にかかわらず、ビューのデータベースが必要です。AWS のテンプレートではビューは PostgreSQL に置きます。ログイン機能はなく、操作する利用者を画面で選びます。公開する前に、ログインを追加するか、接続元を制限してください。
+
+AWS テンプレートは DynamoDB のみをサポートし、既定も DynamoDB です。
 
 Azure テンプレートは `aspire deploy` でデプロイします。すべてを Container Apps に置く形と、API を App Service に置き画面を Container Apps に置く形を選べます。手順は生成されたプロジェクトの README にあります。
 
