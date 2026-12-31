@@ -205,6 +205,7 @@ if (string.IsNullOrWhiteSpace(viewConnectionString))
         "The materialized views are in SQL Server. Set the connection string 'DcbMaterializedViewSqlServer'.");
 }
 
+SqlMapper.AddTypeHandler(new SqlServerDate());
 await SqlServerDatabase.EnsureExistsAsync(viewConnectionString);
 builder.Services.AddSekibanDcbMaterializedViewSqlServer(
     builder.Configuration,

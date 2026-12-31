@@ -45,6 +45,7 @@ using SekibanDcbDecider.ApiService.Views;
 DefaultTypeMap.MatchNamesWithUnderscores = true;
 //#if (sqlserver)
 SqlServerTypes.Register();
+SqlMapper.AddTypeHandler(new SqlServerDate());
 //#endif
 
 const string EnsurePostgresDatabaseExistsConfigKey = "Postgres:EnsureDatabaseExists";

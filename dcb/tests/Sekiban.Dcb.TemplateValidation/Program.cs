@@ -489,7 +489,7 @@ internal static class Program
         string[] shared =
         [
             "AppHost/AzureDeployment.cs", "AppHost/CosmosContainers.cs", "AppHost/Stack.cs", "ApiService/SiloEndpoints.cs",
-            "ApiService/SiloStorage.cs", "ApiService/SqlServerDatabase.cs"
+            "ApiService/SiloStorage.cs", "ApiService/SqlServerDatabase.cs", "ApiService/SqlServerDate.cs"
         ];
 
         var roots = Templates.Select(template => template.Root).Where(root => !root.EndsWith(".Aws", StringComparison.Ordinal)).ToArray();

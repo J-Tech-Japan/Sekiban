@@ -260,7 +260,8 @@ check_one_view_database() {
     return 1
   fi
   if [[ "$database" == postgres ]]; then
-    if grep -rniE 'sql ?server|SqlClient|Azure\.Sql|Azure SQL|mssql' "$directory" --exclude=package-lock.json $exclude >&2; then
+    # "PostgreSQL server" is allowed.
+    if grep -rniE '(^|[^r].|.[^e]|^.)sql ?server|SqlClient|Azure\.Sql|Azure SQL|mssql' "$directory" --exclude=package-lock.json $exclude >&2; then
       echo "The postgres output of $name names SQL Server." >&2
       return 1
     fi

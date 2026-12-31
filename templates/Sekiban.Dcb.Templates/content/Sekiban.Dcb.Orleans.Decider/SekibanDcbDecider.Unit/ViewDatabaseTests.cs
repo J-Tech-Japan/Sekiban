@@ -123,6 +123,19 @@ public class ViewDatabaseTests
         Assert.That(await SnapshotIsOnAsync(connectionString), Is.True);
     }
 
+    [Test]
+    [Category("Docker")]
+    public async Task ADateColumn_IsReadAsDateOnly()
+    {
+        SqlMapper.AddTypeHandler(new SqlServerDate());
+        await using var connection = new SqlConnection(await ViewServer.ConnectionStringAsync("master"));
+        Assert.That(
+            await connection.QuerySingleAsync<DateRow>("SELECT @Day AS day", new { Day = new DateOnly(2026, 11, 20) }),
+            Is.EqualTo(new DateRow(new DateOnly(2026, 11, 20))));
+    }
+
+    private sealed record DateRow(DateOnly Day);
+
     private static async Task<bool> SnapshotIsOnAsync(string connectionString)
     {
         await using var connection = new SqlConnection(connectionString);

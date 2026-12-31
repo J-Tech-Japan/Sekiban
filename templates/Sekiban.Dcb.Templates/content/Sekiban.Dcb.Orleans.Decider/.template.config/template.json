@@ -62,7 +62,7 @@
       "modifiers": [
         { "condition": "(!react)", "exclude": [ "SekibanDcbDecider.WebNext/**/*" ] },
         { "condition": "(!blazor)", "exclude": [ "SekibanDcbDecider.Web/**/*" ] },
-        { "condition": "(!sqlserver)", "exclude": [ "SekibanDcbDecider.ApiService/SqlServerDatabase.cs", "SekibanDcbDecider.ApiService/Views/SqlServerTypes.cs" ] },
+        { "condition": "(!sqlserver)", "exclude": [ "SekibanDcbDecider.ApiService/SqlServerDatabase.cs", "SekibanDcbDecider.ApiService/SqlServerDate.cs", "SekibanDcbDecider.ApiService/Views/SqlServerTypes.cs" ] },
         { "condition": "(!postgres)", "exclude": [ "SekibanDcbDecider.EventSource/MaterializedViews/MvNames.cs" ] },
         {
           "condition": "(!IncludeTests)",

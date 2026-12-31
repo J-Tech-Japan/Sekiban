@@ -61,7 +61,7 @@
       "modifiers": [
         { "condition": "(!react)", "exclude": [ "SekibanDcbOrleans.WebNext/**/*" ] },
         { "condition": "(!blazor)", "exclude": [ "SekibanDcbOrleans.Web/**/*" ] },
-        { "condition": "(!sqlserver)", "exclude": [ "SekibanDcbOrleans.ApiService/SqlServerDatabase.cs" ] },
+        { "condition": "(!sqlserver)", "exclude": [ "SekibanDcbOrleans.ApiService/SqlServerDatabase.cs", "SekibanDcbOrleans.ApiService/SqlServerDate.cs" ] },
         {
           "condition": "(!IncludeTests)",
           "exclude": [

@@ -157,6 +157,18 @@ public class ClassRoomViewTests
     [Test]
     public void ManagedIdentity_HasItsProvider() => Assert.That(
         SqlAuthenticationProvider.GetProvider(SqlAuthenticationMethod.ActiveDirectoryDefault), Is.Not.Null);
+
+    [Test]
+    public async Task ADateColumn_IsReadAsDateOnly()
+    {
+        SqlMapper.AddTypeHandler(new SqlServerDate());
+        await using var connection = Connect();
+        Assert.That(
+            await connection.QuerySingleAsync<DateRow>("SELECT @Day AS day", new { Day = new DateOnly(2026, 11, 20) }),
+            Is.EqualTo(new DateRow(new DateOnly(2026, 11, 20))));
+    }
+
+    private sealed record DateRow(DateOnly Day);
     //#endif
 
     private async Task AssertListsAsync()
