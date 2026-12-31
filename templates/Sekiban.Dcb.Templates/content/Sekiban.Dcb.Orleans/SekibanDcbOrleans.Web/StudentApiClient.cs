@@ -17,7 +17,7 @@ public class StudentApiClient(HttpClient httpClient)
         int? pageNumber = null,
         int? pageSize = null,
         string? waitForSortableUniqueId = null,
-        bool useMaterializedView = false,
+        bool useMaterializedView = true,
         CancellationToken cancellationToken = default)
     {
         var queryParams = new List<string>();

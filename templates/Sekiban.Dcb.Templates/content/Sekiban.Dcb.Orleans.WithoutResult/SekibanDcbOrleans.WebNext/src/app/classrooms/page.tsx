@@ -26,7 +26,7 @@ import { ErrorMessage } from "@/components/error-message";
 import { QuerySourceSwitch, type QuerySource } from "@/components/query-source";
 
 export default function ClassroomsPage() {
-  const [source, setSource] = useState<QuerySource>("memory");
+  const [source, setSource] = useState<QuerySource>("materialized-view");
   const [pageSize, setPageSize] = useState(10);
   const [currentPage, setCurrentPage] = useState(1);
   const [lastSortableUniqueId, setLastSortableUniqueId] = useState<string | undefined>();
@@ -117,7 +117,7 @@ export default function ClassroomsPage() {
           setCurrentPage(1);
         }}
       />
-      <ErrorMessage message={error?.message} />
+      <ErrorMessage message={error?.message} onRetry={() => refetch()} />
 
       {/* Stats Cards */}
       <div className="grid gap-4 md:grid-cols-4">
@@ -130,7 +130,7 @@ export default function ClassroomsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{totalClassrooms}</p>
+                <p className="text-2xl font-bold">{classrooms ? totalClassrooms : "–"}</p>
                 <p className="text-sm text-muted-foreground">Total Classrooms</p>
               </div>
             </div>
@@ -146,7 +146,7 @@ export default function ClassroomsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{availableClassrooms}</p>
+                <p className="text-2xl font-bold">{classrooms ? availableClassrooms : "–"}</p>
                 <p className="text-sm text-muted-foreground">Available</p>
               </div>
             </div>
@@ -162,7 +162,7 @@ export default function ClassroomsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{fullClassrooms}</p>
+                <p className="text-2xl font-bold">{classrooms ? fullClassrooms : "–"}</p>
                 <p className="text-sm text-muted-foreground">Full</p>
               </div>
             </div>
@@ -178,7 +178,7 @@ export default function ClassroomsPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-2xl font-bold">{totalCapacity}</p>
+                <p className="text-2xl font-bold">{classrooms ? totalCapacity : "–"}</p>
                 <p className="text-sm text-muted-foreground">Total Capacity</p>
               </div>
             </div>
@@ -226,7 +226,9 @@ export default function ClassroomsPage() {
                 Loading classrooms...
               </div>
             </div>
-          ) : classrooms && classrooms.length > 0 ? (
+          ) : !classrooms ? (
+            <p className="px-6 pb-6 text-sm text-muted-foreground">The classrooms could not be loaded.</p>
+          ) : classrooms.length > 0 ? (
             <div className="border-t">
               <Table>
                 <TableHeader>

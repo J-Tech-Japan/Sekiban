@@ -2,11 +2,11 @@
 
 import { Button } from "@/components/ui/button";
 
-export type QuerySource = "memory" | "materialized-view";
+export type QuerySource = "materialized-view" | "memory";
 
 const sources: { value: QuerySource; label: string }[] = [
-  { value: "memory", label: "Memory projection" },
   { value: "materialized-view", label: "Materialized view" },
+  { value: "memory", label: "Memory projection" },
 ];
 
 /** Chooses where the lists are read from. Both show the same data. */

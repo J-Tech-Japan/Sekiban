@@ -9,15 +9,6 @@ builder.AddServiceDefaults();
 // Add services to the container.
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
-// Add HttpClient for API calls
-builder.Services.AddHttpClient(
-    "ApiService",
-    client =>
-    {
-        // Use explicit http endpoint for apiservice
-        client.BaseAddress = new Uri("https+http://apiservice");
-    });
-
 // Add WeatherApiClient
 builder.Services.AddHttpClient<WeatherApiClient>(client =>
 {

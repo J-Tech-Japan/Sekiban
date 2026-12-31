@@ -113,7 +113,10 @@ builder.Services.AddSekibanDcbMaterializedView(options =>
 {
     options.ServiceId = serviceId;
     options.BatchSize = 100;
-    options.PollInterval = TimeSpan.FromSeconds(1);
+    options.PollInterval = TimeSpan.FromMilliseconds(200);
+    // An event enters a view when it is older than this window. A larger window tolerates slower commits,
+    // but a list that waits for the result of a command answers later.
+    options.SafeWindowMs = builder.Configuration.GetValue("MaterializedView:SafeWindowMs", 1000);
 });
 builder.Services.AddMaterializedView<ClassRoomEnrollmentMvV1>();
 
