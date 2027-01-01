@@ -110,7 +110,7 @@ else:
     expect("vnetPrivatePortsCount: 2" in api, "the site has no private ports for the silos")
     expect("Microsoft.Network/privateEndpoints@" in api, "the site has no private endpoint")
     logs = re.findall(r"'Microsoft.Insights/diagnosticSettings@[\w-]+' = \{(.*?)\n\}", everything, re.S)
-    expect(len(logs) == 1 and "scope: webapp" in logs[0] and re.findall(r"category: '(\w+)'", logs[0]) == ["AppServiceConsoleLogs"]
+    expect(len(logs) == 1 and "scope: webapp" in logs[0] and re.findall(r"category: '(\w+)'\s*enabled: (\w+)", logs[0]) == [("AppServiceConsoleLogs", "true")]
            and "workspaceId: apps_outputs_azure_log_analytics_workspace_id" in logs[0],
            "the console logs of the site do not go to the workspace of the Container Apps")
     plan, expected = read("api-plan"), os.environ.get("AzureDeployment__AppServicePlan", "B1")
