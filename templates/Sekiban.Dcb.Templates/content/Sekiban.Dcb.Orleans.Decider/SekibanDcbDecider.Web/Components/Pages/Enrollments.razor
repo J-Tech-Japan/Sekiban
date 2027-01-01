@@ -6,7 +6,8 @@
 @attribute [StreamRendering]
 @rendermode InteractiveServer
 
-@inject IHttpClientFactory HttpClientFactory
+@inject StudentApiClient StudentApiClient
+@inject ClassRoomApiClient ClassRoomApiClient
 @inject EnrollmentApiClient EnrollmentApiClient
 @inject IJSRuntime JsRuntime
 @inject ILogger<Enrollments> Logger
@@ -184,15 +185,15 @@
         StateHasChanged();
         try
         {
-            var studentsTask = LoadAsync<StudentState>("students", waitForSortableUniqueId);
-            var classroomsTask = LoadAsync<ClassRoomItem>("classrooms", waitForSortableUniqueId);
-            var enrollmentsTask = LoadAsync<EnrollmentItem>("enrollments", waitForSortableUniqueId);
+            var studentsTask = StudentApiClient.GetStudentsAsync(waitForSortableUniqueId: waitForSortableUniqueId);
+            var classroomsTask = ClassRoomApiClient.GetClassRoomsAsync(waitForSortableUniqueId: waitForSortableUniqueId);
+            var enrollmentsTask = EnrollmentApiClient.GetEnrollmentsAsync(waitForSortableUniqueId);
             await Task.WhenAll(studentsTask, classroomsTask, enrollmentsTask);
             if (load == loadCount)
             {
-                students = await studentsTask;
-                classrooms = await classroomsTask;
-                enrollments = await enrollmentsTask;
+                students = [.. await studentsTask];
+                classrooms = [.. await classroomsTask];
+                enrollments = [.. await enrollmentsTask];
             }
         }
         catch (Exception ex)
@@ -203,14 +204,6 @@
                 loadError = "The enrollments could not be loaded. Try again in a moment.";
             }
         }
-    }
-
-    private async Task<List<T>> LoadAsync<T>(string list, string? waitForSortableUniqueId)
-    {
-        var query = string.IsNullOrEmpty(waitForSortableUniqueId)
-            ? string.Empty
-            : $"?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}";
-        return await HttpClientFactory.CreateClient("ApiService").GetFromJsonAsync<List<T>>($"api/{list}{query}") ?? [];
     }
 
     private async Task HandleEnrollStudent()
