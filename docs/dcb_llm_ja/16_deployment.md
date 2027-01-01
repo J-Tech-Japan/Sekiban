@@ -29,7 +29,7 @@ DCB を本番運用する際のポイントをまとめます。DCB は Azure �
 | Orleans クラスタリング | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
 | Orleans ストリーム | Event Hubs / Azure Queue | メモリー |
 | スナップショット | Azure Blob Storage | Amazon S3 |
-| CDN | Azure CDN | CloudFront |
+| CDN | テンプレートではなし | CloudFront |
 
 ## 事前チェックリスト
 
@@ -60,10 +60,10 @@ Queue Storage に変更できます。`--ViewDatabase postgres` で生成した�
 |---|---|---|
 | API | Container Apps | App Service。既定は `B1` |
 | 更新 | 止まらない | Basic プランでは約 30 秒止まる |
-| 台数を増やす | Container Apps の既定の HTTP ルールで 1〜10 台 | `AzureDeployment.cs` を編集する。Basic プランは最大 3 台、自動スケールなし |
+| 台数を増やす | Container Apps の[既定の HTTP ルール](https://learn.microsoft.com/azure/container-apps/scale-app)で 1〜10 台 | `AzureDeployment.cs` を編集する。Basic プランは[最大 3 台](https://learn.microsoft.com/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-app-service-limits)、自動スケールなし |
 | 向いている場合 | 更新中も使えるようにしたい | プランの安さを優先したい |
 
-App Service で止めずに更新するにはデプロイスロットを使います。スロットには Standard 以上のプランが必要で、テンプレートでは
+App Service で止めずに更新するには[デプロイスロット](https://learn.microsoft.com/azure/app-service/deploy-staging-slots)を使います。スロットには Standard 以上のプランが必要で、テンプレートでは
 構成していません。
 
 ### 手順
@@ -79,7 +79,7 @@ App Service で止めずに更新するにはデプロイスロットを使い�
 6. Decider テンプレートのみ：まだ誰も登録されていません。「Users」の画面で最初の管理者を登録し、「Acting as」でその利用者を
    選びます。
 
-試験デプロイでは、最初のデプロイに 11〜14 分、更新に約 2 分かかりました。
+新しいバージョンをデプロイするには、もう一度 `aspire deploy` を実行します。試験デプロイでは、最初のデプロイに 11〜14 分、更新に約 2 分かかりました。
 
 GitHub からデプロイする場合は、生成されたプロジェクトの `.github/workflows/deploy.yml` を手動で起動します。クラウドの鍵を保存せずに
 ログインします。準備の手順は README の「Deploy from GitHub Actions」にあります。*この workflow は、まだ実際のクラウドに対して
@@ -133,16 +133,17 @@ West US 3 での 1 か月（730 時間）のおよその金額です。単位は
 - **403 になる、別のサブスクリプションに向かう**：Azure CLI に複数のアカウントがあると、Aspire は既定のサブスクリプションの
   アカウントを使います。先に `az account set` を実行します。
 - **Aspire が質問しない、前の場所にデプロイする**：回答は環境名ごとに手元のマシンに保存され、次回も使われます。アプリをもう 1 つ
-  作る場合は、別の名前を使います：`aspire deploy --environment <名前>`。`--clear-cache` は生成済みの PostgreSQL のパスワードも
+  作る場合は、別の名前（`aspire deploy --environment <名前>`）と別のリソースグループを使います。`--clear-cache` は生成済みの PostgreSQL のパスワードも
   忘れるので、PostgreSQL を使わないアプリか、新しくデプロイするアプリだけで使ってください。
-- **Container Apps 環境を作れない**：サブスクリプションとリージョンごとに環境の数の上限があり、とても小さい場合があります。
+- **Container Apps 環境を作れない**：[環境の数](https://learn.microsoft.com/azure/container-apps/quotas)には上限があり、サブスクリプションによってはとても小さい場合があります。
   どれかを削除するか、ポータルで上限の引き上げを申請します。
-- **App Service で設定が効かない**：Linux の App Service は、設定名のドットを `_` に置き換えます。
+- **App Service で設定が効かない**：Linux の App Service では、[設定名のドット](https://learn.microsoft.com/azure/app-service/configure-common#configure-app-settings)が `_` に変わります。
   `Logging__LogLevel__Orleans` のように、ドットのない名前を使います。
 
 ### 削除
 
-`aspire destroy` は、イベントも含めてリソースグループ全体を削除します。確定する前に、表示される一覧を読んでください。終わったら、
+`aspire destroy` は、イベントも含めてリソースグループ全体を削除します。**`--environment <名前>` を付けてデプロイした場合は、ここでも
+同じ名前を付けてください。** 付けないと、既定の名前 `Production` のアプリが対象になります。確定する前に、表示される一覧を読んでください。終わったら、
 グループが消えたことをポータルで確認します。GitHub Actions 用の ID は別のグループにあります。削除コマンドは README にあります。
 
 ### デプロイの定義を自分で書く場合
@@ -181,10 +182,12 @@ bash scripts/deploy.sh dev
 
 最後のコマンドの前に、`config/dev.json` にリージョンを書きます。Decider テンプレートでは、アプリを使える人の IP 範囲
 （`access.allowedCidrs`）も書きます。スクリプトは、アカウントを CDK 用に準備し、イメージのリポジトリを作り、イメージをビルドして
-デプロイします。最後にアドレスを表示します。Decider テンプレートでは、「Users」の画面で最初の管理者を登録します。
+デプロイします。最後にアドレスを表示します。新しいバージョンをデプロイするときも、同じコマンドを実行します。Decider テンプレートでは、「Users」の画面で最初の管理者を登録します。
 
 **Decider ではないテンプレート（`sekiban-dcb-orleans-aws`）には、この一覧がありません。アドレスを知っている人は誰でもアプリを
 使えます。** 短い試用を超えて使う場合は、先にログインか接続元の制限を加えてください。
+
+ログは CloudWatch のロググループ `/ecs/<名前>-api-dev` と `/ecs/<名前>-web-dev` にあり、1 週間保存されます。
 
 GitHub Actions 用の workflow もあります。準備の手順は `infrastructure/README.md` にあります。
 

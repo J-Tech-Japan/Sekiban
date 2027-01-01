@@ -29,7 +29,7 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 | Orleans Clustering | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
 | Orleans Streams | Event Hubs / Azure Queue | In memory |
 | Snapshots | Azure Blob Storage | Amazon S3 |
-| CDN | Azure CDN | CloudFront |
+| CDN | None in the templates | CloudFront |
 
 ## Pre-Deployment Checklist
 
@@ -60,11 +60,11 @@ decides about the API with the Orleans silo:
 |---|---|---|
 | API | Container Apps | App Service, `B1` by default |
 | An update | does not interrupt | interrupts for about 30 seconds on a Basic plan |
-| More instances | one to ten, by the default HTTP rule of Container Apps | by editing `AzureDeployment.cs`; at most three on a Basic plan, no autoscaling |
+| More instances | one to ten, by the [default HTTP rule](https://learn.microsoft.com/azure/container-apps/scale-app) of Container Apps | by editing `AzureDeployment.cs`; [at most three](https://learn.microsoft.com/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-app-service-limits) on a Basic plan, no autoscaling |
 | Choose it when | the application must stay reachable during updates | the lower price of the plan matters more |
 
-Deployment slots avoid the interruption on App Service. They need the plan Standard or higher, and the templates do not set
-them up.
+[Deployment slots](https://learn.microsoft.com/azure/app-service/deploy-staging-slots) avoid the interruption on App Service. They need the plan Standard or
+higher, and the templates do not set them up.
 
 ### Steps
 
@@ -80,7 +80,8 @@ them up.
 6. Decider template only: nobody is registered yet. Register the first administrator on the page "Users", and choose that
    user in "Acting as".
 
-The first deployment took 11 to 14 minutes in our trials, an update about 2 minutes.
+To deploy a new version, run `aspire deploy` again. The first deployment took 11 to 14 minutes in our trials, an update about
+2 minutes.
 
 To deploy from GitHub instead, start the workflow `.github/workflows/deploy.yml` of the generated project by hand. It logs in
 without a stored key of the cloud. The setup is in the README, under "Deploy from GitHub Actions". *We have not yet run this
@@ -137,18 +138,20 @@ few minutes.
 - **403, or the wrong subscription**: with several accounts in the Azure CLI, Aspire uses the account of the default
   subscription. Run `az account set` first.
 - **Aspire does not ask, or deploys to the old place**: it keeps your answers for each environment name on your machine and
-  uses them again. For a second copy of the application use another name: `aspire deploy --environment <name>`.
+  uses them again. For a second copy of the application use another name, `aspire deploy --environment <name>`, and another resource
+  group.
   `--clear-cache` also forgets a generated PostgreSQL password, so use it only for an application that has no PostgreSQL or
   that you deploy new.
-- **The Container Apps environment cannot be created**: the number of environments per subscription and region is limited, to
+- **The Container Apps environment cannot be created**: the [number of environments](https://learn.microsoft.com/azure/container-apps/quotas) is limited, to
   a very small number in some subscriptions. Remove one, or ask for a higher quota in the portal.
-- **A setting has no effect on App Service**: App Service for Linux replaces a dot in the name of a setting with `_`. Use names
-  without a dot, for example `Logging__LogLevel__Orleans`.
+- **A setting has no effect on App Service**: App Service for Linux does not keep a
+  [dot in the name of a setting](https://learn.microsoft.com/azure/app-service/configure-common#configure-app-settings); it becomes `_`. Use names without a dot, for example `Logging__LogLevel__Orleans`.
 
 ### Remove it
 
-`aspire destroy` deletes the resource group with everything in it, the events too. Read what it lists before you confirm. Check
-in the portal that the group is gone. An identity for GitHub Actions is in a group of its own; the README has the command.
+`aspire destroy` deletes the resource group with everything in it, the events too. **When you deployed with
+`--environment <name>`, give the same name here.** Without it the command is about the application of the default name
+`Production`. Read what it lists before you confirm. Check in the portal that the group is gone. An identity for GitHub Actions is in a group of its own; the README has the command.
 
 ### Write your own deployment
 
@@ -186,10 +189,12 @@ bash scripts/deploy.sh dev
 
 Enter the region in `config/dev.json` before the last command, and in the Decider template also who may use the application
 (`access.allowedCidrs`). The script prepares the account for CDK, creates the image repositories, builds the images and
-deploys. At the end it prints the address. In the Decider template register the first administrator on the page "Users".
+deploys. At the end it prints the address. Run it again to deploy a new version. In the Decider template register the first administrator on the page "Users".
 
 **The template without the Decider pattern (`sekiban-dcb-orleans-aws`) has no such list: everybody who knows the address can
 use the application.** Add a login or a restriction before you deploy it for more than a short trial.
+
+The logs are in CloudWatch, in the groups `/ecs/<name>-api-dev` and `/ecs/<name>-web-dev`, and are kept for one week.
 
 The workflow for GitHub Actions is there too. Its setup is in `infrastructure/README.md`.
 
