@@ -27,7 +27,7 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 | Container Hosting | Container Apps / App Service | ECS Fargate |
 | Event Store | Postgres / Cosmos DB | DynamoDB |
 | Orleans Clustering | Azure Table / Cosmos DB | RDS PostgreSQL (ADO.NET) |
-| Orleans Streams | Event Hubs / Azure Queue | Amazon SQS |
+| Orleans Streams | Event Hubs / Azure Queue | In memory |
 | Snapshots | Azure Blob Storage | Amazon S3 |
 | CDN | Azure CDN | CloudFront |
 
@@ -42,16 +42,115 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 
 ## Azure Deployment
 
-The Azure templates deploy with `aspire deploy`: the AppHost of the generated project describes the Azure resources
-(`AzureDeployment.cs`). The API runs on Container Apps or on App Service, and the pages run on Container Apps. By
-default serverless Cosmos DB holds the events and the grains, and Event Hubs carries the stream. `Stack` in the
-settings of the AppHost changes this to PostgreSQL, Azure Storage and Queue Storage. The materialized views are in
-Azure SQL Database, or in PostgreSQL when the project was generated with `--ViewDatabase postgres`. The size of the Azure
-SQL database is `Basic`; `AzureDeployment:SqlDatabaseSize` changes it to `S0`, `S1` or `S2`. The API uses a managed
-identity, which is also the administrator of the SQL server; Azure SQL accepts no password, and Cosmos DB, Event Hubs and
-Storage accept no keys. The README of the generated project has the steps. The part "Infrastructure" is for a deployment that you write yourself.
+This part and the next one describe the DCB templates **after version 11.2.1**. Older template packages contain other
+deployment files. The README of the generated project has all commands and settings; this guide says how to choose, what it
+costs, and what to expect.
 
-### Infrastructure
+The Azure templates deploy with `aspire deploy`: the AppHost of the generated project describes the Azure resources
+(`AzureDeployment.cs`). By default serverless Cosmos DB holds the events and the grains, Event Hubs carries the stream, and
+Azure SQL Database holds the materialized views. `Stack` in the settings of the AppHost changes the first two to PostgreSQL,
+Azure Storage and Queue Storage. A project generated with `--ViewDatabase postgres` keeps the views in PostgreSQL.
+
+### Choose where the API runs
+
+The pages always run on Container Apps and are the only part with a public entrance for users. `AzureDeployment:Shape`
+decides about the API with the Orleans silo:
+
+| | `aca` (default) | `appservice-api` |
+|---|---|---|
+| API | Container Apps | App Service, `B1` by default |
+| An update | does not interrupt | interrupts for about 30 seconds on a Basic plan |
+| More instances | one to ten, by the default HTTP rule of Container Apps | by editing `AzureDeployment.cs`; at most three on a Basic plan, no autoscaling |
+| Choose it when | the application must stay reachable during updates | the lower price of the plan matters more |
+
+Deployment slots avoid the interruption on App Service. They need the plan Standard or higher, and the templates do not set
+them up.
+
+### Steps
+
+1. Install the .NET 11 SDK, Docker, the Azure CLI and the Aspire CLI 17.0.2. Your account needs the role Owner, or
+   Contributor and User Access Administrator.
+2. Choose the subscription: `az login`, then `az account set --subscription <name or ID>`.
+3. Enter in `appsettings.json` of the AppHost who may open the pages (`AzureDeployment:AllowedIpRanges`). The templates have
+   no login, so nothing is deployed while the list is empty.
+4. Run `aspire deploy` in the folder of the AppHost. It asks for the subscription, the region and the resource group. Use a
+   new resource group: removing the application deletes the whole group.
+5. Open the address of the pages that it prints. Until the materialized views are built for the first time, lists answer 503
+   with `Retry-After`.
+6. Decider template only: nobody is registered yet. Register the first administrator on the page "Users", and choose that
+   user in "Acting as".
+
+The first deployment took 11 to 14 minutes in our trials, an update about 2 minutes.
+
+To deploy from GitHub instead, start the workflow `.github/workflows/deploy.yml` of the generated project by hand. It logs in
+without a stored key of the cloud. The setup is in the README, under "Deploy from GitHub Actions". *We have not yet run this
+workflow against a cloud account.*
+
+### What it costs
+
+Approximate prices per month (730 hours) in West US 3, in US dollars without tax, computed on 2026-12-31 from the
+[Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) for the
+default settings with one instance each:
+
+| | `aca` | `appservice-api` |
+|---|---|---|
+| API | 39 | 12 (`B1`) |
+| Pages (idle all month to busy all month) | 12 to 39 | 12 to 39 |
+| Load balancer and two public addresses of the Container Apps network | 26 | 26 |
+| Event Hubs Basic | 11 | 11 |
+| Azure SQL `Basic` | 5 | 5 |
+| Private endpoints (2 or 3) | 15 | 22 |
+| Container registries (1 or 2) | 5 | 10 |
+| Cosmos DB, without users | 1 | 1 |
+| **Total** | **about 115 to 140** | **about 100 to 125** |
+
+- Not contained: requests to Cosmos DB and its storage (0.25 per million RU and per GB), logs above the free 5 GB, storage
+  transactions, network traffic. The free monthly amount of Container Apps is not deducted.
+- This is a calculation, not a bill. Look at the cost analysis of your subscription after the first days.
+- The API on Container Apps does not get the lower idle price: it used about 0.02 vCPU without users, and the
+  [limit is 0.01](https://learn.microsoft.com/azure/container-apps/billing).
+- A PostgreSQL server (`B1ms`, 32 GB) costs about 16 and takes the place of Azure SQL with `--ViewDatabase postgres`. With
+  `EventStore` `postgres` and views in Azure SQL you pay for both, and for one more private endpoint.
+
+### What to expect in operation
+
+Measured on 2026-12-31 in West US 3 with the Decider template (React, default `Stack`, library 11.3.0). Requests came from
+outside the region. The other choices of `Stack`, the Blazor pages, the other two templates, and more than one day of
+operation were not tried in Azure.
+
+- **Time until a new user is in the list**: 1.6 to 1.7 seconds (median), and 1.5 to 2.2 seconds with four parallel writers on
+  two instances.
+- **Update**: with `aca`, none of 648 reads and writes failed during an update. With `appservice-api` on `B1`, requests got no
+  answer for about 30 seconds, also with two instances.
+- **Restart on App Service**: with two instances, 5 of 860 list reads answered 500 during four restarts, and none of 859
+  writes. A read fails when it waits for an answer from the instance that is leaving (`SiloUnavailableException`). Repeat the
+  read; no data is lost.
+- **Memory of `B1`**: about 80 % used. Use `B2` or `P0v3` when the API needs more.
+- **Azure SQL `Basic`**: about 60 % load with two writes and two lists per second. Use `S0` or larger for more.
+- **Cosmos DB without users**: about 119 RU per minute with one instance, 155 with two.
+
+Logs are in the Log Analytics workspace of the deployment; the README has a query for each shape. A new line appears after a
+few minutes.
+
+### When a deployment does not work
+
+- **403, or the wrong subscription**: with several accounts in the Azure CLI, Aspire uses the account of the default
+  subscription. Run `az account set` first.
+- **Aspire does not ask, or deploys to the old place**: it keeps your answers for each environment name on your machine and
+  uses them again. For a second copy of the application use another name: `aspire deploy --environment <name>`.
+  `--clear-cache` also forgets a generated PostgreSQL password, so use it only for an application that has no PostgreSQL or
+  that you deploy new.
+- **The Container Apps environment cannot be created**: the number of environments per subscription and region is limited, to
+  a very small number in some subscriptions. Remove one, or ask for a higher quota in the portal.
+- **A setting has no effect on App Service**: App Service for Linux replaces a dot in the name of a setting with `_`. Use names
+  without a dot, for example `Logging__LogLevel__Orleans`.
+
+### Remove it
+
+`aspire destroy` deletes the resource group with everything in it, the events too. Read what it lists before you confirm. Check
+in the portal that the group is gone. An identity for GitHub Actions is in a group of its own; the README has the command.
+
+### Write your own deployment
 
 - **Orleans Cluster** – Deploy silos behind a load balancer. Use Azure App Service, AKS, or container orchestrators.
 - **Event Store** – Managed Postgres (Azure Database for PostgreSQL Flexible Server) or Cosmos DB.
@@ -59,65 +158,69 @@ Storage accept no keys. The README of the generated project has the steps. The p
 - **Azure Storage** – Blobs (snapshots); also Tables (clustering), Queues (streams) and Blobs (grain state) without Cosmos DB and Event Hubs.
 - **Redis** (optional) – For caching API responses or storing session state if you run Blazor Server at scale.
 
-### Configuration
-
-`appsettings.json` of the AppHost in the Azure templates, with the defaults:
-
-```json
-{
-  "Stack": {
-    "EventStore": "cosmos",
-    "GrainStorage": "cosmos",
-    "Stream": "eventhubs"
-  }
-}
-```
-
 ---
 
 ## AWS Deployment
 
-### Infrastructure
+*The present AWS stack was checked with `cdk synth` and local stand-ins. It has not been deployed to an AWS account.*
 
-AWS uses CDK for infrastructure provisioning:
+The two AWS templates deploy with a CDK project in the folder `infrastructure`:
 
-- **ECS Fargate** – Hosts API/Web containers
-- **CloudFront + ALB** – CDN and load balancing
-- **DynamoDB** – Event store (tables auto-created)
-- **RDS PostgreSQL** – Orleans clustering and the materialized views, in a database of their own
-- **Amazon SQS** – Orleans streams
-- **Amazon S3** – MultiProjection snapshots
+- **ECS Fargate** – the API with the Orleans silo, and the pages, on ARM
+- **CloudFront + ALB** – the entrance
+- **DynamoDB** – the events; the application creates the tables
+- **RDS PostgreSQL** – Orleans clustering and reminders, and the materialized views in a database of their own
+- **Amazon S3** – snapshots
+- **Amazon SQS** – queues are created but not used. Streams and grain state are in memory: they are lost at a restart, the
+  events are not
 
-### CDK Deployment
+### Steps
+
+You need the AWS CLI with the login of an administrator, Docker with buildx, Node.js 22 or later, and `jq`.
 
 ```bash
-cd dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure
-
-# Create configuration file
-cp lib/config/dev.sample.json lib/config/dev.json
-# Edit dev.json to set AWS_ACCOUNT_ID and AWS_REGION
-
-# Deploy
-./deploy.sh dev
+cd infrastructure
+cp config/dev.sample.json config/dev.json
+bash scripts/deploy.sh dev
 ```
 
-### Configuration
+Enter the region in `config/dev.json` before the last command, and in the Decider template also who may use the application
+(`access.allowedCidrs`). The script prepares the account for CDK, creates the image repositories, builds the images and
+deploys. At the end it prints the address. In the Decider template register the first administrator on the page "Users".
 
-```json
-{
-  "Sekiban": {
-    "Database": "dynamodb"
-  },
-  "AWS_REGION": "us-west-1",
-  "DYNAMODB_TABLE_PREFIX": "myapp"
-}
-```
+**The template without the Decider pattern (`sekiban-dcb-orleans-aws`) has no such list: everybody who knows the address can
+use the application.** Add a login or a restriction before you deploy it for more than a short trial.
+
+The workflow for GitHub Actions is there too. Its setup is in `infrastructure/README.md`.
+
+### What it costs
+
+Approximate prices per month (730 hours) in Tokyo, in US dollars without tax, computed on 2026-12-31 from the
+[AWS price lists](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html) for
+`config/dev.sample.json`:
+
+| | |
+|---|---|
+| API, one to two tasks | 18 to 36 |
+| Pages, one to two tasks | 9 to 18 |
+| NAT gateway with its address | 49 |
+| RDS PostgreSQL `db.t4g.micro`, 20 GB | 21 |
+| Load balancer | 18 |
+| **Total** | **about 115 to 142** |
+
+Not contained: requests and storage of DynamoDB, CloudFront, S3, load balancer capacity, logs, traffic through the NAT gateway
+(0.062 per GB), and two public addresses of the load balancer (7) in `sekiban-dcb-orleans-aws`.
+
+### Remove it
+
+`npx cdk destroy -c env=dev -c imageTag=none` removes the stack. The image repositories and the DynamoDB tables stay, because
+they are created outside the stack; delete them yourself. In `prod` the databases and the snapshot bucket stay too.
 
 ### AWS-Specific Notes
 
 - DynamoDB tables are auto-created on application startup
 - RDS PostgreSQL Orleans schema is auto-created by `OrleansSchemaInitializer`
-- SQS queues are provisioned via CDK
+- The sample `dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure` in this repository has a similar structure
 
 ## Observability
 

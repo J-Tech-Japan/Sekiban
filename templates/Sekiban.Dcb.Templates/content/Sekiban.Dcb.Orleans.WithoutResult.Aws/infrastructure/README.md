@@ -156,12 +156,15 @@ dotnet run
 
 ## Cost Estimate (Dev Environment)
 
+Computed on 2026-12-31 from the AWS price lists for Tokyo, 730 hours, without tax:
+
 | Component | Monthly Cost (Est.) |
 |-----------|---------------------|
-| ECS Fargate API | ~$28-40 |
-| ECS Fargate Web | ~$8-12 |
-| RDS PostgreSQL | ~$12 |
-| ALB | ~$18-24 |
-| CloudFront | ~$1-5 |
-| DynamoDB/S3/SQS | ~$0-10 |
-| **Total** | **~$67-108** |
+| ECS Fargate API, 1 to 2 tasks | ~$18-36 |
+| ECS Fargate Web, 1 to 2 tasks | ~$9-18 |
+| NAT gateway with its address | ~$49 |
+| RDS PostgreSQL | ~$21 |
+| ALB | ~$18 |
+| **Total** | **~$115-142** |
+
+The load balancer also has two public addresses, about $7. DynamoDB, S3, CloudFront, logs and traffic come on top and depend on the use.
