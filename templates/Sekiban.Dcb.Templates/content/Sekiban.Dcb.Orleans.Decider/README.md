@@ -191,6 +191,72 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 - With PostgreSQL, for the events or for the views, its password is generated at the first deployment. When you deploy from more than one machine, or from a CI system, give the same password every time, from a secret store: `export Parameters__dcbOrleansPostgres_password=...`.
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
+### Deploy from GitHub Actions
+
+`.github/workflows/deploy.yml` runs `aspire deploy` on a runner of GitHub. It starts only by hand. GitHub stores no key of Azure: the workflow proves who it is with a token that is valid for one repository and one environment. The setup is done once, with the Azure CLI and the [GitHub CLI](https://cli.github.com/), by a person who is Owner of the subscription.
+
+Enter your values first. `group` is the resource group of the application. `ranges` says who may open the pages; separate several ranges with commas. Look at the subscription and the subject that the last line prints before you go on:
+
+```bash
+repo=owner/repository
+environment=production
+location=westus3
+group=booking-production
+ranges=203.0.113.7/32
+subscription=$(az account show --query id --output tsv)
+tenant=$(az account show --query tenantId --output tsv)
+subject="$(gh api "repos/$repo/actions/oidc/customization/sub" --jq .sub_claim_prefix):environment:$environment"
+echo "$subscription $subject"
+```
+
+A new subscription does not know the services yet, so register them. The identity gets a resource group of its own, so that deleting the application does not delete it:
+
+```bash
+for service in App ContainerRegistry DBforPostgreSQL DocumentDB EventHub Insights KeyVault \
+    ManagedIdentity Network OperationalInsights Sql Storage Web; do
+  az provider register --namespace "Microsoft.$service" --wait
+done
+
+az group create --name "$group" --location "$location"
+az group create --name "$group-deploy" --location "$location"
+az identity create --name github-deploy --resource-group "$group-deploy" --location "$location"
+az identity federated-credential create --name github --identity-name github-deploy --resource-group "$group-deploy" \
+  --issuer https://token.actions.githubusercontent.com --subject "$subject" --audiences api://AzureADTokenExchange
+principal=$(az identity show --name github-deploy --resource-group "$group-deploy" --query principalId --output tsv)
+for role in "Contributor" "Role Based Access Control Administrator"; do
+  az role assignment create --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal \
+    --role "$role" --scope "/subscriptions/$subscription/resourceGroups/$group"
+done
+
+gh api --method PUT "repos/$repo/environments/$environment" --silent
+client=$(az identity show --name github-deploy --resource-group "$group-deploy" --query clientId --output tsv)
+gh variable set AZURE_CLIENT_ID --repo "$repo" --env "$environment" --body "$client"
+gh variable set AZURE_TENANT_ID --repo "$repo" --env "$environment" --body "$tenant"
+gh variable set AZURE_SUBSCRIPTION_ID --repo "$repo" --env "$environment" --body "$subscription"
+gh variable set AZURE_LOCATION --repo "$repo" --env "$environment" --body "$location"
+gh variable set AZURE_RESOURCE_GROUP --repo "$repo" --env "$environment" --body "$group"
+gh variable set ALLOWED_IP_RANGES --repo "$repo" --env "$environment" --body "$ranges"
+```
+
+<!--#if (sqlserver) -->
+Only when `EventStore` is `postgres`, PostgreSQL needs a password too. Set it once and do not change it:
+<!--#else -->
+PostgreSQL needs a password too. Set it once and do not change it:
+<!--#endif -->
+
+```bash
+printf 'Aa1-%s' "$(openssl rand -hex 24)" | gh secret set POSTGRES_PASSWORD --repo "$repo" --env "$environment"
+```
+
+Then push the application to GitHub and choose Actions > Deploy to Azure > Run workflow, or run `gh workflow run deploy.yml -f environment=production`. Run it again to deploy a new version.
+
+- The identity can do everything in the resource group of the application, also give roles there, and nothing outside it. Everybody who can push a branch can use it with a changed workflow. So allow only your main branch in the environment: Settings > Environments > Deployment branches and tags. Required reviewers can be set there too.
+- The variable `ALLOWED_IP_RANGES` replaces `AllowedIpRanges` of `appsettings.json`. The other settings come from that file.
+- A private repository has environments only on a paid plan of GitHub. Without them, delete the input `environment` and the line `environment:` of the job in `deploy.yml`, end the subject with `:ref:refs/heads/main` in place of `:environment:$environment`, and set the variables and the secret without `--env`.
+- When the login fails with `AADSTS700213`, the message shows the subject that GitHub sent. The credential must have exactly the same.
+- Runs for one environment wait for each other. GitHub keeps only the newest waiting run.
+- To remove everything: `aspire destroy` or `az group delete --name "$group"` for the application, `az group delete --name "$group-deploy"` for the identity, and `gh api --method DELETE "repos/$repo/environments/$environment"`. After only the application was deleted, create its group and the two role assignments again before the next run.
+
 ## Before production
 
 `/health` answers 503 until the first build of the materialized views is finished.

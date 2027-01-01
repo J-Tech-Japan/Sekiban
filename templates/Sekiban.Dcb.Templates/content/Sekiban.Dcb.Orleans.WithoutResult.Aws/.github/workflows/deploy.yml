@@ -1,0 +1,71 @@
+name: Deploy to AWS
+
+# Started by hand only: Actions > Deploy to AWS > Run workflow.
+# infrastructure/README.md has the one-time setup, under "Deploy from GitHub Actions".
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: The GitHub Environment with the variables, and the configuration to deploy
+        type: choice
+        options:
+          - dev
+          - prod
+        required: true
+
+permissions:
+  contents: read
+  id-token: write # for the login in AWS without a stored key
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04-arm # the images are built for ARM
+    timeout-minutes: 90
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: infrastructure
+    env:
+      DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the variables
+        id: check
+        run: |
+          missing=0
+          for name in DEPLOY_ENVIRONMENT AWS_ROLE_ARN AWS_REGION; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set. See 'Deploy from GitHub Actions' in infrastructure/README.md."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Write the configuration
+        id: settings
+        run: |
+          jq '.region = env.AWS_REGION' \
+            "config/$DEPLOY_ENVIRONMENT.sample.json" > "config/$DEPLOY_ENVIRONMENT.json"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy
+        id: deploy
+        run: bash scripts/deploy.sh "$DEPLOY_ENVIRONMENT"

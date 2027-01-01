@@ -8,6 +8,7 @@ on:
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.WithoutResult/**'
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider/**'
       - 'templates/Sekiban.Dcb.Templates/verification/common/check-azure-output.py'
+      - 'templates/Sekiban.Dcb.Templates/verification/common/check-deploy-workflow.py'
       - 'templates/Sekiban.Dcb.Templates/verification/common/publish-azure.sh'
       - 'templates/Sekiban.Dcb.Templates/verification/cosmos-containers/**'
       - '.github/workflows/azure_infrastructure_check.yml'
@@ -74,6 +75,11 @@ jobs:
           dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app" ${{ matrix.options }}
           dotnet tool install Aspire.Cli --version 17.0.2 --tool-path "$RUNNER_TEMP/tools"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Check the workflow that deploys from GitHub Actions
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 "$RUNNER_TEMP/app/.github/workflows/deploy.yml"
+          python3 templates/Sekiban.Dcb.Templates/verification/common/check-deploy-workflow.py \
+            "$RUNNER_TEMP/app" azure ${{ matrix.views == 'postgres' && 'password' || '' }}
       - name: Publishing stops without valid settings
         working-directory: ${{ runner.temp }}/app/Acme.Booking.AppHost
         run: |

@@ -1,0 +1,108 @@
+name: Deploy to Azure
+
+# Started by hand only: Actions > Deploy to Azure > Run workflow.
+# The README has the one-time setup, under "Deploy from GitHub Actions".
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: The GitHub Environment with the variables of the deployment
+        type: environment
+        required: true
+
+permissions:
+  contents: read
+  id-token: write # for the login in Azure without a stored key
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: SekibanDcbOrleans.AppHost
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ALLOWED_IP_RANGES: ${{ vars.ALLOWED_IP_RANGES }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the variables
+        id: check
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+        run: |
+          required="AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP ALLOWED_IP_RANGES"
+          # Without a given password every run would generate another one.
+          #if (sqlserver)
+          if [ "$(jq -r '.Stack.EventStore' appsettings.json)" = postgres ]; then
+            required="$required POSTGRES_PASSWORD"
+          fi
+          #else
+          required="$required POSTGRES_PASSWORD"
+          #endif
+          missing=0
+          for name in $required; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set. See 'Deploy from GitHub Actions' in the README."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Write the allowed addresses to the settings
+        id: settings
+        run: |
+          jq '.AzureDeployment.AllowedIpRanges = (env.ALLOWED_IP_RANGES | [splits("[,\\s]+") | select(. != "")])' \
+            appsettings.json > "$RUNNER_TEMP/appsettings.json"
+          mv "$RUNNER_TEMP/appsettings.json" appsettings.json
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Install the Aspire CLI
+        run: |
+          dotnet tool install Aspire.Cli --version 17.0.2 --tool-path "$RUNNER_TEMP/aspire"
+          echo "$RUNNER_TEMP/aspire" >> "$GITHUB_PATH"
+
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # The login can get new tokens only for a few minutes. Aspire needs the last one much later,
+      # so get all three now. The Azure CLI keeps them.
+      - name: Get the tokens that the deployment needs
+        run: |
+          for scope in https://management.azure.com https://containerregistry.azure.net https://graph.windows.net; do
+            az account get-access-token --scope "$scope/.default" --output none
+          done
+
+      - name: Deploy
+        id: deploy
+        env:
+          Azure__CredentialSource: AzureCli
+          Azure__TenantId: ${{ vars.AZURE_TENANT_ID }}
+          Azure__SubscriptionId: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          Azure__Location: ${{ vars.AZURE_LOCATION }}
+          Azure__ResourceGroup: ${{ vars.AZURE_RESOURCE_GROUP }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+        run: |
+          if [ -n "$POSTGRES_PASSWORD" ]; then
+            export Parameters__dcbOrleansPostgres_password="$POSTGRES_PASSWORD"
+          fi
+          aspire deploy --non-interactive --nologo
