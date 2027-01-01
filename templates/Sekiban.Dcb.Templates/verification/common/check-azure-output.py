@@ -81,9 +81,11 @@ found = set(re.findall(r"^param (\w+)", main, re.M))
 expect(found == parameters, f"the parameters of main.bicep are {sorted(found)}")
 defaults = re.findall(r"^param (\w+) \w+ = (.*)$", main, re.M)
 expect(all(default == ("dcbOrleansPostgres_username", "'sekiban'") for default in defaults), "a parameter of main.bicep has a generated default")
+modules = "|".join(re.sub(r"\W", "_", file.parent.name).lower() for file in output.glob("*/*.bicep"))
 for name in ("apiservice", *pages):
-    unknown = [parameter for parameter in re.findall(r"^param (\w+)", read(name), re.M)
-               if not re.fullmatch(rf"location|\w+_outputs_\w+|{name}_container(image|port)", parameter)]
+    unknown = [parameter for parameter, default in re.findall(r"^param (\w+) \w+( = .*)?$", read(name), re.M)
+               if not re.fullmatch(rf"location|({modules})_outputs_\w+|{name}_container(image|port)", parameter)
+               or default and parameter != "location"]
     expect(not unknown, f"{name} has the parameters {unknown}")
 expect(exists("dcbOrleansPostgres") == needs_postgres, f"PostgreSQL is {'missing' if needs_postgres else 'not needed'}")
 if needs_postgres and exists("dcbOrleansPostgres"):
