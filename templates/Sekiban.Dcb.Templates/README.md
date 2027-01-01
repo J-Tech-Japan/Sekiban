@@ -2,7 +2,7 @@
 
 Sekiban DCB (Dynamic Consistency Boundary) 向けの .NET Aspire + Orleans スターターテンプレートです。
 
-生成されるプロジェクトはすべて **.NET 11.0 (C# 15)** / **Aspire 17** / **Sekiban.Dcb 11.3.0** です。.NET 11 SDK が必要です。公開済みのテンプレート 11.2.1 は .NET 10 のプロジェクトを生成します。
+生成されるプロジェクトはすべて **.NET 11.0 (C# 15)** / **Aspire 17** / **Sekiban.Dcb 11.3.0** です。.NET 11 SDK が必要です。テンプレート 11.2.1 までは .NET 10 のプロジェクトを生成します。
 
 ## インストール
 
