@@ -61,8 +61,8 @@ The script bootstraps CDK, creates the ECR repositories, builds and pushes the c
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/deploy.sh dev` or `prod` | Build, push and deploy |
-| `scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
+| `bash scripts/deploy.sh dev` or `prod` | Build, push and deploy |
+| `bash scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
 
 ## Deploy from GitHub Actions
 

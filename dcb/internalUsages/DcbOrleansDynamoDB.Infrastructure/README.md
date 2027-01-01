@@ -72,7 +72,7 @@ cp config/dev.sample.json config/dev.json   # edit it
 bash scripts/deploy.sh dev
 ```
 
-The script installs the npm packages, bootstraps CDK, creates the ECR repositories, builds and pushes the images with a new tag, and deploys the stack with that tag. `scripts/build-push.sh dev all` only builds and pushes, and prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>`.
+The script installs the npm packages, bootstraps CDK, creates the ECR repositories, builds and pushes the images with a new tag, and deploys the stack with that tag. `bash scripts/build-push.sh dev all` only builds and pushes, and prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>`.
 
 ## Configuration
 
