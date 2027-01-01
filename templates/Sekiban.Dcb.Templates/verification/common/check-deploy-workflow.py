@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as temporary:
     for given, wanted in ((hostile, hostile), ("", "none")):
         result = run(copy, "deploy", **{**complete, "POSTGRES_PASSWORD": given})
         wanted = f"deploy|--non-interactive|--nologo|{wanted}\n" if cloud == "azure" else "dev|none\n"
-        expect(result.stdout == wanted, f"the deployment got: {result.stdout}{result.stderr}")
+        expect(result.returncode == 0 and result.stdout == wanted, f"the deployment got: {result.stdout}{result.stderr}")
     expect(not list(copy.rglob("hacked")), "a value was run as a command")
 
 print("\n".join(failures) or f"ok: {application}")
