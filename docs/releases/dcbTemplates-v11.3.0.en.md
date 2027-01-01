@@ -75,7 +75,9 @@ Updating the template package leaves previously generated projects unchanged.
 2. The template changes are optional. Port the ones you want from a freshly generated project.
 3. **Keep every event type that your event store already contains.** The Decider templates removed `UserAccessGranted`, `UserAccessDeactivated`, `UserAccessReactivated`, `UserRoleGranted`, `UserRoleRevoked`,
    `ExternalIdentityLinked`, `ExternalIdentityUnlinked` and the equipment events. If your application wrote one of them, do not remove the type, its registration or its projection code.
-4. **Another store starts empty.** A change of `Stack:EventStore` or of the database of the views does not move data. Views are built again from the events. Events are not copied.
+4. **Another store starts empty.** A change of `Stack:EventStore` or of the database of the views does not move data.
+   When only the views get a new, empty database, they are built again from the events.
+   When you change `Stack:EventStore`, the events are not copied, and the stored grains and views still belong to the old events. Keep the data you need, and start with empty stores for the grains and the views too.
 5. **Azure.** `aspire deploy` creates its own resources. It does not take over what the earlier files under `infrastructure` created.
 6. **AWS.** A stack that was deployed without RDS encryption gets **a new, empty RDS instance**. For a Decider stack that was deployed with the login, in `dev` the RDS instance of the login is deleted with its accounts.
    Read `infrastructure/README.md` first.
