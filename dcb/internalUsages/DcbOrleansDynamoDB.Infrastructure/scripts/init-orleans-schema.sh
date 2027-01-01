@@ -1,6 +1,6 @@
 #!/bin/bash
 # Initialize Orleans schema in RDS PostgreSQL
-# Usage: ./init-orleans-schema.sh <env> [bastion-host]
+# Usage: bash scripts/init-orleans-schema.sh <env> [bastion-host]
 #
 # This script downloads Orleans PostgreSQL scripts and runs them against RDS.
 # If a bastion host is provided, it tunnels through SSH.

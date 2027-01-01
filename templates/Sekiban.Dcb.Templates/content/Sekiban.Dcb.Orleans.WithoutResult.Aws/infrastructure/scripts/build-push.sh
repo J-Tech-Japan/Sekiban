@@ -2,7 +2,7 @@
 # ============================================================================
 # Build and Push Container Images to ECR
 # ============================================================================
-# Usage: ./build-push.sh [dev|prod] [api|web|all] [tag]
+# Usage: bash scripts/build-push.sh [dev|prod] [api|web|all] [tag]
 # ============================================================================
 
 set -euo pipefail
