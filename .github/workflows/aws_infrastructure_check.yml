@@ -6,6 +6,7 @@ on:
     paths:
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.Decider.Aws/**'
       - 'templates/Sekiban.Dcb.Templates/content/Sekiban.Dcb.Orleans.WithoutResult.Aws/**'
+      - 'templates/Sekiban.Dcb.Templates/verification/common/check-deploy-workflow.py'
       - 'dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure/**'
       - '.github/workflows/aws_infrastructure_check.yml'
   schedule:
@@ -56,6 +57,13 @@ jobs:
           dotnet new install "templates/Sekiban.Dcb.Templates/content/${{ matrix.template }}"
           dotnet new "${{ matrix.shortName }}" -n Acme.Booking -o "$RUNNER_TEMP/app" ${{ matrix.options }}
           echo "INFRA=$RUNNER_TEMP/app/infrastructure" >> "$GITHUB_ENV"
+      - name: Check the workflow that deploys from GitHub Actions
+        if: matrix.template
+        run: |
+          workflow="$RUNNER_TEMP/app/.github/workflows/deploy.yml"
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 "$workflow"
+          python3 templates/Sekiban.Dcb.Templates/verification/common/check-deploy-workflow.py "$RUNNER_TEMP/app" aws
+          yq -e '.jobs.deploy.steps[] | select(.id == "settings") | .run' "$workflow" > "$RUNNER_TEMP/settings.sh"
       - name: Use the internal sample
         if: ${{ !matrix.template }}
         run: echo "INFRA=$GITHUB_WORKSPACE/dcb/internalUsages/DcbOrleansDynamoDB.Infrastructure" >> "$GITHUB_ENV"
@@ -74,7 +82,12 @@ jobs:
                 echo "The stack must not synthesize without allowed addresses"; exit 1
               fi
               grep -q 'Set access.allowedCidrs' no-range.log || { cat no-range.log; exit 1; }
-              jq '.access.allowedCidrs = ["203.0.113.7/32", "2001:db8::/32"]' "config/$env.sample.json" > "config/$env.json"
+            fi
+            if [ -f "$RUNNER_TEMP/settings.sh" ]; then
+              # The same step writes the configuration in the workflow of the application.
+              DEPLOY_ENVIRONMENT=$env AWS_REGION=eu-west-1 ALLOWED_IP_RANGES='203.0.113.7/32, 2001:db8::/32' \
+                bash -eo pipefail "$RUNNER_TEMP/settings.sh"
+              jq -e '.region == "eu-west-1"' "config/$env.json" > /dev/null
             fi
             node_modules/.bin/cdk synth --quiet -c "env=$env" -c imageTag=ci
             jq '.alb = {certificateArn: "arn:aws:acm:ap-northeast-1:111111111111:certificate/example", domainName: "app.example.com"}' \

@@ -64,6 +64,87 @@ The script bootstraps CDK, creates the ECR repositories, builds and pushes the c
 | `scripts/deploy.sh dev` or `prod` | Build, push and deploy |
 | `scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
 
+## Deploy from GitHub Actions
+
+`.github/workflows/deploy.yml` runs `scripts/deploy.sh` on an ARM runner of GitHub. It starts only by hand. GitHub stores no key of AWS: the workflow proves who it is with a token that is valid for one repository and one environment. The setup is done once per environment, with the [GitHub CLI](https://cli.github.com/) and the login of an administrator of the AWS account. Run everything in the folder `infrastructure`.
+
+Enter your values first. Look at the account and the subject that the last line prints before you go on:
+
+```bash
+repo=owner/repository
+environment=dev
+region=ap-northeast-1
+account=$(aws sts get-caller-identity --query Account --output text)
+prefix=$(printf '%s' sekibandcborleansaws | sed 's/[^A-Za-z0-9-]/-/g')
+stack=$(printf '%s' SekibanDcbOrleansAws | sed 's/[^A-Za-z0-9-]/-/g')-$environment
+subject="$(gh api "repos/$repo/actions/oidc/customization/sub" --jq .sub_claim_prefix):environment:$environment"
+echo "$account $subject"
+```
+
+The first `cdk` command runs in the folder `scripts`, because in the folder above it would start the CDK application. The identity provider exists once per AWS account; an error that it exists already is fine:
+
+```bash
+npm install --ignore-scripts
+(cd scripts && npx cdk bootstrap "aws://$account/$region")
+aws ecr create-repository --repository-name "$prefix-api-$environment" --region "$region"
+aws ecr create-repository --repository-name "$prefix-web-$environment" --region "$region"
+
+aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
+
+trust=$(cat <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Principal": { "Federated": "arn:aws:iam::${account}:oidc-provider/token.actions.githubusercontent.com" },
+    "Condition": { "StringEquals": {
+      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+      "token.actions.githubusercontent.com:sub": "$subject"
+    } }
+  }]
+}
+JSON
+)
+policy=$(cat <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "sts:AssumeRole", "Resource": "arn:aws:iam::${account}:role/cdk-*-$account-$region" },
+    { "Effect": "Allow", "Action": "cloudformation:DescribeStacks", "Resource": [
+      "arn:aws:cloudformation:${region}:${account}:stack/CDKToolkit/*",
+      "arn:aws:cloudformation:${region}:${account}:stack/$stack/*"
+    ] },
+    { "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
+    { "Effect": "Allow", "Action": [
+      "ecr:DescribeRepositories", "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage",
+      "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"
+    ], "Resource": [
+      "arn:aws:ecr:${region}:${account}:repository/$prefix-api-$environment",
+      "arn:aws:ecr:${region}:${account}:repository/$prefix-web-$environment"
+    ] }
+  ]
+}
+JSON
+)
+aws iam create-role --role-name "$prefix-deploy-$environment" --assume-role-policy-document "$trust"
+aws iam put-role-policy --role-name "$prefix-deploy-$environment" --policy-name deploy --policy-document "$policy"
+
+gh api --method PUT "repos/$repo/environments/$environment" --silent
+gh variable set AWS_ROLE_ARN --repo "$repo" --env "$environment" --body "arn:aws:iam::${account}:role/$prefix-deploy-$environment"
+gh variable set AWS_REGION --repo "$repo" --env "$environment" --body "$region"
+```
+
+Then push the application to GitHub and choose Actions > Deploy to AWS > Run workflow, or run `gh workflow run deploy.yml -f environment=dev`. Run it again to deploy a new version.
+
+- **The role can change everything in the AWS account.** Its own rights are small, but it may use the roles of the CDK bootstrap, and the one that CloudFormation uses is administrator by default. The option `--cloudformation-execution-policies <ARN of your policy>` of `cdk bootstrap` limits it. Best use an AWS account only for this application.
+- Everybody who can push a branch can use the role with a changed workflow. So allow only your main branch in the environment: Settings > Environments > Deployment branches and tags. Required reviewers can be set there too.
+- `config/dev.json` and `config/prod.json` are not in Git. The workflow makes the file from `config/<environment>.sample.json` and the variables, so change sizes in the sample.
+- A private repository has environments only on a paid plan of GitHub. Without them, delete the line `environment:` of the job in `deploy.yml`, end the subject with `:ref:refs/heads/main` in place of `:environment:$environment`, and set the variables without `--env`. They then hold for `dev` and `prod` together, so use one of the two.
+- When you cannot use ARM runners, set `runs-on: ubuntu-24.04` and add a step with `docker/setup-qemu-action` before the deployment. The build then takes much longer.
+- Runs for one environment wait for each other. GitHub keeps only the newest waiting run.
+- To remove the setup, after the stack: `aws iam delete-role-policy --role-name "$prefix-deploy-$environment" --policy-name deploy`, `aws iam delete-role --role-name "$prefix-deploy-$environment"`, `aws ecr delete-repository --force --repository-name ...` for both repositories, and `gh api --method DELETE "repos/$repo/environments/$environment"`. Keep the bootstrap and the identity provider when something else in the account uses them.
+
 ## Local Development
 
 Run locally with Aspire and LocalStack:

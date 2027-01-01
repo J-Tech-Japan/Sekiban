@@ -30,6 +30,7 @@ A full pass of all five templates takes about half a day. The Decider API script
 | `common/exercise-cli-aws.sh` | The CLI of the AWS templates (only `list`). |
 | `common/publish-azure.sh` | Azure templates: `aspire publish` for the choices of `Stack` and both shapes, the two checks below, and Bicep. Takes the `--ViewDatabase` of the app. CI runs it. |
 | `common/check-azure-output.py` | Azure templates: resource, network and secret rules in the files that `aspire publish` writes. |
+| `common/check-deploy-workflow.py` | All templates: the rules for `.github/workflows/deploy.yml`, and its scripts with example values. CI runs it, with actionlint. |
 | `cosmos-containers` | Compares the Cosmos DB containers of a deployment with those the libraries create, or creates them in the emulator. |
 | `common/azure-containers.py` | Azure templates: run the images of `aspire do build` with the published settings on local Docker, as a cluster of two API containers with the pages. Works for every choice of `Stack` and both values of `--ViewDatabase`. |
 | `common/offload-check.sh`, `common/bulk-forecast.sh` | AWS templates: grow a projection snapshot past the DynamoDB item limit and check that it is offloaded to S3. |
