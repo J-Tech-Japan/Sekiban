@@ -42,7 +42,7 @@ This guide summarizes the moving parts required to deploy a DCB solution and kee
 
 ## Azure Deployment
 
-This part and the next one describe the DCB templates **after version 11.2.1**. Older template packages contain other
+This part and the next one describe the DCB templates **from version 11.3.0**. Older template packages contain other
 deployment files. The README of the generated project has all commands and settings; this guide says how to choose, what it
 costs, and what to expect.
 

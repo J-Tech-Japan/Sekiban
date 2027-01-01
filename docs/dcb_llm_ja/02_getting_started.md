@@ -36,7 +36,7 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb --ViewDatabase postgres
 ```
 
-.NET 11 SDK が必要です。テンプレートは、C# 15 を使う .NET 11 のプロジェクトを生成します。公開済みのテンプレート 11.2.1 は、Blazor の画面を持つ
+.NET 11 SDK が必要です。テンプレートは、C# 15 を使う .NET 11 のプロジェクトを生成します。テンプレート 11.2.1 までは、Blazor の画面を持つ
 .NET 10 のプロジェクトを生成し、`--Frontend` と `--ViewDatabase` のオプションはありません。ライブラリは `net10.0` と `net11.0` の両方に対応しています。
 
 テンプレートには次が含まれます。

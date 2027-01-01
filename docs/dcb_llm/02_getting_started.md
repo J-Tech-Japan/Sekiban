@@ -36,7 +36,7 @@ dotnet new sekiban-dcb-orleans -n Contoso.Dcb --Frontend blazor
 dotnet new sekiban-dcb-orleans -n Contoso.Dcb --ViewDatabase postgres
 ```
 
-The .NET 11 SDK is required: the templates generate .NET 11 projects that use C# 15. The published templates 11.2.1 still
+The .NET 11 SDK is required: the templates generate .NET 11 projects that use C# 15. The templates up to 11.2.1
 generate .NET 10 projects with Blazor pages and have neither `--Frontend` nor `--ViewDatabase`. The libraries support both `net10.0` and `net11.0`.
 
 The template provisions:
