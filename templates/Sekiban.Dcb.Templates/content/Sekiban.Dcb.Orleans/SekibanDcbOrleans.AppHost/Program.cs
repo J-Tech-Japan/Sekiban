@@ -37,6 +37,8 @@ var materializedViews = postgresServer.AddDatabase("DcbMaterializedViewPostgres"
 // Add the API Service
 var apiService = builder
     .AddDotnetProject("apiservice", "../SekibanDcbOrleans.ApiService/SekibanDcbOrleans.ApiService.csproj")
+    // Requests reach a new instance only after /health answers 200.
+    .WithHttpProbe(ProbeType.Readiness, "/health", timeoutSeconds: 5, endpointName: "http")
     // Only connection strings. Aspire would also pass the database password in settings of its own.
     .WithReferenceEnvironment(ReferenceEnvironmentInjectionFlags.ConnectionString)
     .WithReference(materializedViews)

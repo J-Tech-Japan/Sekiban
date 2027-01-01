@@ -22,6 +22,7 @@ Names in the lists of the materialized view are ordered by character code: `Beta
 The lists of students, classrooms and enrollments come from the materialized view `ClassRoomEnrollmentMvV1`. The pages read `/api/mv/students` and `/api/mv/classrooms`; `/api/mv/enrollments` gives the enrollments alone. A switch on these pages reads the same lists from the in-memory projection instead (`/api/students`, `/api/classrooms`). Both give the same data. The weather page reads only the in-memory projection.
 
 - **Reading your own change.** Every command returns a `sortableUniqueId`. Pass it as `waitForSortableUniqueId`, and the list answers when the view contains the change. After 10 seconds the API answers 504. The pages do this after each command. When a list cannot be read, the page shows an error and a button to try again.
+- **First build.** Until a view is built for the first time, its lists answer 503 with `Retry-After`. This normally takes a few seconds. When it does not end, the build fails: look into the log of the API.
 - **Speed or tolerance.** An event enters the view when it is older than `MaterializedView:SafeWindowMs` in `appsettings.json` of the API (1000), so a change takes one to two seconds to appear. A larger window tolerates slower commits: an event that another instance commits later than the window can be missing in the view until the view is built again.
 - **Changing a view.** The tables can always be built again. When you change what an event does to a row, raise `ViewVersion`: the new version builds its own tables from the first event.
 
