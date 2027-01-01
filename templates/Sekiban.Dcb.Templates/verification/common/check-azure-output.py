@@ -68,6 +68,23 @@ for name, value in (("Sekiban__Database", event_store), ("Stack__GrainStorage", 
 
 everything = "\n".join(file.read_text() for file in output.rglob("*.bicep"))
 needs_postgres = "postgres" in (views, event_store)
+
+# A value that Aspire generates becomes a parameter. It is kept only on the deploying machine, so another machine would
+# deploy another value. Every parameter must come from the deployment itself.
+for name in ("ClusterId", "ServiceId"):
+    expect(re.search(rf"name: 'Orleans__{name}'\s*value: 'sekiban-app'", api), f"the {name} of Orleans is not the fixed one")
+main = (output / "main.bicep").read_text()
+parameters = {"resourceGroupName", "location", "principalId"}
+if needs_postgres:
+    parameters |= {"dcbOrleansPostgres_username", "dcbOrleansPostgres_password"}
+found = set(re.findall(r"^param (\w+)", main, re.M))
+expect(found == parameters, f"the parameters of main.bicep are {sorted(found)}")
+defaults = re.findall(r"^param (\w+) \w+ = (.*)$", main, re.M)
+expect(all(default == ("dcbOrleansPostgres_username", "'sekiban'") for default in defaults), "a parameter of main.bicep has a generated default")
+for name in ("apiservice", *pages):
+    unknown = [parameter for parameter in re.findall(r"^param (\w+)", read(name), re.M)
+               if not re.fullmatch(rf"location|\w+_outputs_\w+|{name}_container(image|port)", parameter)]
+    expect(not unknown, f"{name} has the parameters {unknown}")
 expect(exists("dcbOrleansPostgres") == needs_postgres, f"PostgreSQL is {'missing' if needs_postgres else 'not needed'}")
 if needs_postgres and exists("dcbOrleansPostgres"):
     postgres = read("dcbOrleansPostgres")

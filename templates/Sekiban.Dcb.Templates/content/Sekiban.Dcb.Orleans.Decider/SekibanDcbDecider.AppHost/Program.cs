@@ -32,7 +32,8 @@ var materializedViews = sqlServer.AddDatabase("DcbMaterializedViewSqlServer");
 // PostgreSQL: the materialized views, and the events with Stack:EventStore=postgres
 var postgresServer = builder
     .AddAzurePostgresFlexibleServer("dcbOrleansPostgres")
-    .WithPasswordAuthentication()
+    // The name cannot be changed after the first deployment, so it is fixed and not generated.
+    .WithPasswordAuthentication(userName: builder.AddParameter("dcbOrleansPostgres-username", "sekiban"))
     // Named data volume: the data survives an AppHost restart. The generated password is kept
     // in the AppHost user secrets, so it stays the same across restarts and matches the volume.
     .RunAsContainer(container => container
