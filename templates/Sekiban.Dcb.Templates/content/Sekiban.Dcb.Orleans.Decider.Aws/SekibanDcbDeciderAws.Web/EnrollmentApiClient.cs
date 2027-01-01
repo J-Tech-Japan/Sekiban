@@ -13,7 +13,17 @@ public class EnrollmentApiClient(HttpClient httpClient)
         public string? sortableUniqueId { get; set; }
         public string? message { get; set; }
     }
-    
+
+    public async Task<EnrollmentItem[]> GetEnrollmentsAsync(
+        string? waitForSortableUniqueId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var requestUri = string.IsNullOrEmpty(waitForSortableUniqueId)
+            ? "/api/enrollments"
+            : $"/api/enrollments?waitForSortableUniqueId={Uri.EscapeDataString(waitForSortableUniqueId)}";
+
+        return await httpClient.GetFromJsonAsync<EnrollmentItem[]>(requestUri, cancellationToken) ?? [];
+    }
 
     public async Task<CommandResponse> EnrollStudentAsync(
         EnrollStudentInClassRoom command,
