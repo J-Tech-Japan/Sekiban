@@ -42,7 +42,7 @@ You need the AWS CLI with credentials, Docker with buildx, Node.js 22 or later, 
 ```bash
 cd infrastructure
 cp config/dev.sample.json config/dev.json   # edit it, see below
-./scripts/deploy.sh dev
+bash scripts/deploy.sh dev
 ```
 
 The script bootstraps CDK, creates the ECR repositories, builds and pushes the container images with a new tag, and deploys the stack with that tag. The first deployment also creates the databases. Run the same command to deploy a new version of the application. It prints the CloudFront URL at the end. Commit the `package-lock.json` files that npm creates.
@@ -61,8 +61,8 @@ The script bootstraps CDK, creates the ECR repositories, builds and pushes the c
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/deploy.sh dev` or `prod` | Build, push and deploy |
-| `scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
+| `bash scripts/deploy.sh dev` or `prod` | Build, push and deploy |
+| `bash scripts/build-push.sh dev all` | Only build and push. It prints the tag for `npx cdk deploy -c env=dev -c imageTag=<tag>` |
 
 ## Deploy from GitHub Actions
 

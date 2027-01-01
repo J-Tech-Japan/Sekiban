@@ -2,7 +2,7 @@
 # ============================================================================
 # Deploy Sekiban DynamoDB Infrastructure
 # ============================================================================
-# Usage: ./deploy.sh [dev|prod]
+# Usage: bash scripts/deploy.sh [dev|prod]
 #
 # This script performs a complete deployment:
 # 1. Creates ECR repositories (if not exist)
@@ -65,7 +65,8 @@ echo ""
 echo -e "${YELLOW}[3/6] Checking CDK bootstrap...${NC}"
 if ! aws cloudformation describe-stacks --stack-name CDKToolkit --region "$REGION" > /dev/null 2>&1; then
     echo -e "${YELLOW}Bootstrapping CDK...${NC}"
-    npx cdk bootstrap "aws://${ACCOUNT}/${REGION}"
+    # Not in the folder with cdk.json: there cdk starts the application, which needs an image tag.
+    (cd "$SCRIPT_DIR" && npx cdk bootstrap "aws://${ACCOUNT}/${REGION}")
 fi
 echo -e "${GREEN}CDK bootstrap ready${NC}"
 echo ""

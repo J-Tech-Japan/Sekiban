@@ -11,8 +11,8 @@
     "deploy": "cdk deploy",
     "destroy": "cdk destroy",
     "diff": "cdk diff",
-    "deploy:dev": "./scripts/deploy.sh dev",
-    "deploy:prod": "./scripts/deploy.sh prod"
+    "deploy:dev": "bash scripts/deploy.sh dev",
+    "deploy:prod": "bash scripts/deploy.sh prod"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

@@ -74,6 +74,12 @@ jobs:
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --ignore-scripts --no-audit --no-fund
           node_modules/.bin/tsc --noEmit
+          # Without credentials the bootstrap of a new account must fail at AWS, and not in the application.
+          bootstrap=$(grep 'npx cdk bootstrap' scripts/deploy.sh)
+          if SCRIPT_DIR="$PWD/scripts" ACCOUNT=111111111111 REGION=eu-west-1 AWS_EC2_METADATA_DISABLED=true \
+              bash -c "$bootstrap" > bootstrap.log 2>&1 || ! grep -qi 'credentials' bootstrap.log; then
+            cat bootstrap.log; exit 1
+          fi
           npm test --if-present
           for env in dev prod; do
             cp "config/$env.sample.json" "config/$env.json"
