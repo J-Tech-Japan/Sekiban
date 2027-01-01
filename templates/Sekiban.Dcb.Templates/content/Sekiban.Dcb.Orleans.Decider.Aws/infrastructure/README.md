@@ -142,6 +142,7 @@ Then push the application to GitHub and choose Actions > Deploy to AWS > Run wor
 
 - **The role can change everything in the AWS account.** Its own rights are small, but it may use the roles of the CDK bootstrap, and the one that CloudFormation uses is administrator by default. The option `--cloudformation-execution-policies <ARN of your policy>` of `cdk bootstrap` limits it. Best use an AWS account only for this application.
 - Everybody who can push a branch can use the role with a changed workflow. So allow only your main branch in the environment: Settings > Environments > Deployment branches and tags. Required reviewers can be set there too.
+- The log of a run shows the values of the variables, also the allowed addresses and the number of the AWS account. In a public repository everybody can read it.
 - `config/dev.json` and `config/prod.json` are not in Git. The workflow makes the file from `config/<environment>.sample.json` and the variables, so change sizes in the sample.
 - A private repository has environments only on a paid plan of GitHub. Without them, delete the line `environment:` of the job in `deploy.yml`, end the subject with `:ref:refs/heads/main` in place of `:environment:$environment`, and set the variables without `--env`. They then hold for `dev` and `prod` together, so use one of the two.
 - When you cannot use ARM runners, set `runs-on: ubuntu-24.04` and add a step with `docker/setup-qemu-action` before the deployment. The build then takes much longer.

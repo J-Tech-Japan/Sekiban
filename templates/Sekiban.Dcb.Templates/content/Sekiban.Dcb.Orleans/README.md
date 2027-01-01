@@ -195,6 +195,7 @@ Then push the application to GitHub and choose Actions > Deploy to Azure > Run w
 
 - The identity can do everything in the resource group of the application, also give roles there, and nothing outside it. Everybody who can push a branch can use it with a changed workflow. So allow only your main branch in the environment: Settings > Environments > Deployment branches and tags. Required reviewers can be set there too.
 - The variable `ALLOWED_IP_RANGES` replaces `AllowedIpRanges` of `appsettings.json`. The other settings come from that file.
+- The log of a run shows the values of the variables, also the allowed addresses and the ID of the subscription. In a public repository everybody can read it.
 - A private repository has environments only on a paid plan of GitHub. Without them, delete the input `environment` and the line `environment:` of the job in `deploy.yml`, end the subject with `:ref:refs/heads/main` in place of `:environment:$environment`, and set the variables and the secret without `--env`.
 - When the login fails with `AADSTS700213`, the message shows the subject that GitHub sent. The credential must have exactly the same.
 - Runs for one environment wait for each other. GitHub keeps only the newest waiting run.
