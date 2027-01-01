@@ -68,13 +68,13 @@ The section `Stack` in `appsettings.json` of the AppHost chooses the services, f
 <!--#if (sqlserver) -->
 The materialized views are always in SQL Server, and large snapshots in Blob storage. A local run starts only the services it needs, in containers. Their data survives a restart of the AppHost. The choice does not move data. When you change `EventStore`, start with empty stores, because the stored grains and views belong to the old events: locally, stop the AppHost and remove the volumes of the application (`docker volume ls`).
 
-The views hold nothing of their own. When you replace their database by an empty one, the API builds them again from the events.
+The views hold nothing of their own. When you replace their database by an empty one, the API builds them again from the events. Until a view is built for the first time, its lists answer 503 with `Retry-After`. This normally takes a few seconds. When it does not end, the build fails: look into the log of the API.
 
 The image of SQL Server exists for x64 only. On a Mac with Apple silicon Docker Desktop runs it with Rosetta, which its settings must allow ("Use Rosetta for x86_64/amd64 emulation on Apple Silicon"). It needs about 2 GB of memory, and the first start takes longer.
 <!--#else -->
 The materialized views are always in PostgreSQL, and large snapshots in Blob storage. A local run starts only the services it needs, in containers. Their data survives a restart of the AppHost. The choice does not move data. When you change `EventStore`, start with empty stores, because the stored grains and views belong to the old events: locally, stop the AppHost and remove the volumes of the application (`docker volume ls`).
 
-The views hold nothing of their own. When you replace their database by an empty one, the API builds them again from the events.
+The views hold nothing of their own. When you replace their database by an empty one, the API builds them again from the events. Until a view is built for the first time, its lists answer 503 with `Retry-After`. This normally takes a few seconds. When it does not end, the build fails: look into the log of the API.
 <!--#endif -->
 
 Local streams stay in the memory of the API and do not guarantee delivery on restart. `Orleans:UseInMemoryStreams=false` in the settings of the AppHost uses the emulator of the chosen `Stream` instead.
@@ -126,6 +126,10 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 <!--#else -->
 - Cosmos DB is serverless: it costs per request and per stored gigabyte, and also while nobody uses the application, because the silos and the views keep reading. Event Hubs costs per hour, private endpoints too, and `Standard` more than `Basic`. PostgreSQL costs per hour even when it holds only the views. Look at the prices of the resources before you deploy.
 <!--#endif -->
+- In the shape `aca` a new instance of the API gets requests only after `/health` answers 200. Until then the old one keeps answering, so an update does not interrupt the application. In `appservice-api` on a Basic plan an update does interrupt it for a short time; deployment slots, which avoid this, need a higher plan.
+- The console logs are in the Log Analytics workspace of the deployment. Open the workspace in the portal, choose Logs and use the table of the shape. It takes a few minutes until a new line appears.
+  - `aca`: `ContainerAppConsoleLogs_CL | where ContainerAppName_s == "apiservice" | project TimeGenerated, Log_s | order by TimeGenerated desc`
+  - `appservice-api`: `AppServiceConsoleLogs | project TimeGenerated, Host, ResultDescription | order by TimeGenerated desc`. The site is private, so `az webapp log` cannot read them.
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
 ## Before production

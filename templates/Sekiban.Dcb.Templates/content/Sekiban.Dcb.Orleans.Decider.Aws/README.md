@@ -106,7 +106,7 @@ The AppHost deliberately pins the LocalStack image in the AppHost to a release t
 
 ## Before production
 
-`/health` answers 503 until the first build of the materialized views is finished.
+`/health` answers 503 until the first build of the materialized views is finished. Until a view is built for the first time, its lists answer 503 with `Retry-After`. This normally takes a few seconds. When it does not end, the build fails: look into the log of the API.
 
 - Add a login, or restrict who can reach the application (see "Who acts").
 - Set and keep `Sekiban:ServiceId` stable. Its default is `sekiban-app`; it partitions events, projections, streams and materialized views. Use a distinct identity when applications share a backend. `Orleans:ServiceId` is a separate cluster setting. For a project generated earlier with data under `default`, retain its existing identity.

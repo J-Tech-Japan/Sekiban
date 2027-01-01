@@ -102,10 +102,17 @@ else:
 if shape == "aca":
     expect(re.search(r"ingress: \{\s*external: false", api), "the ingress of the API is not internal")
     expect(len(re.findall(r"external: false\s*targetPort: \d+", api)) == 2, "the two silo ports are missing")
+    expect(re.search(r"httpGet: \{\s*path: '/health'\s*port: int\(apiservice_containerport\)[^}]*\}[^}]*type: 'Readiness'", api),
+           "the API has no readiness probe on /health")
+    expect("Microsoft.Insights/diagnosticSettings" not in everything, "a diagnostic setting is not needed")
 else:
     expect("publicNetworkAccess: 'Disabled'" in api, "the site of the API allows public access")
     expect("vnetPrivatePortsCount: 2" in api, "the site has no private ports for the silos")
     expect("Microsoft.Network/privateEndpoints@" in api, "the site has no private endpoint")
+    logs = re.findall(r"'Microsoft.Insights/diagnosticSettings@[\w-]+' = \{(.*?)\n\}", everything, re.S)
+    expect(len(logs) == 1 and "scope: webapp" in logs[0] and re.findall(r"category: '(\w+)'", logs[0]) == ["AppServiceConsoleLogs"]
+           and "workspaceId: apps_outputs_azure_log_analytics_workspace_id" in logs[0],
+           "the console logs of the site do not go to the workspace of the Container Apps")
     plan, expected = read("api-plan"), os.environ.get("AzureDeployment__AppServicePlan", "B1")
     expect(re.search(rf"sku: \{{\s*name: '{expected}'\s*\}}", plan), f"the App Service plan is not {expected}")
     # Not available in the Basic plans.

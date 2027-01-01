@@ -11,7 +11,9 @@ using Azure.Provisioning;
 using Azure.Provisioning.AppContainers;
 using Azure.Provisioning.AppService;
 using Azure.Provisioning.EventHubs;
+using Azure.Provisioning.Expressions;
 using Azure.Provisioning.Network;
+using Azure.Provisioning.Primitives;
 using Azure.Provisioning.PrivateDns;
 using Azure.Provisioning.Resources;
 //#if (sqlserver)
@@ -94,7 +96,7 @@ internal sealed class AzureDeployment(
 
         if (shape == ApiOnAppService)
         {
-            DeployApiToAppService(builder, settings["AppServicePlan"] ?? AppServicePlans[0], network, privateEndpoints, api);
+            DeployApiToAppService(builder, settings["AppServicePlan"] ?? AppServicePlans[0], network, privateEndpoints, containerApps, api);
         }
         else
         {
@@ -187,6 +189,7 @@ internal sealed class AzureDeployment(
         string plan,
         IResourceBuilder<AzureVirtualNetworkResource> network,
         IResourceBuilder<AzureSubnetResource> privateEndpoints,
+        IResourceBuilder<AzureContainerAppEnvironmentResource> containerApps,
         IResourceBuilder<DotnetProjectResource> api)
     {
         if (!AppServicePlans.Contains(plan))
@@ -229,6 +232,11 @@ internal sealed class AzureDeployment(
                 site.SiteConfig.HealthCheckPath = "/health";
                 site.PublicNetworkAccess = "Disabled";
                 AddPrivateEndpoint(infrastructure, network, privateEndpoints, site);
+                // The site is private, also its page with the logs. They go to the workspace of the Container Apps.
+                infrastructure.Add(new ConsoleLogs(
+                    "apiLogs",
+                    site,
+                    containerApps.GetOutput("AZURE_LOG_ANALYTICS_WORKSPACE_ID").AsProvisioningParameter(infrastructure)));
             });
     }
 
@@ -310,5 +318,22 @@ internal sealed class AzureDeployment(
         }
 
         return ranges;
+    }
+}
+
+/// <summary>
+///     Sends what a site writes to its console to a Log Analytics workspace. Azure.Provisioning has no class for it.
+/// </summary>
+internal sealed class ConsoleLogs(string bicepIdentifier, WebSite site, ProvisioningParameter workspaceId)
+    : ProvisionableResource(bicepIdentifier, "Microsoft.Insights/diagnosticSettings", "2021-05-01-preview")
+{
+    protected override void DefineProvisionableProperties()
+    {
+        DefineProperty<string>("Name", ["name"], defaultValue: "console-logs");
+        DefineProperty<object>("Scope", ["scope"], defaultValue: new IdentifierExpression(site.BicepIdentifier));
+        DefineProperty<string>("WorkspaceId", ["properties", "workspaceId"], defaultValue: workspaceId);
+        DefineProperty<object>("Logs", ["properties", "logs"], defaultValue: new ArrayExpression(new ObjectExpression(
+            new PropertyExpression("category", "AppServiceConsoleLogs"),
+            new PropertyExpression("enabled", new BoolLiteralExpression(true)))));
     }
 }

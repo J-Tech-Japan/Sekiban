@@ -5,9 +5,13 @@ namespace SekibanDcbOrleansAws.ApiService;
 
 public static class ProjectionErrors
 {
+    // The library has no constant for it: a view that was never built, normally in the first seconds of a new database.
+    private const string FirstBuildNotFinished = "has no active generation.";
+
     public static bool IsRetryable(Exception? error) => error != null &&
         (error.Message.Contains(MultiProjectionQueryFailClosedMessages.CatchUpInProgressPrefix, StringComparison.Ordinal) ||
-         error.Message.Contains(MultiProjectionQueryFailClosedMessages.RebuildPendingPrefix, StringComparison.Ordinal));
+         error.Message.Contains(MultiProjectionQueryFailClosedMessages.RebuildPendingPrefix, StringComparison.Ordinal) ||
+         error.Message.EndsWith(FirstBuildNotFinished, StringComparison.Ordinal));
 
     // Preserve the caller's existing response for every unrelated failure.
     public static IResult Map(Exception? error, IResult fallback) =>

@@ -1,7 +1,11 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Sekiban.Dcb.MaterializedView;
+using Sekiban.Dcb.MaterializedView.Orleans;
 using Sekiban.Dcb.Orleans.Grains;
+using Sekiban.Dcb.ServiceId;
+using System.Reflection;
 using SekibanDcbDeciderAws.ApiService;
 
 namespace SekibanDcbDeciderAws.Unit;
@@ -46,5 +50,42 @@ public class ProjectionErrorTests
         Assert.That(context.Response.StatusCode, Is.EqualTo(400));
         Assert.That(context.Response.Headers.ContainsKey("Retry-After"), Is.False);
         Assert.That(await new RetryableProjectionExceptionHandler().TryHandleAsync(context, error, default), Is.False);
+    }
+
+    // The accessor of the library itself: when its message changes, this test fails.
+    [Test]
+    public async Task ViewWithoutItsFirstBuild_Returns503()
+    {
+        var accessor = new MvOrleansQueryAccessor(
+            null!, NothingBuilt.Create<IMvRegistryStore>(), new DefaultServiceIdProvider(), NothingBuilt.Create<IMvStorageInfoProvider>());
+        var error = Assert.ThrowsAsync<InvalidOperationException>(
+            () => accessor.GetAsync(NothingBuilt.Create<IMaterializedViewProjector>()));
+        var mapped = Context();
+        await ProjectionErrors.Map(error, Results.BadRequest()).ExecuteAsync(mapped);
+        var handled = Context();
+        Assert.That(await new RetryableProjectionExceptionHandler().TryHandleAsync(handled, error!, default), Is.True);
+        foreach (var context in new[] { mapped, handled })
+        {
+            Assert.That(context.Response.StatusCode, Is.EqualTo(503));
+            Assert.That(context.Response.Headers["Retry-After"].ToString(), Is.EqualTo("2"));
+        }
+    }
+
+    [Test]
+    public async Task OtherErrorOfAView_IsNotRetryable() =>
+        Assert.That(await new RetryableProjectionExceptionHandler().TryHandleAsync(
+            Context(), new InvalidOperationException("The active materialized-view generation keeps changing."), default), Is.False);
+
+    /// <summary>A database in which no view was built yet.</summary>
+    public class NothingBuilt : DispatchProxy
+    {
+        public static T Create<T>() where T : class => Create<T, NothingBuilt>();
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            "get_ViewName" => "Rooms",
+            nameof(IMvRegistryStore.GetActiveAsync) => Task.FromResult<MvActiveEntry?>(null),
+            _ => throw new NotSupportedException(method.Name)
+        };
     }
 }
