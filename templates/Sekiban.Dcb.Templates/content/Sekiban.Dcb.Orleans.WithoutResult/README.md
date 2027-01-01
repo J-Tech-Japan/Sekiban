@@ -130,6 +130,8 @@ aspire destroy    # deletes the whole resource group; read what it lists before 
 - The console logs are in the Log Analytics workspace of the deployment. Open the workspace in the portal, choose Logs and use the table of the shape. It takes a few minutes until a new line appears.
   - `aca`: `ContainerAppConsoleLogs_CL | where ContainerAppName_s == "apiservice" | project TimeGenerated, Log_s | order by TimeGenerated desc`
   - `appservice-api`: `AppServiceConsoleLogs | project TimeGenerated, Host, ResultDescription | order by TimeGenerated desc`. The site is private, so `az webapp log` cannot read them.
+- Aspire keeps what you answered, and the values it generated, in `~/.aspire/deployments` on the machine that deploys. Another machine does not have them. So the IDs of the Orleans cluster and the user of PostgreSQL are fixed in `Stack.cs` and `Program.cs` of the AppHost: do not change them after the first deployment. An application that was deployed with generated values must keep those: enter both IDs and the user name from that folder there.
+- With PostgreSQL, for the events or for the views, its password is generated at the first deployment. When you deploy from more than one machine, or from a CI system, give the same password every time, from a secret store: `export Parameters__dcbOrleansPostgres_password=...`.
 - Deploying creates role assignments, so your account needs the role Owner, or Contributor and User Access Administrator.
 
 ## Before production

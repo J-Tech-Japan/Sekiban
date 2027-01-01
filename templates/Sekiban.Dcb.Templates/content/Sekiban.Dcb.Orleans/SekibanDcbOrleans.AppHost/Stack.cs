@@ -54,7 +54,9 @@ internal sealed record Stack(
 
         // Clustering and reminders are stored where the grains are. The connection of the clustering reaches the silo
         // through the Orleans integration, the rest is in SiloStorage.cs of the API.
-        var orleans = builder.AddOrleans("default");
+        // Fixed values. Aspire would generate them and keep them on the machine that deploys, so a deployment from
+        // another machine would start a second cluster on the same stores and lose the state of the grains.
+        var orleans = builder.AddOrleans("default").WithClusterId("sekiban-app").WithServiceId("sekiban-app");
         if (grainStorage == "cosmos")
         {
             orleans.WithClustering(cosmos!);
@@ -91,7 +93,8 @@ internal sealed record Stack(
     //#if (sqlserver)
     private static IResourceBuilder<AzurePostgresFlexibleServerResource> AddPostgres(IDistributedApplicationBuilder builder) =>
         builder.AddAzurePostgresFlexibleServer("dcbOrleansPostgres")
-            .WithPasswordAuthentication()
+            // The name cannot be changed after the first deployment, so it is fixed and not generated.
+            .WithPasswordAuthentication(userName: builder.AddParameter("dcbOrleansPostgres-username", "sekiban"))
             // Named data volume: the events survive an AppHost restart. The generated password is kept in the
             // AppHost user secrets, so it stays the same across restarts and matches the volume.
             .RunAsContainer(container => container.WithDataVolume().WithDbGate());
